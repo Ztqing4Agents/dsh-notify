@@ -17,7 +17,7 @@ export function makeSettings(patch = {}) {
   return {
     schemaVersion: 1,
     enabled: true,
-    events: { approval: true, choice: true, input: true, failed: true, completed: true },
+    events: { approval: true, choice: true, input: true, failed: true, completed: true, burst: true },
     completedPolicy: 'background',
     idleAwayMinutes: 3,
     keepOnReturn: false,
@@ -27,7 +27,7 @@ export function makeSettings(patch = {}) {
     muteSubagents: true,
     mutedSessionIds: [],
     ...patch,
-    events: { approval: true, choice: true, input: true, failed: true, completed: true, ...(patch.events ?? {}) },
+    events: { approval: true, choice: true, input: true, failed: true, completed: true, burst: true, ...(patch.events ?? {}) },
   };
 }
 

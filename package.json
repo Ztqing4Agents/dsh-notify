@@ -2,7 +2,7 @@
   "name": "@ztqing4agents/dsh-notify",
   "version": "0.1.0",
   "type": "module",
-  "description": "Native desktop notifications for DeepSeek Harness — Host half (long-poll event stream, pessimistic state tracker, atomic settings store) and headless Client half (single-leader delivery, attention gate, native Notification).",
+  "description": "Native desktop notifications for DeepSeek Harness — Host half (long-poll event stream, pessimistic state tracker, atomic settings store) and native Client half (single-leader delivery, attention gate, settings page, session context-menu mute, diagnostics).",
   "license": "MIT",
   "author": {
     "name": "Ztqing"
@@ -37,12 +37,17 @@
   },
   "scripts": {
     "build": "node scripts/build-client.mjs",
+    "check": "npm run check:syntax && npm run check:hosts && npm run check:arch && npm run check:client && npm run check:i18n && npm run check:tokens && npm run check:types",
     "check:client": "node scripts/check-client.mjs",
     "check:syntax": "node scripts/check-syntax.mjs",
     "check:hosts": "node scripts/sync-hosts.mjs",
     "check:arch": "node scripts/check-arch.mjs",
+    "check:i18n": "node scripts/check-i18n.mjs",
+    "check:tokens": "node scripts/sync-host-tokens.mjs --check",
     "check:types": "tsc -p tsconfig.lib.json && tsc -p tsconfig.client.json",
+    "sync:host-tokens": "node scripts/sync-host-tokens.mjs",
     "test": "node scripts/run-tests.mjs",
+    "test:compat": "node scripts/test-compat.mjs",
     "verify:phase1": "node scripts/verify-phase1.mjs",
     "verify:phase2": "node scripts/verify-phase2.mjs"
   },
@@ -57,7 +62,9 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-session",
         "@deepseek-ai/dsh-client-ui-workspace",
-        "@deepseek-ai/dsh-client-locale"
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-settings"
       ]
     }
   },
@@ -67,7 +74,11 @@
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
+    "@types/react": "~19.3",
+    "@types/react-dom": "~19.3",
     "esbuild": "0.25.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5.9.0"
   }
 }

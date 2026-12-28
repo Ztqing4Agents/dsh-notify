@@ -1,0 +1,318 @@
+/**
+ * L3 SSR component tests: render the real settings page, section icon and session
+ * menu mute row through `react-dom/server` and a shape-faithful host-primitives stub.
+ * Asserts structure, ARIA wiring, i18n, privacyMode redaction and pure logic.
+ */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createRequire } from 'node:module';
+
+import { loadClientModules, readDictionary, translator } from './ssr-helpers.mjs';
+import { defaultSettings } from '../../src/client/shared/validate.ts';
+
+const require = createRequire(import.meta.url);
+const { createElement } = require('react');
+const { renderToStaticMarkup } = require('react-dom/server');
+
+const zh = translator(await readDictionary('zh'));
+const en = translator(await readDictionary('en'));
+
+/** Build one fake runtime view with a mutable snapshot. */
+function makeRuntime(state) {
+  const listeners = new Set();
+  const calls = { updateSettings: [], triggerTest: [] };
+  const runtime = {
+    calls,
+    state,
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    getSnapshot() { return runtime.state; },
+    async updateSettings(patch) { calls.updateSettings.push(patch); return true; },
+    async triggerTest(kind) { calls.triggerTest.push(kind); return { ok: true, seq: 7, key: 'k', notice: kind, tag: 't', withdrawAfterMs: null }; },
+    get translate() { return runtime.t; },
+    t: zh,
+  };
+  return runtime;
+}
+
+function baseState(patch = {}) {
+  return {
+    ready: true,
+    role: 'leader',
+    bootId: 'boot',
+    seq: 3,
+    pendingCount: 0,
+    badgeCount: 0,
+    activeKeys: [],
+    currentSessionKey: 'session-current',
+    settings: defaultSettings(),
+    lastNotification: null,
+    lastSuppressed: null,
+    showCount: 0,
+    lastEventSeq: 0,
+    pollPhase: 'connected',
+    permission: 'granted',
+    testOutcome: null,
+    settingsError: null,
+    locale: 'zh',
+    ...patch,
+  };
+}
+
+const mods = await loadClientModules(['section', 'icon', 'menuItem', 'pure', 'entry']);
+const { SettingsSection } = mods.section;
+const { SectionIcon } = mods.icon;
+const { SessionMenuMuteItem } = mods.menuItem;
+
+/** Count occurrences of a substring. */
+const count = (haystack, needle) => haystack.split(needle).length - 1;
+
+test('ssr: SectionIcon renders a 16px currentColor bell svg', () => {
+  const html = renderToStaticMarkup(createElement(SectionIcon, { size: 16, active: true }));
+  assert.ok(html.startsWith('<svg'));
+  assert.ok(html.includes('width="16"') && html.includes('height="16"'));
+  assert.ok(html.includes('viewBox="0 0 16 16"'));
+  assert.ok(html.includes('aria-hidden="true"'));
+  assert.ok(html.includes('stroke="currentColor"'));
+  assert.ok(!/#[0-9a-fA-F]{3,6}/.test(html), 'no colour literal in the icon');
+  const fallback = renderToStaticMarkup(createElement(SectionIcon, {}));
+  assert.ok(fallback.includes('width="16"') && fallback.includes('height="16"'));
+  const large = renderToStaticMarkup(createElement(SectionIcon, { size: 24, active: false }));
+  assert.ok(large.includes('width="24"'));
+  assert.ok(large.includes('stroke-width="1.35"'));
+});
+
+test('ssr: settings section renders title, master switch, five event switches, privacy, sound, idle, muted, test and diagnostics', () => {
+  const runtime = makeRuntime(baseState());
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime, close: () => {} }));
+  // Root hook for the compat suite.
+  assert.ok(html.includes('data-dsh-notify-settings=""'));
+  assert.ok(html.includes('role="region"'));
+  // Title heading.
+  assert.ok(html.includes('>通知</h2>'));
+  // Switches: enabled + 5 event switches + privacyMode = 7 switches, each with aria-label + aria-checked.
+  assert.equal(count(html, 'role="switch"'), 7);
+  assert.equal(count(html, 'aria-checked="true"'), 6, 'enabled + five event switches are on by default; privacyMode is off');
+  assert.ok(html.includes('aria-checked="false" aria-label="隐私模式"'));
+  for (const label of ['启用桌面通知', '审批请求', '选择或输入请求', '回复完成', '任务中断', '多任务合并摘要', '隐私模式']) {
+    assert.ok(html.includes(`aria-label="${label}"`), `switch labelled ${label}`);
+  }
+  for (const view of ['enabled', 'event-approval', 'event-question', 'event-completed', 'event-failed', 'event-burst', 'privacyMode', 'soundMode', 'idleAwayMinutes', 'muted']) {
+    assert.ok(html.includes(`data-dsh-notify-row="${view}"`), `row ${view}`);
+  }
+  // SegmentedControl: tablist + three tabs.
+  assert.ok(html.includes('role="tablist"'));
+  assert.ok(html.includes('aria-label="提示音模式"'));
+  assert.equal(count(html, 'role="tab"'), 3);
+  for (const label of ['跟随系统', '静音', '轻提示音']) assert.ok(html.includes(`>${label}</button>`));
+  assert.ok(html.includes('aria-selected="true"'));
+  // Idle input: number input 0..60 with accessible name.
+  assert.ok(html.includes('type="number"'));
+  assert.ok(html.includes('min="0"') && html.includes('max="60"'));
+  assert.ok(html.includes('aria-label="闲置分钟数（0–60，0 表示关闭）"'));
+  // Muted list + add controls.
+  assert.ok(html.includes('data-dsh-notify-muted-list=""'));
+  assert.ok(html.includes('尚未静音任何会话'));
+  assert.ok(html.includes('>添加</button>'));
+  assert.ok(html.includes('>静音当前会话</button>'));
+  // Test buttons.
+  for (const kind of ['approval', 'completed', 'failed']) assert.ok(html.includes(`data-dsh-notify-test="${kind}"`), `test button ${kind}`);
+  assert.ok(html.includes('data-dsh-notify-test-status=""'));
+  assert.ok(html.includes('aria-live="polite"'));
+  // Diagnostics fields.
+  assert.ok(html.includes('data-dsh-notify-diag=""'));
+  for (const field of ['permission', 'connection', 'role', 'last']) assert.ok(html.includes(`data-dsh-notify-diag-field="${field}"`), `diag field ${field}`);
+  assert.ok(html.includes('>已授权<'));
+  assert.ok(html.includes('>已连接<'));
+  assert.ok(html.includes('>主窗口（Leader）<'));
+  assert.ok(html.includes('>暂无投递记录<'));
+  // No raw locale key leaked into the markup.
+  assert.ok(!html.includes('settings.'), 'no raw settings.* locale key in markup');
+});
+
+test('ssr: diagnostics reflect permission, connection phase, role and suppression reason', () => {
+  const runtime = makeRuntime(baseState({
+    permission: 'denied',
+    pollPhase: 'reconnecting',
+    role: 'follower',
+    lastSuppressed: { seq: 9, notice: 'completed', reason: 'policy-background-active' },
+    testOutcome: { kind: 'approval', ok: true, seq: 12 },
+  }));
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime }));
+  assert.ok(html.includes('>已拒绝<'));
+  assert.ok(html.includes('>重连中<'));
+  assert.ok(html.includes('>跟随窗口（Follower）<'));
+  assert.ok(html.includes('已抑制：回复完成 · 窗口在前台且未闲置'));
+  assert.ok(html.includes('已触发 审批请求（序号 12）'));
+  // Unsupported permission and failed test outcome.
+  const runtime2 = makeRuntime(baseState({ permission: 'unsupported', testOutcome: { kind: 'failed', ok: false, error: 'E_INTERNAL' }, settingsError: 'E_SETTINGS_IO' }));
+  const html2 = renderToStaticMarkup(createElement(SettingsSection, { runtime: runtime2 }));
+  assert.ok(html2.includes('>当前环境不支持<'));
+  assert.ok(html2.includes('触发失败（E_INTERNAL）'));
+  assert.ok(html2.includes('设置保存失败（E_SETTINGS_IO）'));
+  assert.ok(html2.includes('role="alert"'));
+});
+
+test('ssr: privacyMode hides the last delivered title in diagnostics; normal mode shows it without any body', () => {
+  const lastNotification = { title: '回复完成 · Secret project', body: 'secret body text', tag: 't', silent: false, sessionId: 's', key: 'k' };
+  const normal = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ lastNotification })) }));
+  assert.ok(normal.includes('已投递：回复完成 · Secret project'));
+  assert.ok(!normal.includes('secret body text'), 'diagnostics never show a notification body');
+  const privateHtml = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), privacyMode: true }, lastNotification })) }));
+  assert.ok(privateHtml.includes('隐私模式下不显示摘要内容'));
+  assert.ok(!privateHtml.includes('Secret project'), 'privacyMode redacts the session title from diagnostics');
+  assert.ok(!privateHtml.includes('secret body text'));
+});
+
+test('ssr: english locale renders the english copy', () => {
+  const runtime = makeRuntime(baseState({ locale: 'en' }));
+  runtime.t = en;
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime }));
+  assert.ok(html.includes('>Notifications</h2>'));
+  assert.ok(html.includes('aria-label="Enable desktop notifications"'));
+  assert.ok(html.includes('aria-label="Privacy mode"'));
+  assert.ok(html.includes('>Test: approval</button>'));
+});
+
+test('ssr: muted sessions list shows each id with its unmute button and the current-session action', () => {
+  const settings = { ...defaultSettings(), mutedSessionIds: ['session-alpha', 'session-beta'] };
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ settings })) }));
+  assert.ok(html.includes('data-dsh-notify-muted-item="session-alpha"'));
+  assert.ok(html.includes('data-dsh-notify-muted-item="session-beta"'));
+  assert.ok(html.includes('aria-label="取消静音 session-alpha"'));
+  assert.ok(html.includes('aria-label="取消静音 session-beta"'));
+  // Current session is session-current (not muted): the "mute current" button is enabled; with it muted it is disabled.
+  assert.ok(html.includes('>静音当前会话</button>'));
+  const settingsMutedCurrent = { ...defaultSettings(), mutedSessionIds: ['session-current'] };
+  const html2 = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ settings: settingsMutedCurrent })) }));
+  const disabledCurrent = /<button[^>]*disabled=""[^>]*>静音当前会话<\/button>/.test(html2);
+  assert.ok(disabledCurrent, 'mute-current is disabled when the current session is already muted');
+});
+
+test('ssr: SessionMenuMuteItem renders a real role=menuitem button in both states', () => {
+  const openCalls = [];
+  const useMenuOpenState = () => [true, (open) => { openCalls.push(open); }];
+  const runtime = makeRuntime(baseState());
+  const mutedHtml = renderToStaticMarkup(createElement(SessionMenuMuteItem, { sessionId: 'session-z', displayTitle: 'Refactor build', useMenuOpenState, runtime }));
+  assert.ok(mutedHtml.includes('<button'));
+  assert.ok(mutedHtml.includes('role="menuitem"'));
+  assert.ok(mutedHtml.includes('type="button"'));
+  assert.ok(mutedHtml.includes('data-muted="false"'));
+  assert.ok(mutedHtml.includes('data-dsh-notify-mute-item="session-z"'));
+  assert.ok(mutedHtml.includes('>静音此会话</span>'));
+  assert.ok(mutedHtml.includes('aria-label="静音此会话：Refactor build"'));
+
+  const runtimeMuted = makeRuntime(baseState({ settings: { ...defaultSettings(), mutedSessionIds: ['session-z'] } }));
+  const unmuteHtml = renderToStaticMarkup(createElement(SessionMenuMuteItem, { sessionId: 'session-z', displayTitle: '', useMenuOpenState, runtime: runtimeMuted }));
+  assert.ok(unmuteHtml.includes('data-muted="true"'));
+  assert.ok(unmuteHtml.includes('>取消静音此会话</span>'));
+  assert.ok(unmuteHtml.includes('aria-label="取消静音此会话：未命名会话"'));
+  assert.ok(unmuteHtml.includes('role="menuitem"'));
+  assert.equal(openCalls.length, 0, 'SSR renders do not invoke callbacks');
+});
+
+test('pure: event switch mapping, mute toggles, idle parse, diagnostics view', () => {
+  const pure = mods.pure;
+  assert.deepEqual(pure.EVENT_SWITCH_VIEWS, ['approval', 'question', 'completed', 'failed', 'burst']);
+  assert.deepEqual(pure.eventSwitchKeys('question'), ['choice', 'input']);
+  assert.deepEqual(pure.eventSwitchKeys('approval'), ['approval']);
+  assert.deepEqual(pure.eventSwitchKeys('burst'), ['burst']);
+  const events = { ...defaultSettings().events, choice: true, input: false };
+  assert.equal(pure.isEventSwitchOn(events, 'question'), false, 'question reads on only when both choice and input are on');
+  assert.deepEqual(pure.eventSwitchPatch('question', true), { choice: true, input: true });
+  assert.deepEqual(pure.eventSwitchPatch('question', false), { choice: false, input: false });
+  assert.deepEqual(pure.eventSwitchPatch('burst', false), { burst: false });
+  assert.deepEqual(pure.patchEventSwitch('completed', false), { events: { completed: false } });
+
+  assert.deepEqual(pure.addMutedSession(['a'], 'b'), ['a', 'b']);
+  assert.deepEqual(pure.addMutedSession(['a'], 'a'), ['a']);
+  assert.deepEqual(pure.addMutedSession(['a'], '   '), ['a']);
+  assert.deepEqual(pure.removeMutedSession(['a', 'b'], 'a'), ['b']);
+  assert.deepEqual(pure.toggleMutedSession(['a'], 'b'), ['a', 'b']);
+  assert.deepEqual(pure.toggleMutedSession(['a', 'b'], 'a'), ['b']);
+  assert.equal(pure.isSessionMuted(['a'], 'a'), true);
+  assert.equal(pure.isSessionMuted(['a'], 'b'), false);
+
+  assert.equal(pure.parseIdleMinutes('3'), 3);
+  assert.equal(pure.parseIdleMinutes(' 0 '), 0);
+  assert.equal(pure.parseIdleMinutes('60'), 60);
+  assert.equal(pure.parseIdleMinutes('61'), null);
+  assert.equal(pure.parseIdleMinutes('-1'), null);
+  assert.equal(pure.parseIdleMinutes('3.5'), null);
+  assert.equal(pure.parseIdleMinutes('abc'), null);
+  assert.equal(pure.parseIdleMinutes(''), null);
+  assert.deepEqual(pure.patchIdleMinutes('12'), { idleAwayMinutes: 12 });
+  assert.equal(pure.patchIdleMinutes('99'), null);
+
+  assert.equal(pure.sameSettingsPatch(defaultSettings(), { enabled: true }), true);
+  assert.equal(pure.sameSettingsPatch(defaultSettings(), { enabled: false }), false);
+  assert.equal(pure.sameSettingsPatch(defaultSettings(), { events: { approval: true } }), true);
+  assert.equal(pure.sameSettingsPatch(defaultSettings(), { events: { approval: false } }), false);
+
+  const view = pure.describeDiagnostics({
+    permission: 'default',
+    pollPhase: 'polling',
+    role: 'stopped',
+    settings: defaultSettings(),
+    lastNotification: null,
+    lastSuppressed: { seq: 1, notice: 'weird', reason: 'unheard-of' },
+    testOutcome: null,
+    settingsError: null,
+  }, zh);
+  assert.equal(view.permission, '未请求');
+  assert.equal(view.connection, '请求中');
+  assert.equal(view.role, '已停止');
+  assert.ok(view.last.includes('未知原因（unheard-of）'));
+  assert.equal(pure.kindLabel('weird', zh), '其他事件');
+  assert.equal(pure.reasonLabel('muted', zh), '该会话已静音');
+  assert.equal(pure.reasonLabel('something-new', zh), '未知原因（something-new）');
+});
+
+test('entry: apply registers the three native seats through ctx.slots and disposes them on teardown', () => {
+  const { apply } = mods.entry;
+  const registrations = [];
+  const disposers = [];
+  const cleanups = [];
+  const ctx = {
+    slots: {
+      inject(name, callback) { const d = callback(); return () => { if (typeof d === 'function') d(); }; },
+      register(registration, component) {
+        const record = { registration, component };
+        registrations.push(record);
+        const d = () => {
+          const at = registrations.indexOf(record);
+          if (at >= 0) registrations.splice(at, 1);
+        };
+        disposers.push(d);
+        return d;
+      },
+    },
+    effect(callback) { cleanups.push(callback()); },
+  };
+  const runtime = apply(ctx);
+  try {
+    const names = registrations.map((r) => r.registration.name).sort();
+    assert.deepEqual(names, ['settings.section', 'settings.section.icon', 'sidebar.workspaces.session.menu.item']);
+    const section = registrations.find((r) => r.registration.name === 'settings.section');
+    const icon = registrations.find((r) => r.registration.name === 'settings.section.icon');
+    const menu = registrations.find((r) => r.registration.name === 'sidebar.workspaces.session.menu.item');
+    assert.equal(section.registration.id, 'dsh-notify');
+    assert.equal(section.registration.order, 100);
+    assert.equal(icon.registration.id, 'dsh-notify');
+    assert.equal(menu.registration.id, 'dsh-notify:session-mute');
+    assert.equal(typeof section.component, 'function');
+    assert.equal(typeof icon.component, 'function');
+    assert.equal(typeof menu.component, 'function');
+    // label is a thunk that reads the live locale (the node test environment has no
+    // navigator.language or host locale, so detectLocale falls back to zh or en).
+    assert.ok(['通知', 'Notifications'].includes(section.registration.label()));
+    // Runtime exposes the new surface.
+    for (const m of ['getSnapshot', 'subscribe', 'updateSettings', 'triggerTest']) assert.equal(typeof runtime[m], 'function', m);
+    assert.equal(typeof runtime.translate('settings.title'), 'string');
+    assert.equal(runtime.getSnapshot().settings.events.burst, true);
+    assert.equal(runtime.getSnapshot().pollPhase, 'idle');
+  } finally {
+    for (const cleanup of cleanups) cleanup();
+    runtime.dispose();
+  }
+  assert.equal(registrations.length, 0, 'effect cleanup disposes every seat registration');
+});

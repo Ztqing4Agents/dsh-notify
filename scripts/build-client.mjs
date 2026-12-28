@@ -13,11 +13,15 @@
  *   2. a readable shell - whitespace and syntax are minified, identifiers are NOT
  *      renamed, so a browser stack trace still names functions instead of `a`/`b`.
  *
- * The bundle is self-contained: no external modules (no React, no host packages); the
- * locale JSON files are inlined at build time through static JSON imports.
+ * Runtime dependencies are EXTERNAL: `react`, `react/jsx-runtime` and
+ * `@deepseek-ai/dsh-client-ui-primitives/client` are never inlined - the host module
+ * loader (`window.__ModuleLoader__` factory `require`) provides them. `client.js`
+ * therefore contains no React implementation and only these `require("...")` calls.
+ * Locale JSON and CSS text are inlined at build time.
  *
  * Usage: node scripts/build-client.mjs
- * Exit 0 on success (prints byte size), 1 on a missing esbuild or non-determinism.
+ * Exit 0 on success (prints byte size), 1 on a missing esbuild, non-determinism or
+ * an external that leaked into the bundle graph.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -28,6 +32,16 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 /** The committed bundle. */
 const OUTPUT = join(ROOT, 'client.js');
+
+/** Specifiers the host module loader resolves at runtime; never inlined. */
+export const EXTERNAL = Object.freeze([
+  'react',
+  'react/jsx-runtime',
+  '@deepseek-ai/dsh-client-ui-primitives/client',
+]);
+
+/** Node module paths whose sources must never appear in the bundle graph. */
+const FORBIDDEN_INPUT = /node_modules[\\/](?:react|react-dom|scheduler|@deepseek-ai[\\/]dsh-client-ui-primitives)[\\/]/;
 
 /**
  * Load esbuild, or explain why the build cannot run.
@@ -43,21 +57,23 @@ async function loadEsbuild() {
 }
 
 /**
- * Bundle the client half into the module-loader wrapper the shell expects.
- * @returns {Promise<string>} the bundle text.
+ * Build once and also return the esbuild metafile (input list proves what was bundled).
+ * @returns {Promise<{text: string, inputs: string[]}>} bundle text and bundled input paths.
  */
-export async function buildClient() {
+export async function buildClientWithMeta() {
   const esbuild = await loadEsbuild();
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
   const result = await esbuild.build({
     absWorkingDir: ROOT,
-    entryPoints: [join(ROOT, 'src', 'client', 'app', 'index.ts')],
+    entryPoints: [join(ROOT, 'src', 'client', 'app', 'index.tsx')],
     bundle: true,
     format: 'cjs',
     platform: 'browser',
     target: 'es2022',
-    external: [],
-    loader: { '.json': 'json' },
+    jsx: 'automatic',
+    external: [...EXTERNAL],
+    loader: { '.json': 'json', '.css': 'text' },
+    metafile: true,
     minify: false,
     minifyWhitespace: true,
     minifySyntax: true,
@@ -68,7 +84,7 @@ export async function buildClient() {
     logLevel: 'error',
   });
   const body = result.outputFiles[0].text;
-  return [
+  const text = [
     'window.__ModuleLoader__.load({',
     `\tid: ${JSON.stringify(pkg.name)},`,
     '\tfactory: (require) => {',
@@ -80,6 +96,15 @@ export async function buildClient() {
     '});',
     '',
   ].join('\n');
+  return { text, inputs: Object.keys(result.metafile?.inputs ?? {}).sort() };
+}
+
+/**
+ * Bundle the client half into the module-loader wrapper the shell expects.
+ * @returns {Promise<string>} the bundle text.
+ */
+export async function buildClient() {
+  return (await buildClientWithMeta()).text;
 }
 
 /**

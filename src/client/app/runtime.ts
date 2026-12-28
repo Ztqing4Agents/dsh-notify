@@ -31,8 +31,14 @@ import type {
   Locale,
   NavigatorLike,
   NotificationCtor,
+  PermissionState,
+  PollPhase,
   Settings,
+  SettingsPatch,
   StreamEvent,
+  TestKind,
+  TestOutcome,
+  TestResponse,
   TimerApi,
   WindowLike,
 } from '../shared/types.ts';
@@ -64,6 +70,17 @@ export const TEST_SESSION_KEY = '__DSH_NOTIFY_TEST_SESSION__';
 /** Global key of the diagnostics object exposed on the page. */
 export const DEBUG_GLOBAL = '__dshNotify';
 
+/** Global key of the live translator shared with the settings components. */
+export const DEBUG_I18N_KEY = '__dshNotifyI18n';
+
+/** The runtime instance of this page (shared by the slot components mounted in app/index.tsx). */
+export interface RuntimeHolder {
+  current: AppRuntime | null;
+}
+
+/** Process-wide holder so slot components can reach the runtime created by `apply`. */
+export const runtimeHolder: RuntimeHolder = { current: null };
+
 /** Runtime state snapshot for diagnostics. */
 export interface RuntimeState {
   ready: boolean;
@@ -79,6 +96,16 @@ export interface RuntimeState {
   lastSuppressed: { seq: number; notice: string; reason: string } | null;
   showCount: number;
   lastEventSeq: number;
+  /** Long-poll connection phase of this window (idle when not the Leader). */
+  pollPhase: PollPhase;
+  /** Notification.permission as observed on this page. */
+  permission: PermissionState;
+  /** Outcome of the most recent settings-page test trigger (null before any). */
+  testOutcome: TestOutcome | null;
+  /** Last settings write error code (null when the last write succeeded / none yet). */
+  settingsError: string | null;
+  /** Active UI locale of this window (follows the host locale service). */
+  locale: Locale;
 }
 
 /** Injectable dependencies of the runtime (all optional except `ctx`). */
@@ -117,6 +144,16 @@ export interface AppRuntime {
   readonly diag: RuntimeDiag;
   /** Force a settings refresh (diagnostics). */
   refreshSettings(): Promise<void>;
+  /** Apply a partial settings patch through `POST /settings`; resolves to whether it landed. */
+  updateSettings(patch: SettingsPatch): Promise<boolean>;
+  /** Fire one synthetic test notice through `POST /test`; resolves to the Host answer or null. */
+  triggerTest(kind: TestKind): Promise<TestResponse | null>;
+  /** Current cached state snapshot (referentially stable until the next change). */
+  getSnapshot(): RuntimeState;
+  /** The live translator bound to the active locale. */
+  readonly translate: (key: string, params?: Record<string, string | number>) => string;
+  /** Subscribe to any runtime state change; returns the unsubscribe function. */
+  subscribe(listener: () => void): () => void;
   /** Stop everything. Idempotent. */
   dispose(): void;
 }
@@ -302,9 +339,26 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   let ready = false;
   let testIdleOverride: number | null = options.testIdleMs ?? null;
   let longPoll: LongPoll | null = null;
+  let pollPhase: PollPhase = 'idle';
+  let testOutcome: TestOutcome | null = null;
+  let settingsError: string | null = null;
+  let cachedSnapshot: RuntimeState | null = null;
+  const listeners = new Set<() => void>();
 
-  const localeTag = options.locale ?? detectLocale(hostLocale(ctx), navigatorLanguage(nav()));
-  const t = createI18n(localeTag);
+  let localeTag = options.locale ?? detectLocale(hostLocale(ctx), navigatorLanguage(nav()));
+  let t = createI18n(localeTag);
+
+  // Subscribers (the settings page) are UI code: a throwing listener must never break delivery.
+  const notifyListeners = (): void => {
+    cachedSnapshot = null;
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+        // isolated: a broken subscriber cannot stop the runtime
+      }
+    }
+  };
 
   const api = createApi({ fetch: options.fetch, timers });
 
@@ -342,6 +396,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       badgeCount,
     };
     bus.post(message);
+    notifyListeners();
   };
 
   let lastAppliedBadge: number | null = null;
@@ -357,6 +412,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   const setSettings = (next: Settings): void => {
     settings = cloneSettings(next);
     applyBadge();
+    notifyListeners();
   };
 
   const handleShow = (event: Extract<StreamEvent, { kind: 'show' }>, status: PollStatus): void => {
@@ -373,12 +429,14 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     });
     if (reason !== null) {
       lastSuppressed = { seq: event.seq, notice: event.notice, reason };
+      notifyListeners();
       return;
     }
     const formatted = formatNotice(event, settings, t);
     const instance = notifier.show(formatted);
     if (instance === null) {
       lastSuppressed = { seq: event.seq, notice: event.notice, reason: 'notification-unavailable' };
+      notifyListeners();
       return;
     }
     showCount += 1;
@@ -429,9 +487,24 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   };
 
   const onStatus = (status: PollStatus): void => {
+    const changed = seq !== status.seq || pendingCount !== status.pendingCount;
     seq = status.seq;
     pendingCount = status.pendingCount;
     applyBadge();
+    if (changed) notifyListeners();
+  };
+
+  /** Notification.permission as observed right now; the diagnostics card reads it through state(). */
+  const readPermission = (): PermissionState => {
+    try {
+      const ctor = options.getNotificationCtor?.() ?? (globalThis as unknown as { Notification?: { permission?: unknown } }).Notification;
+      if (ctor === undefined) return 'unsupported';
+      const value = ctor.permission;
+      if (value === 'granted' || value === 'denied' || value === 'default') return value;
+      return 'default';
+    } catch {
+      return 'unsupported';
+    }
   };
 
   // ---------------------------------------------------------------- session watcher
@@ -477,10 +550,31 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       if (role === 'leader') return;
       if (notifier.activeKeys.includes(message.key)) notifier.close(message.key);
     } else if (message.type === 'settings') {
+      // Every window applies another window's saved settings; own posts carry an
+      // identical snapshot, so applying them again is a harmless no-op.
       const next = normalizeSettings(message.settings);
-      if (next !== null && role !== 'leader') setSettings(next);
+      if (next !== null) setSettings(next);
     }
   });
+
+  // Follow the host locale: the section title thunk is re-read by the host, but the
+  // component's own copy needs a new translator and a re-render.
+  let unsubscribeLocale: (() => void) | null = null;
+  try {
+    if (typeof ctx.locale?.subscribe === 'function') {
+      const off = ctx.locale.subscribe(() => {
+        const next = detectLocale(hostLocale(ctx), navigatorLanguage(nav()));
+        if (next !== localeTag) {
+          localeTag = next;
+          t = createI18n(next);
+          notifyListeners();
+        }
+      });
+      if (typeof off === 'function') unsubscribeLocale = off;
+    }
+  } catch {
+    unsubscribeLocale = null;
+  }
 
   // ---------------------------------------------------------------- leader election
   const startPolling = (): void => {
@@ -492,6 +586,10 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       onStatus,
       onError: (error) => {
         if (!disposed) note(`poll-error:${error instanceof ApiError ? error.code : error instanceof Error ? error.message : 'unknown'}`);
+      },
+      onPhase: (next) => {
+        pollPhase = next;
+        notifyListeners();
       },
       timers,
     });
@@ -509,6 +607,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       else {
         longPoll?.dispose();
         longPoll = null;
+        pollPhase = 'idle';
       }
       publishState();
     },
@@ -532,7 +631,17 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     lastSuppressed,
     showCount,
     lastEventSeq,
+    pollPhase,
+    permission: readPermission(),
+    testOutcome,
+    settingsError,
+    locale: localeTag,
   });
+
+  const getSnapshot = (): RuntimeState => {
+    if (cachedSnapshot === null) cachedSnapshot = stateOf();
+    return cachedSnapshot;
+  };
 
   const parts: RuntimeParts = {
     leader,
@@ -576,7 +685,11 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   };
 
   try {
-    (globalThis as unknown as Record<string, unknown>)[DEBUG_GLOBAL] = diag;
+    const scope = globalThis as unknown as Record<string, unknown>;
+    scope[DEBUG_GLOBAL] = diag;
+    // The settings page and automated gates read the live translator here (bound to the
+    // host locale at build/apply time; locale switches refresh it in place).
+    scope[DEBUG_I18N_KEY] = (key: string, params?: Record<string, string | number>): string => t(key, params);
   } catch {
     // A frozen global object must not stop delivery.
   }
@@ -614,6 +727,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     }
     if (disposed) return;
     ready = true;
+    notifyListeners();
     // The leader elector starts only after the baseline is adopted, so the Long-Poll
     // loop's own /health read adopts the same (or a newer) baseline without replaying
     // any history event.
@@ -636,14 +750,68 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
         note(`settings-failed:${error instanceof ApiError ? error.code : 'network'}`);
       }
     },
+    async updateSettings(patch: SettingsPatch): Promise<boolean> {
+      try {
+        const saved = await api.updateSettings(patch);
+        if (disposed) return false;
+        const normalized = normalizeSettings(saved);
+        if (normalized === null) {
+          settingsError = 'malformed-settings';
+          note('malformed-settings-response');
+          notifyListeners();
+          return false;
+        }
+        settingsError = null;
+        setSettings(normalized);
+        // Tell the other windows right away; the Host also broadcasts a settings stream
+        // event, which every window applies (applying twice is harmless and idempotent).
+        bus.post({ type: 'settings', settings: cloneSettings(normalized) });
+        publishState();
+        return true;
+      } catch (error) {
+        const code = error instanceof ApiError ? error.code : 'network';
+        settingsError = code;
+        note(`settings-write-failed:${code}`);
+        notifyListeners();
+        return false;
+      }
+    },
+    async triggerTest(kind: TestKind): Promise<TestResponse | null> {
+      try {
+        const response = await api.triggerTest({ kind });
+        if (disposed) return null;
+        testOutcome = { kind, ok: true, seq: response.seq };
+        notifyListeners();
+        return response;
+      } catch (error) {
+        const code = error instanceof ApiError ? error.code : 'network';
+        testOutcome = { kind, ok: false, error: code };
+        note(`test-trigger-failed:${code}`);
+        notifyListeners();
+        return null;
+      }
+    },
+    getSnapshot,
+    get translate(): (key: string, params?: Record<string, string | number>) => string {
+      return t;
+    },
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return (): void => {
+        listeners.delete(listener);
+      };
+    },
     dispose(): void {
       if (disposed) return;
       disposed = true;
       role = 'stopped';
+      unsubscribeLocale?.();
+      unsubscribeLocale = null;
       longPoll?.dispose();
       longPoll = null;
       leader.dispose();
       unsubscribeBus();
+      notifyListeners();
       bus.close();
       watcher.dispose();
       gate.dispose();
@@ -652,6 +820,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       try {
         const scope = globalThis as unknown as Record<string, unknown>;
         if (scope[DEBUG_GLOBAL] === diag) delete scope[DEBUG_GLOBAL];
+        if (scope[DEBUG_I18N_KEY] !== undefined) delete scope[DEBUG_I18N_KEY];
       } catch {
         // ignore
       }

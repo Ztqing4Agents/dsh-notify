@@ -23,6 +23,9 @@ import type {
 /** Notice kinds in tracker order. */
 export const NOTICE_KINDS: readonly NoticeKind[] = ['approval', 'choice', 'input', 'completed', 'failed'];
 
+/** Keys of `settings.events`: the notice kinds plus the burst summary switch. */
+export const EVENT_SWITCH_KEYS: readonly (keyof EventSwitches)[] = [...NOTICE_KINDS, 'burst'];
+
 /** Allowed completed policies. */
 export const COMPLETED_POLICIES: readonly CompletedPolicy[] = ['background', 'other-session', 'always', 'never'];
 
@@ -40,7 +43,7 @@ export function defaultSettings(): Settings {
   return {
     schemaVersion: 1,
     enabled: true,
-    events: { approval: true, choice: true, input: true, failed: true, completed: true },
+    events: { approval: true, choice: true, input: true, failed: true, completed: true, burst: true },
     completedPolicy: 'background',
     idleAwayMinutes: 3,
     keepOnReturn: false,
@@ -74,8 +77,8 @@ export function normalizeSettings(value: unknown): Settings | null {
   if (typeof value.enabled !== 'boolean') return null;
   if (!isRecord(value.events)) return null;
   const eventsRaw = value.events;
-  const events: EventSwitches = { approval: false, choice: false, input: false, failed: false, completed: false };
-  for (const kind of NOTICE_KINDS) {
+  const events: EventSwitches = { approval: false, choice: false, input: false, failed: false, completed: false, burst: false };
+  for (const kind of EVENT_SWITCH_KEYS) {
     const flag = eventsRaw[kind];
     if (typeof flag !== 'boolean') return null;
     events[kind] = flag;

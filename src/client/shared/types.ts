@@ -17,13 +17,34 @@ export type SoundMode = 'system' | 'off' | 'custom';
 /** Supported UI locales. */
 export type Locale = 'zh' | 'en';
 
-/** Per-kind switches inside Settings. */
+/** Per-kind switches inside Settings, plus `burst` (the folded summary of consecutive completions). */
 export interface EventSwitches {
   approval: boolean;
   choice: boolean;
   input: boolean;
   failed: boolean;
   completed: boolean;
+  burst: boolean;
+}
+
+/** Partial settings patch accepted by `POST /settings` (events merge key by key). */
+export type SettingsPatch = Partial<Omit<Settings, 'events'>> & { events?: Partial<EventSwitches> };
+
+/** Kinds accepted by `POST /test`. */
+export type TestKind = 'approval' | 'completed' | 'failed';
+
+/** Notification permission as observed on the page. */
+export type PermissionState = 'granted' | 'denied' | 'default' | 'unsupported';
+
+/** Long-poll connection phase shown in the diagnostics card. */
+export type PollPhase = 'idle' | 'polling' | 'connected' | 'reconnecting';
+
+/** Outcome of the most recent test trigger. */
+export interface TestOutcome {
+  kind: TestKind;
+  ok: boolean;
+  seq?: number | undefined;
+  error?: string | undefined;
 }
 
 /** Settings document (schemaVersion 1), identical to the Host schema. */
@@ -118,7 +139,7 @@ export interface PresenceResponse {
 
 /** Body of `POST /api/dsh-notify/test`. */
 export interface TestTrigger {
-  kind: 'approval' | 'completed' | 'failed';
+  kind: TestKind;
   withdrawAfterMs?: number;
 }
 
@@ -231,11 +252,21 @@ export interface LocaleServiceLike {
   subscribe?(fn: () => void): (() => void) | undefined;
 }
 
+/** Disposer returned by slot registrations and `slots.inject`. */
+export type Disposer = () => void;
+
+/** The `ctx.slots` service subset used to mount native UI seats. */
+export interface SlotServiceLike {
+  inject(name: string, callback: () => Disposer | void): Disposer;
+  register(registration: Record<string, unknown>, component: unknown): Disposer;
+}
+
 /** The slice of the host client context the runtime reads. */
 export interface HostCtxLike {
   uiSession?: UiSessionLike | null | undefined;
   uiWorkspace?: UiWorkspaceLike | null | undefined;
   locale?: LocaleServiceLike | null | undefined;
+  slots?: SlotServiceLike | null | undefined;
   effect?: ((callback: () => () => void, label?: string) => void) | undefined;
 }
 

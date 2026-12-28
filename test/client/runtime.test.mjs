@@ -320,6 +320,8 @@ function makeHost() {
     calls: [],
     presence: [],
     failHealth: false,
+    failSettingsWrite: false,
+    failTest: false,
   };
   const waiters = [];
   const queued = [];
@@ -342,11 +344,17 @@ function makeHost() {
       }
       if (url === '/api/dsh-notify/settings') {
         if (init?.method === 'POST') {
+          if (state.failSettingsWrite) return json(422, { ok: false, error: { code: 'E_INVALID_SETTINGS', message: 'invalid' } });
           const patch = JSON.parse(init.body);
-          state.settings = makeSettings({ ...state.settings, ...patch });
+          state.settings = makeSettings({ ...state.settings, ...patch, events: { ...state.settings.events, ...(patch.events ?? {}) } });
           return json(200, state.settings);
         }
         return json(200, state.settings);
+      }
+      if (url === '/api/dsh-notify/test' && init?.method === 'POST') {
+        if (state.failTest) return json(400, { ok: false, error: { code: 'E_BAD_REQUEST', message: 'bad kind' } });
+        const body = JSON.parse(init.body);
+        return json(200, { ok: true, seq: state.seq, key: 'dsh-notify-test', notice: body.kind, tag: 'dsh-notify:dsh-notify-test', withdrawAfterMs: null });
       }
       if (url.startsWith('/api/dsh-notify/events')) {
         if (queued.length > 0) return json(200, queued.shift());
@@ -796,3 +804,125 @@ test('runtime: subscribe-side send and decision helpers stay pure for direct che
 
 void en;
 void flush;
+
+/* ------------------------------------------------------------------ Phase 3 runtime API */
+
+test('runtime: updateSettings persists through the host, updates state, broadcasts to followers and clears diagnostics', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+    assert.equal(env.runtime.diag.state().settings.enabled, true);
+    const seen = [];
+    const off = env.runtime.subscribe(() => seen.push(env.runtime.getSnapshot().settings.enabled));
+    const ok = await env.runtime.updateSettings({ enabled: false, privacyMode: true });
+    assert.equal(ok, true);
+    assert.equal(env.runtime.diag.state().settings.enabled, false);
+    assert.equal(env.runtime.diag.state().settings.privacyMode, true);
+    assert.equal(env.runtime.getSnapshot().settings.enabled, false);
+    assert.ok(seen.length >= 1, 'subscriber was notified on the settings change');
+    assert.equal(seen[seen.length - 1], false);
+    assert.equal(env.runtime.diag.state().settingsError, null);
+    // The host received the partial patch (POST /settings) and the settings event was broadcast.
+    const post = host.state.calls.find((c) => c.url === '/api/dsh-notify/settings' && c.method === 'POST');
+    assert.ok(post !== undefined);
+    assert.deepEqual(JSON.parse(post.body), { enabled: false, privacyMode: true });
+    // A follower window receives the settings BroadcastChannel message directly.
+    const follower = await bootRuntime(host, { navLocks: null });
+    try {
+      await until(() => follower.runtime.diag.ready && follower.runtime.diag.state().role === 'follower', 2000, 'follower ready');
+      assert.equal(follower.runtime.diag.state().settings.enabled, false, 'follower picked up the saved settings from GET /settings');
+    } finally {
+      runtime_dispose(follower);
+    }
+    off();
+    // events patch merges by key.
+    await env.runtime.updateSettings({ events: { burst: false, choice: false, input: false } });
+    assert.equal(env.runtime.diag.state().settings.events.burst, false);
+    assert.equal(env.runtime.diag.state().settings.events.choice, false);
+    assert.equal(env.runtime.diag.state().settings.events.approval, true);
+    // A failed write records settingsError and keeps the previous settings.
+    host.state.failSettingsWrite = true;
+    const bad = await env.runtime.updateSettings({ enabled: true });
+    assert.equal(bad, false);
+    assert.equal(env.runtime.diag.state().settings.enabled, false);
+    assert.equal(env.runtime.diag.state().settingsError, 'E_INVALID_SETTINGS');
+    assert.ok(env.runtime.diag.notes.some((n) => n === 'settings-write-failed:E_INVALID_SETTINGS'));
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: triggerTest posts /test and records the outcome (success and failure)', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+    assert.equal(env.runtime.diag.state().testOutcome, null);
+    const seen = [];
+    env.runtime.subscribe(() => seen.push(env.runtime.getSnapshot().testOutcome));
+    const res = await env.runtime.triggerTest('failed');
+    assert.notEqual(res, null);
+    assert.equal(res.ok, true);
+    assert.equal(typeof res.seq, 'number');
+    assert.equal(env.runtime.diag.state().testOutcome.kind, 'failed');
+    assert.equal(env.runtime.diag.state().testOutcome.ok, true);
+    const post = host.state.calls.find((c) => c.url === '/api/dsh-notify/test' && c.method === 'POST');
+    assert.ok(post !== undefined);
+    assert.deepEqual(JSON.parse(post.body), { kind: 'failed' });
+    assert.ok(seen.length >= 1);
+    host.state.failTest = true;
+    const bad = await env.runtime.triggerTest('completed');
+    assert.equal(bad, null);
+    assert.equal(env.runtime.diag.state().testOutcome.ok, false);
+    assert.equal(env.runtime.diag.state().testOutcome.error, 'E_BAD_REQUEST');
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: diagnostics snapshot carries permission, pollPhase, locale and stays referentially stable between changes', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader' && env.runtime.diag.state().pollPhase === 'connected', 2000, 'ready + connected');
+    const snap = env.runtime.getSnapshot();
+    assert.equal(env.runtime.getSnapshot(), snap, 'same reference until the next change');
+    assert.equal(snap.permission, 'granted');
+    assert.equal(snap.pollPhase, 'connected');
+    assert.equal(snap.locale, 'en');
+    assert.equal(typeof env.runtime.translate('notice.approval.title', { session: 'X' }), 'string');
+    assert.equal(env.runtime.translate('settings.title'), 'Notifications');
+    // A local subscription lets the runtime translator change with the locale.
+    let localeListener = null;
+    let activeLocale = 'en-US';
+    const ctx2 = {
+      uiSession: { adapter: { current: fakeObservable('s').observable } },
+      uiWorkspace: { openSession: () => {} },
+      locale: {
+        getLocale: () => ({ active: activeLocale }),
+        subscribe: (fn) => { localeListener = fn; return () => { localeListener = null; }; },
+      },
+    };
+    const hub = makeChannelHub();
+    const r2 = createAppRuntime({ ctx: ctx2, fetch: host.fetch, getNotificationCtor: () => spyNotification().SpyNotification, navigator: { locks: null, language: 'en-US' }, Channel: hub.HubChannel, windowId: 'win-2' });
+    try {
+      await until(() => r2.diag.ready, 2000, 'r2 ready');
+      assert.equal(r2.diag.state().locale, 'en');
+      const before = r2.getSnapshot();
+      const seen = [];
+      r2.subscribe(() => seen.push(r2.getSnapshot().locale));
+      activeLocale = 'zh-CN';
+      localeListener?.();
+      assert.ok(seen.length >= 1);
+      assert.equal(r2.getSnapshot().locale, 'zh');
+      assert.equal(r2.translate('settings.title'), '通知');
+      assert.notEqual(before, r2.getSnapshot());
+    } finally {
+      r2.dispose();
+    }
+    host.state.failSettingsWrite = false;
+  } finally {
+    runtime_dispose(env);
+  }
+});

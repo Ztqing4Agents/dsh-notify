@@ -1,0 +1,225 @@
+/**
+ * Phase 3 client contracts: the static guarantees behind the bundle, the token sheet,
+ * the CSS contract, the primitives whitelist, the locale files and the red lines.
+ */
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { buildClientWithMeta, EXTERNAL, OUTPUT } from '../../scripts/build-client.mjs';
+import { renderTokens, OUTPUT_PATH as TOKENS_PATH } from '../../scripts/sync-host-tokens.mjs';
+
+const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const toPosix = (p) => p.split(sep).join('/');
+
+const bundle = readFileSync(OUTPUT, 'utf8');
+const baseline = JSON.parse(readFileSync(join(ROOT, 'docs', 'reference', 'host-baseline.json'), 'utf8'));
+const zh = JSON.parse(readFileSync(join(ROOT, 'locale', 'zh.json'), 'utf8'));
+const en = JSON.parse(readFileSync(join(ROOT, 'locale', 'en.json'), 'utf8'));
+
+function list(dir, pattern) {
+  const out = [];
+  const walk = (d) => {
+    for (const entry of readdirSync(d, { withFileTypes: true })) {
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      const full = join(d, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (pattern.test(entry.name)) out.push(full);
+    }
+  };
+  walk(join(ROOT, dir));
+  return out.map((f) => toPosix(relative(ROOT, f))).sort();
+}
+
+test('bundle contract: runtime externals are exactly react, react/jsx-runtime and the host primitives', () => {
+  const required = [...new Set([...bundle.matchAll(/\brequire\s*\(\s*["']([^"']+)["']\s*\)/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(required, [...EXTERNAL].sort());
+  assert.deepEqual(required, ['@deepseek-ai/dsh-client-ui-primitives/client', 'react', 'react/jsx-runtime']);
+  const allRequire = [...bundle.matchAll(/\brequire\s*\(/g)].length;
+  assert.equal(allRequire, [...bundle.matchAll(/\brequire\s*\(\s*["']([^"']+)["']\s*\)/g)].length, 'no non-literal require');
+  // Wrapper shape.
+  assert.ok(bundle.startsWith('window.__ModuleLoader__.load({'));
+  assert.ok(bundle.includes('\tfactory: (require) => {'));
+  assert.ok(bundle.trimEnd().endsWith('});'));
+});
+
+test('bundle contract: no React implementation is inlined (metafile inputs + text markers)', async () => {
+  const built = await buildClientWithMeta();
+  assert.equal(built.text, bundle, 'committed client.js matches the builder output');
+  for (const input of built.inputs) {
+    assert.ok(!input.includes('node_modules'), `no node_modules input: ${input}`);
+    assert.ok(input.startsWith('src/client/') || input.startsWith('locale/'), `only own sources + locale: ${input}`);
+  }
+  for (const marker of ['__SECRET_INTERNALS', 'ReactSharedInternals', 'react.transitional.element', 'react.element', 'function createElement(', 'createElement = function', 'scheduler.unstable_', 'react-dom']) {
+    assert.ok(!bundle.includes(marker), `React implementation marker absent: ${marker}`);
+  }
+  assert.ok(bundle.includes('require("react/jsx-runtime")'));
+  assert.ok(bundle.includes('require("@deepseek-ai/dsh-client-ui-primitives/client")'));
+  // React and the host primitives are never declared as runtime dependencies.
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.dependencies, undefined);
+});
+
+test('bundle contract: no direct new Notification, no icon key, no DOM mutation APIs', () => {
+  assert.ok(!/\bnew Notification\b/.test(bundle));
+  assert.ok(!/(^|[^A-Za-z0-9_$-])icon\s*:/.test(bundle), 'no `icon:` key in the bundle');
+  assert.ok(!/"icon"\s*:/.test(bundle));
+  // The only icon occurrences are the settings.section.icon slot name and the data attribute.
+  for (const m of bundle.matchAll(/\bicon\b/g)) {
+    const around = bundle.slice(Math.max(0, m.index - 30), m.index + 30);
+    assert.ok(/settings\.section\.icon|data-dsh-notify-icon/.test(around), `unexpected icon identifier: ${around}`);
+  }
+  for (const api of ['MutationObserver', 'querySelector', 'getElementById', 'innerHTML', 'dangerouslySetInnerHTML', 'setInterval', 'eval(']) {
+    assert.ok(!bundle.includes(api), `bundle free of ${api}`);
+  }
+  // Notification options object carries exactly the four keys.
+  assert.ok(bundle.includes('{body:formatted.body,tag:formatted.tag,renotify:!0,silent:formatted.silent}'));
+});
+
+test('tokens contract: tokens.css equals the deterministic render and is scoped under .ntf_tokens', () => {
+  const generated = renderTokens(baseline);
+  const current = readFileSync(TOKENS_PATH, 'utf8');
+  assert.equal(current, generated);
+  assert.equal(renderTokens(baseline), generated, 'render is deterministic');
+  assert.equal(generated, generated.replace(/\r/g, ''), 'LF only');
+  assert.ok(generated.endsWith('\n'));
+  // Header records the host dark selector.
+  assert.ok(generated.includes('/* Host dark selector: body[data-ds-dark-theme] (the host removes it for light). */'));
+  // Every rule is scoped: no bare `body {` / `:root {` that could shadow host tokens.
+  const selectors = [...generated.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{/g)].map((m) => m[1].trim());
+  assert.ok(selectors.length >= 2);
+  for (const selector of selectors) {
+    assert.ok(selector.includes('.ntf_tokens'), `scoped selector: ${selector}`);
+  }
+  assert.ok(!/^\s*:root\s*\{/m.test(generated));
+  // Counts match the host baseline (light 240 / dark 238).
+  const lightBlock = generated.slice(generated.indexOf('.ntf_tokens {'), generated.indexOf('body[data-ds-dark-theme] .ntf_tokens'));
+  const darkBlock = generated.slice(generated.indexOf('body[data-ds-dark-theme] .ntf_tokens'));
+  const countVars = (text) => [...text.matchAll(/^\s+(--dsw-[a-z0-9-]+):/gm)].length;
+  assert.equal(countVars(lightBlock), 240);
+  assert.equal(countVars(darkBlock), 238);
+  // The sheet is NOT imported into the runtime stylesheet (it is static reference only).
+  const styles = readFileSync(join(ROOT, 'src', 'client', 'host-shell', 'styles.ts'), 'utf8');
+  assert.ok(!styles.includes('tokens.css'));
+  assert.ok(!bundle.includes('--dsw-alias-bg-base:'), 'runtime bundle does not redeclare host --dsw-* variables');
+});
+
+test('css contract: every class is ntf_*, no colour literal, no !important, every var is a known host token', () => {
+  const cssFiles = list('src/client', /\.css$/).filter((f) => !f.endsWith('tokens.css'));
+  assert.ok(cssFiles.includes('src/client/domains/settings/settings.css'));
+  const known = new Set([...Object.keys(baseline.tokens.light), ...Object.keys(baseline.tokens.dark)]);
+  const base = new Set(['--dsw-radius-xs', '--dsw-radius-sm', '--dsw-radius-md', '--dsw-radius-lg', '--dsw-radius-xl', '--dsw-radius-panel', '--dsw-font-family']);
+  let rules = 0;
+  for (const file of cssFiles) {
+    const text = readFileSync(join(ROOT, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.ok(!/(?:#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\s*\()/.test(text), `${file}: no colour literal`);
+    assert.ok(!/!important/.test(text), `${file}: no !important`);
+    for (const m of text.matchAll(/var\(\s*(--[a-z0-9-]+)/g)) {
+      assert.ok(known.has(m[1]) || base.has(m[1]), `${file}: ${m[1]} is a host token`);
+    }
+    for (const m of text.matchAll(/([^{}]+)\{/g)) {
+      const prelude = m[1].trim();
+      if (prelude.startsWith('@')) continue;
+      rules += 1;
+      for (const cls of prelude.matchAll(/\.([A-Za-z0-9_-]+)/g)) assert.ok(cls[1].startsWith('ntf_'), `${file}: .${cls[1]} uses the ntf_ prefix`);
+    }
+  }
+  assert.ok(rules > 20);
+  // The dark-mode-critical surfaces use host tokens (resolved values differ light vs dark).
+  const settingsCss = readFileSync(join(ROOT, 'src/client/domains/settings/settings.css'), 'utf8');
+  assert.ok(settingsCss.includes('background: var(--dsw-alias-bg-base)'));
+  assert.ok(settingsCss.includes('background: var(--dsw-alias-card-fill)'));
+  assert.ok(settingsCss.includes('color: var(--dsw-alias-label-primary)'));
+  // The panel is never transparent and never a white literal.
+  const active = /\.ntf_active\s*\{([^}]*)\}/.exec(settingsCss);
+  assert.ok(active !== null);
+  assert.ok(/color:\s*var\(--dsw-alias-label-primary\)/.test(active[1]));
+  assert.ok(/background:\s*var\(--dsw-alias-bg-base\)/.test(active[1]));
+  const card = /\.ntf_card\s*\{([^}]*)\}/.exec(settingsCss);
+  assert.ok(card !== null);
+  assert.ok(/background:\s*var\(--dsw-alias-card-fill\)/.test(card[1]));
+  // The CSS block is inlined into the bundle as text.
+  assert.ok(bundle.includes('.ntf_active'));
+  assert.ok(bundle.includes('data-dsh-notify-settings'));
+});
+
+test('primitives contract: the whitelist is the only exit and matches PRIMITIVE_NAMES', () => {
+  const file = readFileSync(join(ROOT, 'src/client/host-shell/primitives.ts'), 'utf8');
+  const reexport = /export\s*\{([^}]*)\}\s*from\s*['"]@deepseek-ai\/dsh-client-ui-primitives\/client['"]/.exec(file);
+  assert.ok(reexport !== null);
+  const names = reexport[1].split(',').map((s) => s.trim()).filter(Boolean).sort();
+  assert.deepEqual(names, ['Button', 'Input', 'SegmentedControl', 'Switch']);
+  const frozen = /PRIMITIVE_NAMES[^=]*=\s*Object\.freeze\(\[([^\]]*)\]\)/.exec(file);
+  assert.ok(frozen !== null);
+  const declared = [...frozen[1].matchAll(/['"]([A-Za-z0-9_]+)['"]/g)].map((m) => m[1]).sort();
+  assert.deepEqual(declared, names);
+  // Only primitives.ts (runtime) and its ambient d.ts name the host package in source.
+  for (const rel of list('src/client', /\.(ts|tsx|d\.ts)$/)) {
+    if (rel === 'src/client/host-shell/primitives.ts' || rel === 'src/client/host-shell/dsh-primitives.d.ts') continue;
+    assert.ok(!readFileSync(join(ROOT, rel), 'utf8').includes('@deepseek-ai/dsh-client-ui-primitives'), `${rel} does not name the host primitives package`);
+  }
+  // Every primitive the bundle pulls off the host module is whitelisted.
+  const used = [...bundle.matchAll(/import_client\.([A-Za-z0-9_]+)/g)].map((m) => m[1]).sort();
+  for (const name of used) assert.ok(names.includes(name), `bundle uses whitelisted primitive ${name}`);
+  assert.ok(used.length > 0);
+});
+
+test('locale contract: zh and en carry identical keys, no empty values, aligned placeholders', () => {
+  const zhKeys = Object.keys(zh).sort();
+  const enKeys = Object.keys(en).sort();
+  assert.deepEqual(zhKeys, enKeys);
+  assert.ok(zhKeys.length >= 80, `settings copy is present (${zhKeys.length} keys)`);
+  for (const key of zhKeys) {
+    assert.equal(typeof zh[key], 'string');
+    assert.ok(zh[key].trim().length > 0);
+    assert.ok(en[key].trim().length > 0);
+    const ph = (s) => [...s.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]).sort().join(',');
+    assert.equal(ph(zh[key]), ph(en[key]), `placeholders of ${key}`);
+  }
+  for (const key of ['settings.title', 'settings.enabled.label', 'settings.events.burst', 'settings.events.burstHint', 'settings.menu.mute', 'settings.menu.unmute', 'settings.diag.permission', 'settings.diag.connection', 'settings.diag.role', 'settings.diag.last']) {
+    assert.ok(key in zh && key in en, `required key ${key}`);
+  }
+  assert.equal(zh['settings.title'], '通知');
+  assert.equal(en['settings.title'], 'Notifications');
+  assert.equal(zh['settings.menu.mute'], '静音此会话');
+  assert.equal(en['settings.menu.unmute'], 'Unmute this session');
+});
+
+test('red-line contract: client sources carry no CJK, no any, no eval, no DOM patching', () => {
+  const files = list('src/client', /\.(ts|tsx|css)$/);
+  assert.ok(files.length >= 25);
+  const cjk = /[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+  for (const rel of files) {
+    const text = readFileSync(join(ROOT, rel), 'utf8');
+    if (rel === 'src/client/host-shell/tokens.css') continue;
+    assert.ok(!cjk.test(text), `${rel}: zero CJK`);
+    assert.ok(!/\bany\b\s*[;,)\]>|&]/.test(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')), `${rel}: no any type`);
+  }
+  // Only host-shell/styles.ts may create DOM nodes, and only its own style element.
+  const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/\/[^\n]*/g, '');
+  for (const rel of files) {
+    if (rel === 'src/client/host-shell/styles.ts') continue;
+    const text = stripComments(readFileSync(join(ROOT, rel), 'utf8'));
+    assert.ok(!/document\.(?:createElement|querySelector|getElementById|body|head|documentElement)/.test(text), `${rel}: no document access`);
+    assert.ok(!/MutationObserver|innerHTML|dangerouslySetInnerHTML/.test(text), `${rel}: no DOM patching`);
+  }
+  const styles = stripComments(readFileSync(join(ROOT, 'src/client/host-shell/styles.ts'), 'utf8'));
+  assert.ok(styles.includes("document.createElement('style')"));
+  assert.ok(styles.includes('head.appendChild(tag)'));
+  assert.ok(!/querySelector|MutationObserver|innerHTML/.test(styles));
+  assert.ok(!/\.removeChild\(|\.appendChild\((?!tag\))/.test(styles));
+  // The stylesheet identity is the plugin's own.
+  assert.ok(styles.includes("STYLE_ID = 'dsh-notify/client.css'"));
+});
+
+test('compat projections exist: settings page hooks for H9–H12', () => {
+  // The stable attributes the real-host compat suite asserts against.
+  for (const attr of ['data-dsh-notify-settings', 'data-dsh-notify-row', 'data-dsh-notify-test', 'data-dsh-notify-diag', 'data-dsh-notify-diag-field', 'data-dsh-notify-muted-list', 'data-dsh-notify-muted-item']) {
+    assert.ok(bundle.includes(attr), `bundle carries ${attr}`);
+  }
+  assert.ok(bundle.includes('data-dsh-notify-mute-item'));
+  assert.ok(bundle.includes('data-dsh-notify-icon'));
+  assert.ok(existsSync(join(ROOT, 'scripts', 'test-compat.mjs')));
+});

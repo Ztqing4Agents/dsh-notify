@@ -12,6 +12,7 @@ import type {
   PresenceReport,
   PresenceResponse,
   Settings,
+  SettingsPatch,
   StreamPayload,
   TestResponse,
   TestTrigger,
@@ -150,7 +151,7 @@ export interface ApiClient {
   /** GET /settings. */
   getSettings(signal?: AbortSignal): Promise<Settings>;
   /** POST /settings. */
-  updateSettings(patch: Partial<Settings>): Promise<Settings>;
+  updateSettings(patch: SettingsPatch): Promise<Settings>;
   /**
    * GET /events: one Long-Poll request. `after` is the last seen seq; `boot` is the bootId
    * the cursor belongs to (empty on the very first request).
@@ -178,7 +179,7 @@ export function createApi(options: ApiOptions = {}): ApiClient {
     async getSettings(signal?: AbortSignal): Promise<Settings> {
       return (await requestJson(options, 'GET', '/settings', undefined, options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS, signal)) as Settings;
     },
-    async updateSettings(patch: Partial<Settings>): Promise<Settings> {
+    async updateSettings(patch: SettingsPatch): Promise<Settings> {
       return (await requestJson(options, 'POST', '/settings', patch, options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS)) as Settings;
     },
     async events(after: number, boot: string, signal?: AbortSignal): Promise<StreamPayload> {

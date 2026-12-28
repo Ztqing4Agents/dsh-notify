@@ -50,7 +50,7 @@ function fakeClock() {
  */
 function make(settings = {}) {
   const clock = fakeClock();
-  const state = { value: { enabled: true, events: { approval: true, choice: true, input: true, failed: true, completed: true }, muteSubagents: true, mutedSessionIds: [], ...settings } };
+  const state = { value: { enabled: true, events: { approval: true, choice: true, input: true, failed: true, completed: true, burst: true }, muteSubagents: true, mutedSessionIds: [], ...settings } };
   const queue = new NoticeQueue({
     bootId: 'boot-A',
     now: clock.now,
@@ -352,6 +352,21 @@ describe('NoticeQueue: settings filter', () => {
     assert.equal(isNoticeAllowed({}, { sessionId: 's', kind: 'completed' }), true);
     assert.equal(isNoticeAllowed({ events: { completed: false } }, { sessionId: 's', kind: 'completed' }), false);
     assert.equal(isNoticeAllowed({ muteSubagents: true }, { sessionId: 's', kind: 'completed', subagent: true }), false);
+  });
+
+  it('events.burst=false publishes every completion individually (no folding, no summary)', () => {
+    const { queue, clock, settings } = make();
+    settings.value.events.burst = false;
+    const first = queue.show({ sessionId: 'a', kind: 'completed' });
+    const second = queue.show({ sessionId: 'b', kind: 'completed' });
+    const third = queue.show({ sessionId: 'c', kind: 'completed' });
+    assert.notEqual(first, null);
+    assert.notEqual(second, null);
+    assert.notEqual(third, null);
+    assert.equal(queue.burstOpen, false);
+    clock.advance(10_000);
+    assert.equal(queue.currentSeq, 3);
+    assert.equal(queue.eventsSince(0).filter((event) => event.key === 'summary').length, 0);
   });
 });
 

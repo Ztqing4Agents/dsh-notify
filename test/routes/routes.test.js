@@ -314,7 +314,7 @@ describe('routes: settings GET / POST', () => {
     assert.equal(res.status, 200);
     assert.equal(res.body.schemaVersion, 1);
     assert.equal(res.body.enabled, true);
-    assert.deepEqual(res.body.events, { approval: true, choice: true, input: true, failed: true, completed: true });
+    assert.deepEqual(res.body.events, { approval: true, choice: true, input: true, failed: true, completed: true, burst: true });
     assert.equal(res.body.completedPolicy, 'background');
     assert.equal(res.body.soundMode, 'system');
     assert.deepEqual(res.body.mutedSessionIds, []);

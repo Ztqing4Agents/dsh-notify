@@ -36,7 +36,7 @@ describe('settings defaults and schema', () => {
     assert.deepEqual(defaults, {
       schemaVersion: 1,
       enabled: true,
-      events: { approval: true, choice: true, input: true, failed: true, completed: true },
+      events: { approval: true, choice: true, input: true, failed: true, completed: true, burst: true },
       completedPolicy: 'background',
       idleAwayMinutes: 3,
       keepOnReturn: false,

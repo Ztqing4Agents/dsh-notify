@@ -57,8 +57,6 @@ export interface AttentionGate {
   isAway(idleMs: number): boolean;
   /** Effective idle threshold in ms: test override, else settings minutes. */
   resolveIdleMs(settings: Settings): number;
-  /** Decide whether a notice of one kind may be delivered under current settings. */
-  shouldNotify(settings: Settings, notice: NoticeKind, facts?: { sessionId?: string | undefined; key?: string | undefined; subagent?: boolean | undefined }): boolean;
 }
 
 /**
@@ -151,16 +149,6 @@ export function createAttentionGate(options: AttentionGateOptions = {}): Attenti
     return Math.round(minutes * MS_PER_MINUTE);
   };
 
-  const shouldNotify = (settings: Settings, notice: NoticeKind, facts: { sessionId?: string | undefined; key?: string | undefined; subagent?: boolean | undefined } = {}): boolean => {
-    if (!settings.enabled) return false;
-    if (!settings.events[notice]) return false;
-    if (facts.sessionId !== undefined && settings.mutedSessionIds.includes(facts.sessionId)) return false;
-    if (facts.key !== undefined && settings.mutedSessionIds.includes(facts.key)) return false;
-    if (facts.subagent === true && settings.muteSubagents) return false;
-    if (notice !== 'completed') return true;
-    return completedAllowed(settings, isAway(resolveIdleMs(settings)), false);
-  };
-
   return {
     get listening(): boolean {
       return listening;
@@ -192,7 +180,6 @@ export function createAttentionGate(options: AttentionGateOptions = {}): Attenti
     noteActivity,
     isAway,
     resolveIdleMs,
-    shouldNotify,
   };
 }
 

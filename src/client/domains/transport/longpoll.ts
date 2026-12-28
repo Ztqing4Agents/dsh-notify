@@ -18,7 +18,7 @@
 import { sleep } from '../../shared/timeout.ts';
 import { normalizeHealth, normalizeStreamPayload } from '../../shared/validate.ts';
 import type { ApiClient } from '../../shared/api.ts';
-import type { StreamEvent, TimerApi } from '../../shared/types.ts';
+import type { PollPhase, StreamEvent, TimerApi } from '../../shared/types.ts';
 
 /** Boot/cursor/pending snapshot carried by every poll response. */
 export interface PollStatus {
@@ -43,6 +43,8 @@ export interface LongPollOptions {
   timers?: TimerApi | undefined;
   /** Backoff steps in milliseconds; the last step repeats. */
   backoffMs?: readonly number[] | undefined;
+  /** Called whenever the connection phase changes (diagnostics card). */
+  onPhase?(phase: PollPhase): void;
 }
 
 /** Reconnect backoff steps (ms). */
@@ -72,10 +74,18 @@ export function createLongPoll(options: LongPollOptions): LongPoll {
   let bootId: string | null = null;
   let cursor = 0;
   let failures = 0;
+  let phase: PollPhase = 'idle';
+
+  const setPhase = (next: PollPhase): void => {
+    if (phase === next) return;
+    phase = next;
+    options.onPhase?.(next);
+  };
 
   const statusOf = (boot: string, seq: number, pendingCount: number): PollStatus => ({ bootId: boot, seq, pendingCount });
 
   const run = async (): Promise<void> => {
+    setPhase('polling');
     while (!controller.signal.aborted) {
       try {
         if (bootId === null) {
@@ -87,6 +97,7 @@ export function createLongPoll(options: LongPollOptions): LongPoll {
           bootId = health.bootId;
           cursor = health.seq;
           failures = 0;
+          setPhase('connected');
           options.onBaseline(statusOf(bootId, cursor, health.pendingCount));
           continue;
         }
@@ -96,6 +107,7 @@ export function createLongPoll(options: LongPollOptions): LongPoll {
           throw new Error('malformed-events');
         }
         failures = 0;
+        setPhase('connected');
         const status = statusOf(payload.bootId, payload.seq, payload.pendingCount);
         if (payload.bootId !== bootId) {
           // Host restarted: new baseline, never replay anything from the old boot.
@@ -121,6 +133,7 @@ export function createLongPoll(options: LongPollOptions): LongPoll {
         }
       } catch (error) {
         if (controller.signal.aborted) return;
+        setPhase('reconnecting');
         options.onError?.(error);
         const step = backoff[Math.min(failures, backoff.length - 1)] ?? 5000;
         failures += 1;

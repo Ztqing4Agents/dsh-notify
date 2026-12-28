@@ -166,17 +166,19 @@ test('gate: resolveIdleMs converts settings minutes to ms and honours the test o
   assert.equal(gate.resolveIdleMs(makeSettings({ idleAwayMinutes: 3 })), 180_000);
 });
 
-test('gate: shouldNotify applies enabled / per-kind switches / mutes', () => {
+test('gate: the gate exposes no duplicate shouldNotify decision; suppressionReason is the single path', () => {
   const gate = createAttentionGate({ target: fakeTarget(), document: fakeDocument(), now: fakeClock().now });
   gate.start();
-  assert.equal(gate.shouldNotify(makeSettings(), 'approval'), true);
-  assert.equal(gate.shouldNotify(makeSettings({ enabled: false }), 'approval'), false);
-  assert.equal(gate.shouldNotify(makeSettings({ events: { approval: false } }), 'approval'), false);
-  assert.equal(gate.shouldNotify(makeSettings({ events: { approval: false } }), 'failed'), true);
-  assert.equal(gate.shouldNotify(makeSettings({ mutedSessionIds: ['s1'] }), 'failed', { sessionId: 's1', key: 's1' }), false);
-  assert.equal(gate.shouldNotify(makeSettings({ mutedSessionIds: ['s1'] }), 'failed', { sessionId: 's2', key: 's2' }), true);
-  assert.equal(gate.shouldNotify(makeSettings(), 'failed', { subagent: true }), false);
-  assert.equal(gate.shouldNotify(makeSettings({ muteSubagents: false }), 'failed', { subagent: true }), true);
+  assert.equal('shouldNotify' in gate, false);
+  const facts = { sessionId: 's1', key: 's1', currentSessionKey: null };
+  assert.equal(suppressionReason(gate, makeSettings(), 'approval', facts), null);
+  assert.equal(suppressionReason(gate, makeSettings({ enabled: false }), 'approval', facts), 'disabled');
+  assert.equal(suppressionReason(gate, makeSettings({ events: { approval: false } }), 'approval', facts), 'kind-off');
+  assert.equal(suppressionReason(gate, makeSettings({ events: { approval: false } }), 'failed', facts), null);
+  assert.equal(suppressionReason(gate, makeSettings({ mutedSessionIds: ['s1'] }), 'failed', facts), 'muted');
+  assert.equal(suppressionReason(gate, makeSettings({ mutedSessionIds: ['s1'] }), 'failed', { ...facts, sessionId: 's2', key: 's2' }), null);
+  assert.equal(suppressionReason(gate, makeSettings(), 'failed', { ...facts, subagent: true }), 'subagent-muted');
+  assert.equal(suppressionReason(gate, makeSettings({ muteSubagents: false }), 'failed', { ...facts, subagent: true }), null);
 });
 
 test('completedPolicy: background / other-session / always / never', () => {
