@@ -1,0 +1,91 @@
+# Publish this package on a version tag through npm trusted publishing (OIDC).
+#
+# Pushing a `v<version>` tag is the only release trigger. `check-version` runs before
+# anything is installed, so a tag that disagrees with `package.json` fails in seconds
+# instead of after a full install and test pass.
+#
+# Trusted publisher record on npmjs.com (Settings -> Trusted publishing):
+#   repository: Ztqing4Agents/dsh-notify
+#   workflow:   publish.yml
+#   allowed action: `npm publish`
+# This file's NAME is part of that record. Renaming or moving it breaks publishing
+# until the record is updated; the failure looks like a plain 404 on publish with
+# nothing in the log pointing at the workflow name.
+#
+# Three settings here are load-bearing rather than stylistic:
+#
+#   1. No npm auth field on setup-node. Setting it writes an empty token line into
+#      .npmrc, npm authenticates with that empty token instead of doing the OIDC
+#      exchange, and the publish dies with E404.
+#   2. No npm auth token environment variable anywhere, not even an empty string.
+#      Its presence alone makes npm take the token path and skip OIDC (ENEEDAUTH).
+#   3. Node 24. Trusted publishing needs npm >= 11.5.1; Node 22 ships npm 10.x, which
+#      has no OIDC support at all.
+#
+# Both actions are pinned by commit SHA (not by a movable tag).
+
+name: publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write  # the release step creates the GitHub Release for this tag
+  id-token: write   # the OIDC token npm exchanges for a short-lived publish credential
+
+# One publish at a time, and never cancel one that is already running: half a publish
+# is worse than a queued one.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          # check-version decides "a tag points at HEAD" with `git tag --points-at HEAD`.
+          # A shallow clone without tags would answer "no tag" and skip that assertion
+          # instead of failing the run.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4
+        with:
+          node-version: 24
+
+      # Fail fast, before the install: this asserts the tag is v<package.json version>.
+      - name: tag matches package.json
+        run: node scripts/check-version.mjs
+
+      - run: npm ci
+
+      # `prepublishOnly` already runs build, check, test and check-version again, so no
+      # separate check / test steps are repeated here.
+      - run: npm publish --provenance --access public
+
+      # The GitHub Release comes after the publish on purpose: a version that never
+      # reached npm must not leave a Release behind. A re-run cannot repair a missing
+      # Release because the publish step fails first (the version already exists);
+      # backfill with the same body generator:
+      #   node scripts/release-body.mjs v1.2.3 | gh release create v1.2.3 \
+      #     --title v1.2.3 --notes-file - --verify-tag
+      #
+      # The body is docs/releases/<tag>.md minus its `# vX.Y.Z` title (GitHub already
+      # shows the tag); nothing is appended, so the online Release and the repository
+      # file differ by exactly that one heading line.
+      - name: create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release $tag already exists - leaving it alone"
+            exit 0
+          fi
+          node scripts/release-body.mjs "$tag" \
+            | gh release create "$tag" --title "$tag" --notes-file - --verify-tag

@@ -29,7 +29,10 @@
     "client.js",
     "lib",
     "locale",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "README.md",
+    "README.en.md",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",
@@ -37,20 +40,25 @@
   },
   "scripts": {
     "build": "node scripts/build-client.mjs",
-    "check": "npm run check:syntax && npm run check:hosts && npm run check:arch && npm run check:client && npm run check:i18n && npm run check:tokens && npm run check:types",
+    "check": "npm run check:syntax && npm run check:hosts && npm run check:arch && npm run check:client && npm run check:i18n && npm run check:docs:standards && npm run check:tokens && npm run check:types",
     "check:client": "node scripts/check-client.mjs",
     "check:syntax": "node scripts/check-syntax.mjs",
     "check:hosts": "node scripts/sync-hosts.mjs",
     "check:arch": "node scripts/check-arch.mjs",
     "check:i18n": "node scripts/check-i18n.mjs",
+    "check:docs:standards": "node scripts/check-docs-standards.mjs",
     "check:tokens": "node scripts/sync-host-tokens.mjs --check",
     "check:types": "tsc -p tsconfig.lib.json && tsc -p tsconfig.client.json",
+    "check:host-drift": "node scripts/host-drift.mjs",
+    "check:version": "node scripts/check-version.mjs",
+    "release:body": "node scripts/release-body.mjs",
     "sync:host-tokens": "node scripts/sync-host-tokens.mjs",
     "test": "node scripts/run-tests.mjs",
     "test:compat": "node scripts/test-compat.mjs",
     "verify:phase1": "node scripts/verify-phase1.mjs",
     "verify:phase2": "node scripts/verify-phase2.mjs",
-    "verify:phase4": "node scripts/verify-phase4.mjs"
+    "verify:phase4": "node scripts/verify-phase4.mjs",
+    "prepublishOnly": "npm run build && npm run check && npm test && node scripts/check-version.mjs"
   },
   "dsh": {
     "manifestVersion": 1,
