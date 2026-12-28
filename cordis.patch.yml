@@ -1,0 +1,9 @@
+# Bundle layer for dsh-notify. The Host half serves /api/dsh-notify/*.
+# This one row only makes the package selectable as a profile bundle.
+# `id` is the internal short name (same source as the route prefix and state directory),
+# `name` is the module specifier = package name (scoped).
+# The quotes around the `@`-prefixed scalar are required: without them YAML would not
+# accept a bare `@` start and the profile would fail to boot.
+- insert:
+    - id: dsh-notify
+      name: '@ztqing4agents/dsh-notify'

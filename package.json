@@ -1,0 +1,56 @@
+{
+  "name": "@ztqing4agents/dsh-notify",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Native desktop notifications for DeepSeek Harness — Host half (long-poll event stream, pessimistic state tracker, atomic settings store).",
+  "license": "MIT",
+  "author": {
+    "name": "Ztqing"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ztqing4Agents/dsh-notify.git"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "notifications"
+  ],
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "cordis.patch.yml"
+  ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "scripts": {
+    "check:syntax": "node scripts/check-syntax.mjs",
+    "check:hosts": "node scripts/sync-hosts.mjs",
+    "check:arch": "node scripts/check-arch.mjs",
+    "check:types": "tsc -p tsconfig.lib.json",
+    "test": "node scripts/run-tests.mjs",
+    "verify:phase1": "node scripts/verify-phase1.mjs"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.4.0-0 <0.5.0-0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "typescript": "^5.9.0"
+  }
+}
