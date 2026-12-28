@@ -12,7 +12,7 @@
 
 ## 分层与组合根
 
-`src/client/app/index.tsx` 是浏览器模块入口（`client.js` 以包名 `@ztqing4agents/dsh-notify` 注册到 `window.__ModuleLoader__`）。`apply(ctx)` 每次页面加载执行一次：调用 `createAppRuntime({ ctx })` 建立运行时，把当前实例挂到模块级 `runtimeHolder`，调用 `injectStyles()` 注入插件样式，再通过 `registerSeats()` 注册三个宿主槽位；`ctx.effect` 的回调负责在卸载时释放槽位、移除样式、调用 `runtime.dispose()`。`createRuntime(ctx)` 只建运行时不挂槽位，供 SSR 测试与诊断使用。运行时 Cordis 服务注入为 `export const inject = ['uiSession', 'uiWorkspace', 'locale', 'slots']`。
+`src/client/app/index.tsx` 是浏览器模块入口（`client.js` 以包名 `@ztqing4agents/dsh-notify` 注册到 `window.__ModuleLoader__`）。`apply(ctx)` 每次页面加载执行一次：调用 `createAppRuntime({ ctx })` 建立运行时，把当前实例挂到模块级 `runtimeHolder`，调用 `injectStyles()` 注入插件样式，再通过 `registerSeats()` 注册两个宿主槽位；`ctx.effect` 的回调负责在卸载时释放槽位、移除样式、调用 `runtime.dispose()`。`createRuntime(ctx)` 只建运行时不挂槽位，供 SSR 测试与诊断使用。运行时 Cordis 服务注入为 `export const inject = ['uiSession', 'uiWorkspace', 'locale', 'slots']`。
 
 `createAppRuntime(options)` 是组合根：创建 API 客户端（`shared/api.ts`，同源 `fetch`、`cache: 'no-store'`、普通请求 15s 超时、Long-Poll 35s 一次性超时）、`AppBadge`、`AudioPlayer`、`AttentionGate`、`ClickHandler`、`Notifier`、`Bus`、`SessionWatcher`、`LongPoll` 与 `LeaderElector`。启动握手依次读取 `GET /health`（采纳 `bootId`、`seq`、`pendingCount`、`hostVersion`、`supportedHosts` 作为基线）与 `GET /settings`，随后把 `ready` 置为 `true` 并调用 `leader.start()`。`dispose()` 幂等：中止 Long-Poll、释放 leader 锁、退订总线 / 宿主可观察量 / locale / 窗口事件、关闭全部通知、释放音频上下文，并移除诊断全局。运行时不保存任何全局单例状态，页面卸载后重新 `apply` 会得到全新实例。
 
@@ -59,29 +59,29 @@
 
 ## 设置页与右键静音
 
-**设置页**（`SettingsSection.tsx`，`settings.section`，id `dsh-notify`，order 100）没有自己的业务状态：读运行时快照、写经 `runtime.updateSettings(patch)`、测试经 `runtime.triggerTest(kind)`。页面按五个分组组织：
+**入口与槽位**：插件 → `@ztqing4agents/dsh-notify` → 设置（Plugins → `@ztqing4agents/dsh-notify` → Settings）。配置界面只挂 `plugins.bundle.config`（`key: '@ztqing4agents/dsh-notify'`、`locale: 'pluginManager'`），不再注册全局设置侧的 `settings.section` / `settings.section.icon`；状态仍只保存在 `$DSH_HOME/dsh-notify/settings.json`，经 `POST /api/dsh-notify/settings` 写入，不迁移到 Cordis `Config` Schema。组件适配宿主 `PluginConfigViewProps`（`view: 'summary' | 'page'`、忽略 `form`）：`view === 'summary'` 只输出一行紧凑状态摘要（启用状态与提示音模式），`view === 'page'` 渲染完整内嵌分组配置；`SettingsSection` 与 `SettingsConfigView` 是同一实现的两个导出名。
 
-- **通用**：总开关 `enabled`（Switch）；提示音 `soundMode`（SegmentedControl 三选：系统 / 静音 / 轻音）；前台闲置阈值 `idleAwayMinutes`（数字输入，0–60 的整数，0 关闭；非法草稿不提交，失焦复位）。
-- **通知类型**：五个可见开关，顺序为 `approval`、`question`、`completed`、`failed`、`burst`。`question` 是「需要选择 / 需要输入」的合并开关，读写时同时映射 Host 的 `choice` 与 `input` 两个键（`eventSwitchKeys('question') = ['choice','input']`，两者都为真才显示为开，切换时双写）；`burst` 控制连续完成是否折叠为摘要。
-- **隐私与静音**：`privacyMode`（Switch）；静音会话列表（逐条显示 session id 与移除按钮）、手动添加输入框与「添加」「添加当前会话」按钮，上限 200 条、单条 ≤ 256 字符、去重、忽略空白。
-- **测试**：三个按钮 `approval` / `completed` / `failed`，调用 `POST /test`；状态行显示最近一次触发结果（成功带 `seq`，失败带错误码）。
-- **诊断**：`<dl>` 四行字段——通知权限（`granted` / `denied` / `default` / `unsupported`）、长轮询连接（`pollPhase`）、窗口身份（`leader` / `follower` / `stopped`）、最近投递或抑制（类型 + 原因，或「暂无」）；`privacyMode` 开启时最近投递只显示占位文案，不泄露会话标题。`compatHint === 'unknown-host'` 时在卡片底部额外渲染一条温和提示，正常宿主不渲染。
+**完整设置页**（`SettingsSection.tsx`）没有自己的业务状态：读运行时快照、写经 `runtime.updateSettings(patch)`、测试经 `runtime.triggerTest(kind)`。页面按五个内嵌分组组织（分组标题 + 细底线，无大顶栏与厚重外层卡片边框，紧凑「项名 + 控件 + 辅助说明」行布局）：
 
-设置页共 7 个 Switch（总开关 1、类型开关 5、隐私模式 1）、1 个三选 SegmentedControl、1 个数字输入、静音列表、测试区与诊断卡。所有控件是宿主原语（`Switch`、`SegmentedControl`、`Input`、`Button`）或语义化元素，带 `aria-label` / `aria-describedby` / `aria-live` 与 `data-dsh-notify-*` 定位属性；无横向溢出（700px 视口由 H12 断言）。宿主传入的 `close` 回调当前未使用（页面不离开设置）。
+- **通知行为**：总开关 `enabled`（Switch）；提示音 `soundMode`（SegmentedControl 三选：系统 / 静音 / 轻音）；前台闲置阈值 `idleAwayMinutes`（数字输入，0–60 的整数，0 关闭；非法草稿不提交，失焦复位）。
+- **事件类型**：五个可见开关，顺序为 `approval`、`question`、`completed`、`failed`、`burst`。`question` 是「需要选择 / 需要输入」的合并开关，读写时同时映射 Host 的 `choice` 与 `input` 两个键（`eventSwitchKeys('question') = ['choice','input']`，两者都为真才显示为开，切换时双写）；`burst` 控制连续完成是否折叠为摘要。
+- **免打扰与静音**：`privacyMode`（Switch）；静音会话列表（逐条显示 session id 与移除按钮）、手动添加输入框与「添加」「添加当前会话」按钮，上限 200 条、单条 ≤ 256 字符、去重、忽略空白。
+- **一键测试**：三个按钮 `approval` / `completed` / `failed`，调用 `POST /test`；状态行显示最近一次触发结果（成功带 `seq`，失败带错误码）。
+- **运行诊断**：`<dl>` 四行字段——通知权限（`granted` / `denied` / `default` / `unsupported`）、长轮询连接（`pollPhase`）、窗口身份（`leader` / `follower` / `stopped`）、最近投递或抑制（类型 + 原因，或「暂无」）；`privacyMode` 开启时最近投递只显示占位文案，不泄露会话标题。`compatHint === 'unknown-host'` 时在卡片底部额外渲染一条温和提示，正常宿主不渲染。
 
-**导航图标**（`SectionIcon.tsx`，`settings.section.icon`，id 与 section 一致，order 100）：按宿主传入的 `size` / `active` 渲染铃铛图标，颜色取自 `--dsw-*` token。
+设置页共 7 个 Switch（总开关 1、类型开关 5、隐私模式 1）、1 个三选 SegmentedControl、1 个数字输入、静音列表、测试区与诊断卡。所有控件是宿主原语（`Switch`、`SegmentedControl`、`Input`、`Button`）或语义化元素，带 `aria-label` / `aria-describedby` / `aria-live` 与 `data-dsh-notify-*` 定位属性；无横向溢出（700px 视口由 H12 断言）。宿主传入的 `close` 与 `form` 均不使用（页面不离开插件详情、也不使用宿主表单写入）。
 
 **会话右键静音**（`SessionMenuMuteItem.tsx`，Legacy 槽位 `sidebar.workspaces.session.menu.item`，id `dsh-notify:session-mute`，order 500）：宿主传入 `{ sessionId, displayTitle, useMenuOpenState }`；组件渲染 `<button type="button" role="menuitem">`，标签在「静音此会话 / 取消静音」之间切换，点击先 `setMenuOpen(false)` 关闭菜单（失败不阻塞保存），再把 `sessionId` 在 `mutedSessionIds` 中切换后整体提交。组件订阅运行时快照，其他窗口保存设置后重新打开菜单能看到最新状态；`displayTitle` 为空时使用本地化的无标题占位。
 
 ## 样式与主题
 
-`settings.css` 只使用 `ntf_*` 类选择器；颜色全部引用宿主 `--dsw-*` token（`--dsw-alias-bg-base`、`--dsw-alias-card-fill`、`--dsw-alias-label-primary` / `secondary` / `tertiary`、`--dsw-alias-border-l2`、`--dsw-alias-interactive-bg-hover`、`--dsw-alias-state-error-primary` / `success-primary`）与宿主基础圆角 / 字体变量；不写颜色字面量、不用 `!important`、不引用未知 token、不硬编码 CJK。暗色由宿主在 `body` 上切换 `data-ds-dark-theme` 完成，插件不自己判断主题，也不覆盖任何宿主 token。
+`settings.css` 只使用 `ntf_*` 类选择器；颜色全部引用宿主 `--dsw-*` token（`--dsw-alias-bg-base`、`--dsw-alias-label-primary` / `secondary` / `tertiary`、`--dsw-alias-border-l1` / `l2`、`--dsw-alias-interactive-bg-hover`、`--dsw-alias-state-error-primary` / `success-primary`）与宿主基础字体变量；分组标题配 0.5px 细底线，行与行之间用浅分隔线，紧凑排布；不写颜色字面量、不用 `!important`、不引用未知 token、不硬编码 CJK。暗色由宿主在 `body` 上切换 `data-ds-dark-theme` 完成，插件不自己判断主题，也不覆盖任何宿主 token。
 
 `tokens.css` 是 `scripts/sync-host-tokens.mjs` 从 `docs/reference/host-baseline.json` 确定性生成的静态参考表：全部规则作用域为 `.ntf_tokens`（该 class 不挂到任何宿主节点或插件 DOM 上），记录宿主暗色选择器 `body[data-ds-dark-theme]`，light 240 / dark 238 个 `--dsw-*` 变量；`check:client` C14 校验生成物一致、作用域与暗色选择器记录。`host-shell/styles.ts` 注入的 `<style data-plugin-css="dsh-notify/client.css">` 只包含 `settings.css`，按模块级标志保证每个文档一份，`remove()` 幂等；不查询宿主节点、不观察 DOM。
 
 ## i18n 与文案
 
-`locale/zh.json` 与 `locale/en.json` 各有 92 个扁平点号键，键集、占位符集合完全一致；构建期静态内联进 `client.js`，运行时不拉取任何语言包。`check:i18n` 校验两语键集与占位符、`t('…')` 与 `labelKey` 表中的静态键可解析、动态前缀在 `DYNAMIC_PREFIXES` 中枚举、`src/client/**`（含注释与 CSS）不出现 CJK。语言选择顺序：显式 `options.locale` → `ctx.locale.getLocale()?.active` → `navigator.language` → `zh`；`ctx.locale.subscribe` 触发时重建翻译器并重渲染。缺失键回退英文，再回退键名本身。运行时把当前翻译器挂到 `globalThis.__dshNotifyI18n` 供设置组件与自动化脚本读取。
+`locale/zh.json` 与 `locale/en.json` 各有 95 个扁平点号键，键集、占位符集合完全一致；构建期静态内联进 `client.js`，运行时不拉取任何语言包。`check:i18n` 校验两语键集与占位符、`t('…')` 与 `labelKey` 表中的静态键可解析、动态前缀在 `DYNAMIC_PREFIXES` 中枚举、`src/client/**`（含注释与 CSS）不出现 CJK。语言选择顺序：显式 `options.locale` → `ctx.locale.getLocale()?.active` → `navigator.language` → `zh`；`ctx.locale.subscribe` 触发时重建翻译器并重渲染。缺失键回退英文，再回退键名本身。运行时把当前翻译器挂到 `globalThis.__dshNotifyI18n` 供设置组件与自动化脚本读取。
 
 ## 权限降级与未知宿主自检
 

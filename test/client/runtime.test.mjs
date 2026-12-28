@@ -908,7 +908,7 @@ test('runtime: diagnostics snapshot carries permission, pollPhase, locale and st
     assert.equal(snap.pollPhase, 'connected');
     assert.equal(snap.locale, 'en');
     assert.equal(typeof env.runtime.translate('notice.approval.title', { session: 'X' }), 'string');
-    assert.equal(env.runtime.translate('settings.title'), 'Notifications');
+    assert.equal(env.runtime.translate('settings.summary.status'), 'Notifications {enabled} · Sound: {sound}');
     // A local subscription lets the runtime translator change with the locale.
     let localeListener = null;
     let activeLocale = 'en-US';
@@ -932,7 +932,7 @@ test('runtime: diagnostics snapshot carries permission, pollPhase, locale and st
       localeListener?.();
       assert.ok(seen.length >= 1);
       assert.equal(r2.getSnapshot().locale, 'zh');
-      assert.equal(r2.translate('settings.title'), '通知');
+      assert.equal(r2.translate('settings.summary.status'), '通知{enabled} · 提示音：{sound}');
       assert.notEqual(before, r2.getSnapshot());
     } finally {
       r2.dispose();

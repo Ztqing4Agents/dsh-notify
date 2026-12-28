@@ -4,8 +4,10 @@
  *
  * The baseline records, for the installed DSH Desktop host:
  *   - the host package version;
- *   - the plugin slots this project will mount (`settings.section`,
- *     `settings.section.icon`, `sidebar.workspaces.session.menu.item`);
+ *   - the plugin slots this project will mount (`plugins.bundle.config`,
+ *     `sidebar.workspaces.session.menu.item`), plus the retired
+ *     `settings.section` / `settings.section.icon` contracts recorded as non-required
+ *     baseline context;
  *   - the host event bus (`agent/status`, `agent/disposed`, `session/event`,
  *     `user-questions/request`) and the `sessionQuery` service;
  *   - the client context (`uiWorkspace.openSession`, and whether a symbol
@@ -53,6 +55,7 @@ const SOURCES = Object.freeze({
   apiCatalog: `${DSH}dsh-cordis-client-runner/src/client/api-catalog.ts`,
   clientModulesNotify: `${DSH}dsh-client-modules/src/client/notify.ts`,
   settingsSlots: `${DSH}dsh-client-ui-settings/src/client/contract/slots.ts`,
+  pluginManagerSlots: `${DSH}dsh-client-ui-plugin-manager/src/client/slot-contract.ts`,
   workspaceSlots: `${DSH}dsh-client-ui-workspace/src/client/contract/slots.ts`,
   workspaceNavigation: `${DSH}dsh-client-ui-workspace/src/client/navigation.ts`,
   workspaceIndex: `${DSH}dsh-client-ui-workspace/src/client/index.ts`,
@@ -541,6 +544,10 @@ export function extractBaseline(asarPath = HOST_ASAR) {
 
   /* --- slots */
   const slots = {
+    'plugins.bundle.config': {
+      ...extractSlot(asarPath, 'plugins.bundle.config'),
+      declaration: find(asarPath, SOURCES.pluginManagerSlots, /'plugins\.bundle\.config': \{ kind: 'keyed'; scope: 'root'; owner: PluginConfigViewProps \}/),
+    },
     'settings.section': {
       ...extractSlot(asarPath, 'settings.section'),
       declaration: find(asarPath, SOURCES.settingsSlots, /'settings\.section': \{ kind: 'list'; scope: 'root'; owner: SettingsSectionOwnerProps \}/),

@@ -66,7 +66,7 @@ test('bundle contract: no direct new Notification, no icon key, no DOM mutation 
   assert.ok(!/\bnew Notification\b/.test(bundle));
   assert.ok(!/(^|[^A-Za-z0-9_$-])icon\s*:/.test(bundle), 'no `icon:` key in the bundle');
   assert.ok(!/"icon"\s*:/.test(bundle));
-  // The only icon occurrences are the settings.section.icon slot name and the data attribute.
+  // The only icon occurrences are the removed legacy slot guard and the data attribute.
   for (const m of bundle.matchAll(/\bicon\b/g)) {
     const around = bundle.slice(Math.max(0, m.index - 30), m.index + 30);
     assert.ok(/settings\.section\.icon|data-dsh-notify-icon/.test(around), `unexpected icon identifier: ${around}`);
@@ -130,16 +130,14 @@ test('css contract: every class is ntf_*, no colour literal, no !important, ever
   // The dark-mode-critical surfaces use host tokens (resolved values differ light vs dark).
   const settingsCss = readFileSync(join(ROOT, 'src/client/domains/settings/settings.css'), 'utf8');
   assert.ok(settingsCss.includes('background: var(--dsw-alias-bg-base)'));
-  assert.ok(settingsCss.includes('background: var(--dsw-alias-card-fill)'));
   assert.ok(settingsCss.includes('color: var(--dsw-alias-label-primary)'));
   // The panel is never transparent and never a white literal.
   const active = /\.ntf_active\s*\{([^}]*)\}/.exec(settingsCss);
   assert.ok(active !== null);
   assert.ok(/color:\s*var\(--dsw-alias-label-primary\)/.test(active[1]));
   assert.ok(/background:\s*var\(--dsw-alias-bg-base\)/.test(active[1]));
-  const card = /\.ntf_card\s*\{([^}]*)\}/.exec(settingsCss);
-  assert.ok(card !== null);
-  assert.ok(/background:\s*var\(--dsw-alias-card-fill\)/.test(card[1]));
+  assert.ok(!/\.ntf_title\b/.test(settingsCss), 'no heavyweight top heading in the inline layout');
+  assert.ok(/\.ntf_groupTitle\s*\{[^}]*border-bottom/.test(settingsCss), 'group titles carry a thin bottom rule');
   // The CSS block is inlined into the bundle as text.
   assert.ok(bundle.includes('.ntf_active'));
   assert.ok(bundle.includes('data-dsh-notify-settings'));
@@ -178,11 +176,11 @@ test('locale contract: zh and en carry identical keys, no empty values, aligned 
     const ph = (s) => [...s.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]).sort().join(',');
     assert.equal(ph(zh[key]), ph(en[key]), `placeholders of ${key}`);
   }
-  for (const key of ['settings.title', 'settings.enabled.label', 'settings.events.burst', 'settings.events.burstHint', 'settings.menu.mute', 'settings.menu.unmute', 'settings.diag.permission', 'settings.diag.connection', 'settings.diag.role', 'settings.diag.last']) {
+  for (const key of ['settings.summary.status', 'settings.group.behavior', 'settings.group.events', 'settings.group.quiet', 'settings.group.test', 'settings.group.diag', 'settings.enabled.label', 'settings.events.burst', 'settings.events.burstHint', 'settings.menu.mute', 'settings.menu.unmute', 'settings.diag.permission', 'settings.diag.connection', 'settings.diag.role', 'settings.diag.last']) {
     assert.ok(key in zh && key in en, `required key ${key}`);
   }
-  assert.equal(zh['settings.title'], '通知');
-  assert.equal(en['settings.title'], 'Notifications');
+  assert.equal(zh['settings.group.behavior'], '通知行为');
+  assert.equal(en['settings.group.behavior'], 'Notification behavior');
   assert.equal(zh['settings.menu.mute'], '静音此会话');
   assert.equal(en['settings.menu.unmute'], 'Unmute this session');
 });
@@ -220,6 +218,8 @@ test('compat projections exist: settings page hooks for H9–H12', () => {
     assert.ok(bundle.includes(attr), `bundle carries ${attr}`);
   }
   assert.ok(bundle.includes('data-dsh-notify-mute-item'));
-  assert.ok(bundle.includes('data-dsh-notify-icon'));
+  assert.ok(bundle.includes('plugins.bundle.config'));
+  assert.ok(!bundle.includes('settings.section.icon'));
+  assert.ok(!bundle.includes('settings.section'));
   assert.ok(existsSync(join(ROOT, 'scripts', 'test-compat.mjs')));
 });

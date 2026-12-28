@@ -1,11 +1,13 @@
 /**
- * Notifications settings page (`settings.section`, id `dsh-notify`).
+ * Notifications configuration view for the plugin detail's Settings tab
+ * (`plugins.bundle.config`, key `@ztqing4agents/dsh-notify`).
  *
- * Mounted by the host inside its native settings dialog. Every control is a host
- * primitive from `host-shell/primitives.ts` (Switch, SegmentedControl, Input, Button)
- * or a plain semantic element styled only with host `--dsw-*` tokens via `ntf_*`
- * classes. The component holds no business state of its own: it reads the runtime
- * snapshot and writes through `runtime.updateSettings` / `runtime.triggerTest`.
+ * `view === 'page'` renders the full inline grouped configuration; `view === 'summary'`
+ * renders one compact status line for list summaries. Every control is a host primitive
+ * from `host-shell/primitives.ts` (Switch, SegmentedControl, Input, Button) or a plain
+ * semantic element styled only with host `--dsw-*` tokens via `ntf_*` classes. The
+ * component holds no business state of its own: it reads the runtime snapshot and writes
+ * through `runtime.updateSettings` / `runtime.triggerTest`.
  */
 import { useId, useState } from 'react';
 import type { ReactElement } from 'react';
@@ -27,11 +29,19 @@ import type { EventSwitchView } from './pure.ts';
 import type { SettingsRuntimeView, SettingsTranslate } from './runtime-view.ts';
 import { useRuntimeState, useSettingsRuntime, useTranslate } from './useSettingsRuntime.ts';
 
-/** Props the host may hand a `settings.section` component; all optional here. */
+/**
+ * Owner props of `plugins.bundle.config` (`PluginConfigViewProps` in host 0.4.0-rc.1).
+ * Host-owned `form` is deliberately ignored: settings live in
+ * `$DSH_HOME/dsh-notify/settings.json` and are written through `/api/dsh-notify/settings`.
+ */
 export interface SettingsSectionProps {
+  /** Which view the host asked for; defaults to `'page'`. */
+  view?: 'summary' | 'page' | undefined;
+  /** Host-owned form API; unused by this bundle. */
+  form?: unknown;
   /** Runtime injected by tests / previews; defaults to the page runtime created by `apply`. */
   runtime?: SettingsRuntimeView | null | undefined;
-  /** Host leave action (unused by this section: it never navigates away). */
+  /** Host leave action (unused by this view: it never navigates away). */
   close?: (() => void) | undefined;
 }
 
@@ -84,12 +94,52 @@ function Row(props: {
 }
 
 /**
- * Render the notifications settings page.
+ * Render the compact list summary of the notifications configuration.
  *
- * @param props - optional runtime / close from the host or a test harness.
- * @returns the section element.
+ * @param props - optional runtime from the host or a test harness.
+ * @returns one restrained status line, never the full form or diagnostics card.
+ */
+export function SettingsSummaryView(props: SettingsSectionProps = {}): ReactElement {
+  const runtime = useSettingsRuntime(props.runtime);
+  const state = useRuntimeState(runtime);
+  const t = useTranslate(runtime, state);
+  const settings = state.settings;
+  return (
+    <span className="ntf_summary" data-dsh-notify-summary="">
+      {t('settings.summary.status', {
+        enabled: t(settings.enabled ? 'settings.summary.on' : 'settings.summary.off'),
+        sound: t(SOUND_OPTIONS.find((option) => option.value === settings.soundMode)?.labelKey ?? 'settings.sound.system'),
+      })}
+    </span>
+  );
+}
+
+/**
+ * Render the full notifications configuration view.
+ *
+ * @param props - optional view / runtime from the host or a test harness.
+ * @returns the grouped settings element.
  */
 export function SettingsSection(props: SettingsSectionProps = {}): ReactElement {
+  if (props.view === 'summary') return <SettingsSummaryView runtime={props.runtime} />;
+  return <SettingsPageView runtime={props.runtime} />;
+}
+
+/**
+ * Alias matching the `plugins.bundle.config` seat contract.
+ *
+ * @param props - host `PluginConfigViewProps` plus the optional test runtime.
+ * @returns either the compact summary or the complete inline settings view.
+ */
+export const SettingsConfigView = SettingsSection;
+
+/**
+ * Render the full inline notifications configuration view.
+ *
+ * @param props - optional runtime / close from the host or a test harness.
+ * @returns the grouped settings element.
+ */
+function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
   const runtime = useSettingsRuntime(props.runtime);
   const state = useRuntimeState(runtime);
   const t = useTranslate(runtime, state);
@@ -105,6 +155,9 @@ export function SettingsSection(props: SettingsSectionProps = {}): ReactElement 
 
   const idleValue = idleDraft ?? String(settings.idleAwayMinutes);
   const diag = describeDiagnostics(state, t);
+  const statusClass = state.testOutcome === null
+    ? 'ntf_status'
+    : state.testOutcome.ok ? 'ntf_status ntf_statusOk' : 'ntf_status ntf_statusError';
   const currentSession = state.currentSessionKey;
   const muted = settings.mutedSessionIds;
   const mutedFull = muted.length >= MAX_MUTED_SESSION_IDS;
@@ -129,19 +182,12 @@ export function SettingsSection(props: SettingsSectionProps = {}): ReactElement 
     update({ mutedSessionIds: next });
   };
 
-  const titleId = `${baseId}-title`;
-  const statusClass = state.testOutcome === null
-    ? 'ntf_status'
-    : state.testOutcome.ok ? 'ntf_status ntf_statusOk' : 'ntf_status ntf_statusError';
-
   return (
-    <div className="ntf_active" data-dsh-notify-settings="" role="region" aria-labelledby={titleId}>
-      <h2 className="ntf_title" id={titleId}>{t('settings.title')}</h2>
-
+    <div className="ntf_active" data-dsh-notify-settings="" aria-label={t('settings.page.aria')}>
       {diag.error === '' ? null : <p className="ntf_error" role="alert">{diag.error}</p>}
 
       <section className="ntf_group" aria-labelledby={`${baseId}-g-general`}>
-        <h3 className="ntf_groupTitle" id={`${baseId}-g-general`}>{t('settings.group.general')}</h3>
+        <h3 className="ntf_groupTitle" id={`${baseId}-g-general`}>{t('settings.group.behavior')}</h3>
         <div className="ntf_card">
           <Row
             row="enabled"
@@ -226,7 +272,7 @@ export function SettingsSection(props: SettingsSectionProps = {}): ReactElement 
       </section>
 
       <section className="ntf_group" aria-labelledby={`${baseId}-g-privacy`}>
-        <h3 className="ntf_groupTitle" id={`${baseId}-g-privacy`}>{t('settings.group.privacy')}</h3>
+        <h3 className="ntf_groupTitle" id={`${baseId}-g-privacy`}>{t('settings.group.quiet')}</h3>
         <div className="ntf_card">
           <Row
             row="privacyMode"

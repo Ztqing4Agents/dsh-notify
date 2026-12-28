@@ -103,7 +103,7 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：没有由启动 token 换
 
 ## POST /test
 
-发一条合成通知，`sessionId` 与 `key` 固定为 `dsh-notify-test`，`tag` 为 `dsh-notify:dsh-notify-test`，`source: 'test'`，`meta: { test: 'true' }`。合成通知绕过 Host 侧设置过滤与突发合并（`input.test === true`），这样设置页的测试按钮总能看到一次真实投递路径；客户端仍会按自身设置（总开关、类型开关、完成策略、闲置判定）做投递前判定，所以测试也覆盖抑制路径。
+发一条合成通知，`sessionId` 与 `key` 固定为 `dsh-notify-test`，`tag` 为 `dsh-notify:dsh-notify-test`，`source: 'test'`，`meta: { test: 'true' }`。合成通知绕过 Host 侧设置过滤与突发合并（`input.test === true`），这样插件详情页「插件 → `@ztqing4agents/dsh-notify` → 设置」的一键测试按钮总能看到一次真实投递路径；客户端仍会按自身设置（总开关、类型开关、完成策略、闲置判定）做投递前判定，所以测试也覆盖抑制路径。
 
 - `kind` 必填，取值 `approval` / `completed` / `failed`，否则 `400 E_BAD_REQUEST`。
 - `withdrawAfterMs` 可选，整数 `0..600000`；给出时在到期后调用 `queue.withdraw('dsh-notify-test', 'test-timeout')`。

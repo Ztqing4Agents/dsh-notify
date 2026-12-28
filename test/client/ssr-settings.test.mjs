@@ -1,7 +1,8 @@
 /**
- * L3 SSR component tests: render the real settings page, section icon and session
- * menu mute row through `react-dom/server` and a shape-faithful host-primitives stub.
- * Asserts structure, ARIA wiring, i18n, privacyMode redaction and pure logic.
+ * L3 SSR component tests: render the real `plugins.bundle.config` page and summary
+ * views and the session menu mute row through `react-dom/server` and a
+ * shape-faithful host-primitives stub. Asserts structure, ARIA wiring, i18n,
+ * privacyMode redaction and pure logic.
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -62,37 +63,44 @@ function baseState(patch = {}) {
   };
 }
 
-const mods = await loadClientModules(['section', 'icon', 'menuItem', 'pure', 'entry']);
-const { SettingsSection } = mods.section;
-const { SectionIcon } = mods.icon;
+const mods = await loadClientModules(['section', 'menuItem', 'pure', 'entry']);
+const { SettingsSection, SettingsConfigView, SettingsSummaryView } = mods.section;
 const { SessionMenuMuteItem } = mods.menuItem;
 
 /** Count occurrences of a substring. */
 const count = (haystack, needle) => haystack.split(needle).length - 1;
 
-test('ssr: SectionIcon renders a 16px currentColor bell svg', () => {
-  const html = renderToStaticMarkup(createElement(SectionIcon, { size: 16, active: true }));
-  assert.ok(html.startsWith('<svg'));
-  assert.ok(html.includes('width="16"') && html.includes('height="16"'));
-  assert.ok(html.includes('viewBox="0 0 16 16"'));
-  assert.ok(html.includes('aria-hidden="true"'));
-  assert.ok(html.includes('stroke="currentColor"'));
-  assert.ok(!/#[0-9a-fA-F]{3,6}/.test(html), 'no colour literal in the icon');
-  const fallback = renderToStaticMarkup(createElement(SectionIcon, {}));
-  assert.ok(fallback.includes('width="16"') && fallback.includes('height="16"'));
-  const large = renderToStaticMarkup(createElement(SectionIcon, { size: 24, active: false }));
-  assert.ok(large.includes('width="24"'));
-  assert.ok(large.includes('stroke-width="1.35"'));
+test('ssr: bundle config view dispatches view=summary to the compact status line', () => {
+  const runtime = makeRuntime(baseState());
+  const html = renderToStaticMarkup(createElement(SettingsConfigView, { view: 'summary', runtime }));
+  assert.ok(html.includes('data-dsh-notify-summary=""'));
+  assert.equal(count(html, 'role="switch"'), 0, 'summary never renders the form');
+  assert.ok(!html.includes('data-dsh-notify-settings'));
+  assert.ok(!html.includes('data-dsh-notify-diag'));
+  assert.ok(html.includes('通知已启用 · 提示音：跟随系统'));
+  const off = renderToStaticMarkup(createElement(SettingsSummaryView, {
+    runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), enabled: false, soundMode: 'off' } })),
+  }));
+  assert.ok(off.includes('通知已关闭 · 提示音：静音'));
+  const runtimeEn = makeRuntime(baseState({ locale: 'en' }));
+  runtimeEn.t = en;
+  const htmlEn = renderToStaticMarkup(createElement(SettingsConfigView, { view: 'summary', runtime: runtimeEn }));
+  assert.ok(htmlEn.includes('Notifications on · Sound: System'));
 });
 
-test('ssr: settings section renders title, master switch, five event switches, privacy, sound, idle, muted, test and diagnostics', () => {
+test('ssr: settings page renders the grouped form, all controls and diagnostics', () => {
   const runtime = makeRuntime(baseState());
-  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime, close: () => {} }));
+  const html = renderToStaticMarkup(createElement(SettingsConfigView, { view: 'page', runtime, form: undefined }));
   // Root hook for the compat suite.
   assert.ok(html.includes('data-dsh-notify-settings=""'));
-  assert.ok(html.includes('role="region"'));
-  // Title heading.
-  assert.ok(html.includes('>通知</h2>'));
+  assert.ok(html.includes('aria-label="通知设置"'));
+  assert.ok(!html.includes('role="region"'), 'no heavyweight section shell inside the plugin detail tab');
+  assert.ok(!html.includes('<h2'), 'no top heading inside the plugin detail tab');
+  // Inline group titles with thin bottom rules.
+  for (const title of ['通知行为', '事件类型', '免打扰与静音', '一键测试', '运行诊断']) {
+    assert.ok(html.includes(`class="ntf_groupTitle"`), 'group title uses the inline class');
+    assert.ok(html.includes(`>${title}</h3>`), `group title ${title}`);
+  }
   // Switches: enabled + 5 event switches + privacyMode = 7 switches, each with aria-label + aria-checked.
   assert.equal(count(html, 'role="switch"'), 7);
   assert.equal(count(html, 'aria-checked="true"'), 6, 'enabled + five event switches are on by default; privacyMode is off');
@@ -172,7 +180,7 @@ test('ssr: english locale renders the english copy', () => {
   const runtime = makeRuntime(baseState({ locale: 'en' }));
   runtime.t = en;
   const html = renderToStaticMarkup(createElement(SettingsSection, { runtime }));
-  assert.ok(html.includes('>Notifications</h2>'));
+  assert.ok(html.includes('aria-label="Notification settings"'));
   assert.ok(html.includes('aria-label="Enable desktop notifications"'));
   assert.ok(html.includes('aria-label="Privacy mode"'));
   assert.ok(html.includes('>Test: approval</button>'));
@@ -317,7 +325,7 @@ test('pure: describeDiagnostics maps compatHint and permission labels through th
   assert.ok(old.last.includes('通知不可用或未授权'), 'the legacy notification-unavailable reason keeps its mapping');
 });
 
-test('entry: apply registers the three native seats through ctx.slots and disposes them on teardown', () => {
+test('entry: apply registers plugins.bundle.config and the session menu item, without settings.section', () => {
   const { apply } = mods.entry;
   const registrations = [];
   const disposers = [];
@@ -341,23 +349,19 @@ test('entry: apply registers the three native seats through ctx.slots and dispos
   const runtime = apply(ctx);
   try {
     const names = registrations.map((r) => r.registration.name).sort();
-    assert.deepEqual(names, ['settings.section', 'settings.section.icon', 'sidebar.workspaces.session.menu.item']);
-    const section = registrations.find((r) => r.registration.name === 'settings.section');
-    const icon = registrations.find((r) => r.registration.name === 'settings.section.icon');
+    assert.deepEqual(names, ['plugins.bundle.config', 'sidebar.workspaces.session.menu.item']);
+    assert.ok(!names.includes('settings.section'));
+    assert.ok(!names.includes('settings.section.icon'));
+    const config = registrations.find((r) => r.registration.name === 'plugins.bundle.config');
     const menu = registrations.find((r) => r.registration.name === 'sidebar.workspaces.session.menu.item');
-    assert.equal(section.registration.id, 'dsh-notify');
-    assert.equal(section.registration.order, 100);
-    assert.equal(icon.registration.id, 'dsh-notify');
+    assert.equal(config.registration.key, '@ztqing4agents/dsh-notify');
+    assert.equal(config.registration.locale, 'pluginManager');
     assert.equal(menu.registration.id, 'dsh-notify:session-mute');
-    assert.equal(typeof section.component, 'function');
-    assert.equal(typeof icon.component, 'function');
+    assert.equal(typeof config.component, 'function');
     assert.equal(typeof menu.component, 'function');
-    // label is a thunk that reads the live locale (the node test environment has no
-    // navigator.language or host locale, so detectLocale falls back to zh or en).
-    assert.ok(['通知', 'Notifications'].includes(section.registration.label()));
     // Runtime exposes the new surface.
     for (const m of ['getSnapshot', 'subscribe', 'updateSettings', 'triggerTest']) assert.equal(typeof runtime[m], 'function', m);
-    assert.equal(typeof runtime.translate('settings.title'), 'string');
+    assert.equal(typeof runtime.translate('settings.summary.status'), 'string');
     assert.equal(runtime.getSnapshot().settings.events.burst, true);
     assert.equal(runtime.getSnapshot().pollPhase, 'idle');
   } finally {

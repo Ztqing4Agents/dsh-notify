@@ -7,7 +7,9 @@
  * 对比面（与本插件实际依赖面一一对应）：
  *   - 宿主版本是否仍在 `scripts/hosts.mjs` 的 `peerRange` 内；
  *   - asar 字节数与 sha256（仅提示）；
- *   - 3 个槽位：`settings.section`、`settings.section.icon`、`sidebar.workspaces.session.menu.item`；
+ *   - 2 个强监控槽位：`plugins.bundle.config`、`sidebar.workspaces.session.menu.item`；
+ *     另把 `settings.section`、`settings.section.icon` 作为非必选宿主上下文记录
+ *     （本插件已移除对它们的依赖，宿主修改或移除不再触发 L3）；
  *   - 4 个宿主事件：`agent/status`、`agent/disposed`、`session/event`、`user-questions/request`；
  *   - `sessionQuery` 服务与 `uiWorkspace.openSession`、`uiSession.adapter.current.subscribe`；
  *   - 主题 token：`--dsw-*` 的 light / dark 值、数量与暗色选择器 `body[data-ds-dark-theme]`。
@@ -26,7 +28,7 @@
  *                       · Legacy 槽位 `sidebar.workspaces.session.menu.item` 的 catalog 描述、
  *                         Legacy 标记、occupants、registration 变化（始终显式标 LEGACY）。
  *   L3（exit 1，破坏性）：关键依赖面被移除 / 改名 / 改签名——
- *                       · 3 个槽位任一缺失，或 kind / scope / ownerProps / 已有 registerOptions
+ *                       · 2 个强监控槽位任一缺失，或 kind / scope / ownerProps / 已有 registerOptions
  *                         的 name / requirement / type 变化，或新增 required 选项；
  *                       · 事件缺失，或 signature / mode / payload 字段被移除或改类型；
  *                       · AgentStatus 不再包含 idle / running；`prepend` 监听选项消失；
@@ -59,8 +61,11 @@ export const DEFAULT_BASELINE = join(ROOT, 'docs', 'reference', 'host-baseline.j
 /** 退出码约定。 */
 export const EXIT_CODES = Object.freeze({ L1: 0, L3: 1, L2: 2, SKIP: 3 });
 
-/** 本插件挂载的 3 个宿主槽位。 */
-export const REQUIRED_SLOTS = Object.freeze(['settings.section', 'settings.section.icon', 'sidebar.workspaces.session.menu.item']);
+/** 本插件强监控的 2 个宿主槽位。 */
+export const REQUIRED_SLOTS = Object.freeze(['plugins.bundle.config', 'sidebar.workspaces.session.menu.item']);
+
+/** 仅记录、不再作为必选依赖的宿主设置槽位（方案 A 已从这两个槽位迁移）。 */
+export const OPTIONAL_SLOTS = Object.freeze(['settings.section', 'settings.section.icon']);
 
 /** 重点监控的 Legacy 槽位（宿主标为 Legacy 外部行、无内置注册者）。 */
 export const LEGACY_SLOT = 'sidebar.workspaces.session.menu.item';
@@ -271,6 +276,9 @@ export function classifyDrift(baseline, current) {
     if (!(key in baseSlots)) add('L1', 'slot-added', `宿主新增槽位 ${key}`);
   }
 
+  /* ---------------------------------------------------------- 3b. 非必选设置槽位 */
+  const optionalState = Object.fromEntries(OPTIONAL_SLOTS.map((key) => [key, currentSlots[key]?.found === true]));
+
   /* ---------------------------------------------------------- 4. 宿主事件 */
   const baseEvents = baseline?.events ?? {};
   const currentEvents = current?.events ?? {};
@@ -463,7 +471,7 @@ export function classifyDrift(baseline, current) {
         declared: legacySlot.declaration?.found === true,
         findings: findings.filter((item) => item.legacy === true),
       };
-  return { level, exitCode: EXIT_CODES[level], findings, legacy: legacySummary, summary };
+  return { level, exitCode: EXIT_CODES[level], findings, legacy: legacySummary, optionalSlots: optionalState, summary };
 }
 
 /* ------------------------------------------------------------------ CLI */
@@ -530,7 +538,7 @@ function printReport(baseline, current, report) {
     }
   }
   const label = report.level === 'L1' ? 'L1（兼容）' : report.level === 'L2' ? 'L2（需关注）' : 'L3（破坏性）';
-  console.log(`host-drift: 结论 ${label}，exit ${report.exitCode}（L1 ${report.summary.L1} / L2 ${report.summary.L2} / L3 ${report.summary.L3}）`);
+  console.log(`host-drift: 结论 ${label}，exit ${report.exitCode}（L1 ${report.summary.L1} / L2 ${report.summary.L2} / L3 ${report.summary.L3}；非必选设置槽位 ${JSON.stringify(report.optionalSlots)}）`);
 }
 
 function main(argv) {

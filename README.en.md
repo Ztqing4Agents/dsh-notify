@@ -10,7 +10,7 @@ Native desktop notifications for DeepSeek Harness (DSH): get an OS notification 
 - **Native notifications, no icon override**: notifications are created by the host Electron renderer with exactly `{ body, tag, renotify: true, silent }` and never an `icon`; the app identity and icon come from DeepSeek Harness itself, and a new notification with the same `tag` replaces the old one.
 - **One notifier per machine**: DSH windows elect a single Leader through Web Locks; only the Leader receives events and shows notifications, while other windows mirror the badge and settings. When the Leader closes, the next window takes over.
 - **Quiet by design**: one notification per session, a 2-second burst window that folds consecutive completions into one summary, per-kind switches, per-session mute, subagent mute, foreground idle detection and a completed-notification policy.
-- **Native settings page**: Settings → Notifications with the master switch, sound mode, idle threshold, event switches, privacy mode, muted sessions, a test area and a diagnostics card.
+- **Plugin detail settings page**: Plugins → `@ztqing4agents/dsh-notify` → Settings, with five inline groups (Notification behavior, Event types, Do not disturb and mute, Quick tests, Diagnostics).
 - **Session context-menu mute**: mute or unmute a session directly from its row menu; the choice is persisted on the Host.
 - **Self-healing and diagnostics**: exponential backoff with `online` / `focus` fast recovery, cursor reset on host restart (`bootId`) without replaying history, graceful degradation to "Not authorized" when notification permission is denied, and a gentle compatibility hint when the host is newer than any verified version and events stay malformed.
 - **Cross-platform**: verified on macOS Desktop; Windows and Linux use the renderer notification path; on Windows Desktop a click also asks the Host to raise the window through Electron's single-instance lock.
@@ -30,7 +30,7 @@ Native desktop notifications for DeepSeek Harness (DSH): get an OS notification 
 
 1. Open DSH Desktop → **Plugins** → **Add plugin**, enter `@ztqing4agents/dsh-notify` and follow the prompt.
 2. Fully quit and reopen DSH Desktop so the plugin loads with the profile.
-3. Open **Settings → Notifications**, make sure the master switch is on, send a test notification from the **Test** section and allow notifications for DeepSeek Harness when the OS asks.
+3. Open **Plugins → `@ztqing4agents/dsh-notify` → Settings**, make sure the master switch is on, send a test notification from **Quick tests** and allow notifications for DeepSeek Harness when the OS asks.
 
 The Desktop profile is owned by the Electron client; do not operate it with command-line tools such as `dsh web`. Automated verification should always use an isolated temporary `DSH_HOME`.
 
@@ -58,16 +58,15 @@ Pick this repository or the generated `.tgz` in DSH Desktop's "Add plugin" dialo
 
 Burst folding: the first `completed` is shown immediately and opens a 2-second window; later completions inside the window are folded into one "N sessions completed" summary. With `events.burst` turned off every completion is shown individually. Approval, choice, input and failed notices are never delayed or folded.
 
-### Settings → Notifications
+### Plugins → `@ztqing4agents/dsh-notify` → Settings
 
-- **Master switch**: turning it off suppresses every notification (the test buttons still publish events, which are then suppressed as well).
-- **Sound**: System (OS notification sound), Off (silent) or Soft chime (silent notification plus a short synthesized chime).
-- **Foreground idle threshold**: 0–60 minutes; a focused window with no keyboard / pointer / wheel activity for that long counts as away (default 3 minutes). 0 disables the idle rule while blur still counts as away.
-- **Event switches**: approval, questions, completed, failed, burst folding. The "questions" switch controls both choice and input notices.
-- **Privacy mode**: notification bodies become empty and only the kind and session title remain; the diagnostics card hides the session title as well.
-- **Muted sessions**: add a session id manually, add the current session in one click, remove entries one by one; up to 200 entries.
-- **Test area**: send synthetic approval / completed / failed notices; the status line shows the latest result.
-- **Diagnostics card**: notification permission, long-poll connection state, window role (Leader / Follower) and the latest delivery or suppression reason; a compatibility hint appears when the host is newer than any verified version and events keep failing validation.
+The configuration view mounts only the host's `plugins.bundle.config` slot (key `@ztqing4agents/dsh-notify`, `view: 'summary' | 'page'`); it no longer appears in the global Settings sidebar. The `settings.section` and `settings.section.icon` registrations were removed, and `$DSH_HOME/dsh-notify/settings.json` plus `/api/dsh-notify/settings` remain the single source of truth.
+
+- **Notification behavior**: master switch (turning it off suppresses every notification; the test buttons still publish events, which are then suppressed as well); sound mode (System, Off or Soft chime); foreground idle threshold 0–60 minutes (default 3; 0 disables the idle rule while blur still counts as away).
+- **Event types**: approval, questions, completed, failed, burst folding. The "questions" switch controls both choice and input notices.
+- **Do not disturb and mute**: privacy mode (notification bodies become empty and only the kind and session title remain; the diagnostics card hides the session title as well); muted sessions (add a session id manually, add the current session in one click, remove entries one by one; up to 200 entries).
+- **Quick tests**: send synthetic approval / completed / failed notices; the status line shows the latest result.
+- **Diagnostics**: notification permission, long-poll connection state, window role (Leader / Follower) and the latest delivery or suppression reason; a compatibility hint appears when the host is newer than any verified version and events keep failing validation.
 
 By default completed notices are shown only when the window is blurred or idle (`completedPolicy: background`). The `completedPolicy`, `keepOnReturn`, `badgeEnabled` and `muteSubagents` fields live in settings and currently have no control on the settings page; change them through `POST /api/dsh-notify/settings`.
 

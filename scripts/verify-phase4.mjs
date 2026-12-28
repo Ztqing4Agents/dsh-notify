@@ -420,48 +420,50 @@ async function dismissOverlays(page) {
   await sleep(250);
 }
 
-/** Open the Settings dialog and select the Notifications section. */
+/** Open Plugins -> `@ztqing4agents/dsh-notify` -> Settings tab. */
 async function openNotificationsSettings(page) {
   await dismissOverlays(page);
-  const opened = await page.evaluate(`(() => {
-    const dialog = document.querySelector('[data-shortcut-modal="settings"]');
-    if (dialog !== null) return 'already-open';
-    const trigger = [...document.querySelectorAll('button[aria-label]')].find((b) => /^(设置|Settings)$/.test((b.getAttribute('aria-label') || '').trim()));
-    if (trigger) { trigger.click(); return 'trigger'; }
-    const account = [...document.querySelectorAll('button[aria-label]')].find((b) => /账号菜单|Account|account/i.test(b.getAttribute('aria-label') || ''));
-    if (account) { account.click(); return 'account'; }
-    return 'none';
-  })()`);
-  await sleep(900);
-  if (opened === 'account') {
-    await page.evaluate(`(() => {
-      const items = [...document.querySelectorAll('[role="menuitem"]')];
-      const b = items.find((x) => /^(设置|Settings)(\\s|$)/.test((x.innerText || '').trim()));
-      if (b) { b.click(); return 'clicked'; }
-      return 'none';
-    })()`);
-  }
-  const dialogUp = await page.waitFor('document.querySelector(\'[data-shortcut-modal="settings"]\') !== null', { timeoutMs: 5000 });
-  if (!dialogUp) return { ok: false, stage: 'dialog', opened };
-  const navClicked = await page.evaluate(`(() => {
-    const dialog = document.querySelector('[data-shortcut-modal="settings"]');
-    const buttons = [...dialog.querySelectorAll('button')];
-    const target = buttons.find((b) => /^(通知|Notifications)$/.test((b.innerText || '').trim()));
-    if (!target) return 'none';
+  const pluginsClicked = await page.evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('button[aria-label]')];
+    const target = buttons.find((b) => /^(插件|Plugins)$/.test((b.getAttribute('aria-label') || '').trim()));
+    if (!target) return 'none:' + buttons.map((b) => (b.getAttribute('aria-label') || '').trim()).filter(Boolean).slice(0, 20).join('|');
     target.click();
     return 'clicked';
   })()`);
-  const sectionUp = await page.waitFor('document.querySelector(\'[data-dsh-notify-settings]\') !== null', { timeoutMs: 5000 });
-  if (!sectionUp) return { ok: false, stage: 'section', opened, navClicked };
-  return { ok: true, opened, navClicked };
+  const panelUp = await page.waitFor('document.querySelector(\'[data-plugin-panel]\') !== null', { timeoutMs: 8000 });
+  if (!panelUp) return { ok: false, stage: 'plugins-panel', pluginsClicked };
+  await page.waitFor('document.querySelectorAll(\'[data-plugin-package]\').length > 0', { timeoutMs: 10000 });
+  const rowClicked = await page.evaluate(`(() => {
+    const exact = document.querySelector('[data-plugin-package="@ztqing4agents/dsh-notify"]');
+    if (!exact) return 'no-exact:' + [...document.querySelectorAll('[data-plugin-package]')].map((x) => x.getAttribute('data-plugin-package')).slice(0, 12).join('|');
+    const btn = exact.querySelector('button[aria-label]');
+    if (btn) { btn.click(); return 'clicked-button'; }
+    const row = exact.closest('[role="button"], button, li, [data-plugin-package]');
+    if (row && typeof row.click === 'function') row.click();
+    else exact.click();
+    return 'clicked-row';
+  })()`);
+  verbose('plugin row click', rowClicked);
+  const detailUp = await page.waitFor('document.querySelector(\'[data-plugin-detail="@ztqing4agents/dsh-notify"]\') !== null', { timeoutMs: 8000 });
+  if (!detailUp) return { ok: false, stage: 'plugin-detail', pluginsClicked, rowClicked };
+  const tabClicked = await page.evaluate(`(() => {
+    const detail = document.querySelector('[data-plugin-detail="@ztqing4agents/dsh-notify"]');
+    const tabs = detail ? [...detail.querySelectorAll('[role="tab"]')] : [];
+    const settings = tabs.find((t) => /^(设置|Settings)$/.test((t.innerText || '').trim()));
+    if (!settings) return 'none:' + tabs.map((t) => (t.innerText || '').trim()).join('|');
+    if (settings.getAttribute('aria-selected') !== 'true') settings.click();
+    return 'clicked';
+  })()`);
+  const sectionUp = await page.waitFor('document.querySelector(\'[data-dsh-notify-settings]\') !== null', { timeoutMs: 8000 });
+  if (!sectionUp) return { ok: false, stage: 'section', pluginsClicked, rowClicked, tabClicked };
+  return { ok: true, opened: 'plugin-detail', pluginsClicked, rowClicked, tabClicked };
 }
 
-/** Close the settings dialog (Escape). */
+/** Close the plugin detail settings view (Escape). */
 async function closeSettings(page) {
   await page.bringToFront();
   await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
   await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
-  await page.waitFor('document.querySelector(\'[data-shortcut-modal="settings"]\') === null', { timeoutMs: 4000 });
   await sleep(250);
 }
 
@@ -475,12 +477,12 @@ async function readDiagFacts(page) {
     const section = document.querySelector('[data-dsh-notify-settings]');
     if (!section) return { found: false };
     const visible = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden'; };
-    const heading = section.querySelector('h2');
+    const groupTitles = [...section.querySelectorAll('.ntf_groupTitle')].map((el) => (el.innerText || '').trim());
     const permission = section.querySelector('[data-dsh-notify-diag-field="permission"]');
     const compat = section.querySelector('[data-dsh-notify-diag-compat]');
     return {
       found: true,
-      heading: heading ? heading.innerText.trim() : null,
+      groupTitles,
       permission: permission ? { text: (permission.innerText || '').trim(), visible: visible(permission) } : null,
       compat: compat ? { text: (compat.innerText || '').trim(), visible: visible(compat), role: compat.getAttribute('role'), tag: compat.tagName } : null,
     };
@@ -648,10 +650,10 @@ try {
 
     const opened = await openNotificationsSettings(pageB);
     const facts = await readDiagFacts(pageB);
-    const zh = facts.heading === '通知';
+    const zh = (facts.groupTitles ?? []).includes('通知行为');
     const deniedCopy = facts.permission?.text === (zh ? '未授权' : 'Not authorized');
     check('B3', opened.ok === true && facts.found === true && facts.permission?.visible === true && deniedCopy && facts.compat === null,
-      'the settings diagnostics card shows the friendly not-authorized copy (未授权 / Not authorized) and no compat hint', `heading=${JSON.stringify(facts.heading)} permission=${JSON.stringify(facts.permission?.text)} compat=${JSON.stringify(facts.compat)}`);
+      'the settings diagnostics card shows the friendly not-authorized copy (未授权 / Not authorized) and no compat hint', `groups=${JSON.stringify(facts.groupTitles)} permission=${JSON.stringify(facts.permission?.text)} compat=${JSON.stringify(facts.compat)}`);
     await closeSettings(pageB);
 
     // Restore the permission: notifications flow again.
@@ -714,7 +716,7 @@ try {
     const opened = await openNotificationsSettings(pageC);
     const facts = await readDiagFacts(pageC);
     check('D2', opened.ok === true && facts.found === true && facts.compat === null && facts.permission !== null && facts.permission.text !== '',
-      'the diagnostics card on the real host renders no compat element (no false positive)', `heading=${JSON.stringify(facts.heading)} compat=${JSON.stringify(facts.compat)} permission=${JSON.stringify(facts.permission?.text)}`);
+      'the diagnostics card on the real host renders no compat element (no false positive)', `groups=${JSON.stringify(facts.groupTitles)} compat=${JSON.stringify(facts.compat)} permission=${JSON.stringify(facts.permission?.text)}`);
     await closeSettings(pageC);
   }
   await pageC.close();
@@ -776,7 +778,7 @@ try {
     const hintOk = facts.compat !== null && facts.compat.visible === true && facts.compat.role === 'status'
       && (facts.compat.text.includes('较新的 DSH 宿主版本') || facts.compat.text.includes('A newer DSH host version'));
     check('D4', opened.ok === true && facts.found === true && hintOk && !facts.compat.text.includes('settings.'),
-      'the diagnostics card renders the gentle unknown-host compatibility hint', `heading=${JSON.stringify(facts.heading)} compat=${JSON.stringify(facts.compat?.text)} role=${String(facts.compat?.role)}`);
+      'the diagnostics card renders the gentle unknown-host compatibility hint', `groups=${JSON.stringify(facts.groupTitles)} compat=${JSON.stringify(facts.compat?.text)} role=${String(facts.compat?.role)}`);
     await closeSettings(pageD);
   }
   await pageD.send('Fetch.disable');

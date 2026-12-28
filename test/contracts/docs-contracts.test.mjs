@@ -13,8 +13,10 @@ import { fileURLToPath } from 'node:url';
 import {
   CONTRACT_DOCS,
   META_FIELDS,
+  REQUIRED_ENTRY,
   REQUIRED_FACTS,
   findStaleFocus501,
+  findStaleSettingsSection,
   runChecks,
 } from '../../scripts/check-docs-standards.mjs';
 import { releaseBodyOf, versionOfTag } from '../../scripts/release-body.mjs';
@@ -63,6 +65,10 @@ test('contract docs: five files carry the meta block, scope, enough sections and
   for (const fact of REQUIRED_FACTS) {
     assert.ok(combined.includes(fact), `contract docs are missing the key fact ${JSON.stringify(fact)}`);
   }
+  for (const entry of REQUIRED_ENTRY) {
+    assert.ok(combined.includes(entry), `contract docs are missing the entry ${JSON.stringify(entry)}`);
+  }
+  assert.deepEqual(findStaleSettingsSection(combined), [], 'no stale settings.section mount claim in contracts');
   assert.deepEqual(runChecks(ROOT).problems, []);
 });
 
@@ -82,11 +88,12 @@ test('docs gate: a broken fixture fails on missing header, broken relative link,
     const architecture = join(tmp, 'docs', 'contracts', 'architecture.md');
     const original = readFileSync(architecture, 'utf8');
     const withoutSource = original.split('\n').filter((line) => !line.startsWith('> 真源：')).join('\n');
-    writeFileSync(architecture, `${withoutSource}\n\n[broken](does-not-exist.md)\n\nPOST /focus 返回 501。\n`);
+    writeFileSync(architecture, `${withoutSource}\n\n[broken](does-not-exist.md)\n\nPOST /focus 返回 501。\n挂载 settings.section 作为设置入口。\n`);
     const { problems } = runChecks(tmp);
     assert.ok(problems.some((p) => p.includes('真源')), 'missing meta field reported');
     assert.ok(problems.some((p) => p.includes('does-not-exist.md')), 'broken relative link reported');
     assert.ok(problems.some((p) => p.includes('陈旧断言')), 'stale /focus 501 reported');
+    assert.ok(problems.some((p) => p.includes('陈旧入口')), 'stale settings.section mount reported');
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

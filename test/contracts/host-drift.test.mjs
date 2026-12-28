@@ -15,6 +15,8 @@ import {
   DARK_SELECTOR,
   EXIT_CODES,
   LEGACY_SLOT,
+  OPTIONAL_SLOTS,
+  REQUIRED_SLOTS,
   classifyDrift,
 } from '../../scripts/host-drift.mjs';
 
@@ -32,6 +34,24 @@ test('host-drift: identical baselines are L1 with no findings', () => {
   assert.equal(report.legacy.slot, LEGACY_SLOT);
   assert.equal(report.legacy.present, true);
   assert.equal(report.legacy.legacyMarker, true);
+  assert.deepEqual([...REQUIRED_SLOTS], ['plugins.bundle.config', 'sidebar.workspaces.session.menu.item']);
+  assert.deepEqual([...OPTIONAL_SLOTS], ['settings.section', 'settings.section.icon']);
+  assert.equal(baseline.slots['plugins.bundle.config'].kind, 'keyed');
+  assert.equal(baseline.slots['plugins.bundle.config'].scope, 'root');
+  assert.equal(baseline.slots['plugins.bundle.config'].registerOptions[0].name, 'key');
+  assert.ok(baseline.slots['plugins.bundle.config'].ownerProps[0].includes("readonly view: 'summary' | 'page'"));
+  assert.deepEqual(report.optionalSlots, { 'settings.section': true, 'settings.section.icon': true });
+});
+
+test('host-drift: settings.section and settings.section.icon are not required dependencies', () => {
+  const current = clone();
+  delete current.slots['settings.section'];
+  delete current.slots['settings.section.icon'];
+  const report = classifyDrift(baseline, current);
+  assert.equal(report.level, 'L1');
+  assert.equal(report.exitCode, EXIT_CODES.L1);
+  assert.deepEqual(report.findings, []);
+  assert.deepEqual(report.optionalSlots, { 'settings.section': false, 'settings.section.icon': false });
 });
 
 test('host-drift L1: version change inside the range, asar bytes and added tokens are compatible', () => {
@@ -73,7 +93,7 @@ test('host-drift L2: token value change, legacy summary change and optional addi
   assert.equal(report.legacy.legacyMarker, false);
 
   const optional = clone();
-  optional.slots['settings.section'].registerOptions.push({ name: 'hint', requirement: 'optional', type: 'string' });
+  optional.slots['plugins.bundle.config'].registerOptions.push({ name: 'hint', requirement: 'optional', type: 'string' });
   report = classifyDrift(baseline, optional);
   assert.equal(report.level, 'L2');
   assert.ok(codes(report).includes('slot-register-option-added'));
@@ -100,11 +120,18 @@ test('host-drift L2: token value change, legacy summary change and optional addi
 
 test('host-drift L3: missing slot, event, subscribe, dark selector, critical token or out-of-range version', () => {
   const cases = [
-    ['slot-missing', (c) => { delete c.slots['settings.section.icon']; }],
-    ['slot-kind-changed', (c) => { c.slots['settings.section'].kind = 'single'; }],
-    ['slot-owner-props-changed', (c) => { c.slots['settings.section'].ownerProps = ['changed']; }],
-    ['slot-register-option-removed', (c) => { c.slots['settings.section'].registerOptions = c.slots['settings.section'].registerOptions.filter((o) => o.name !== 'label'); }],
-    ['slot-required-option-added', (c) => { c.slots['settings.section'].registerOptions.push({ name: 'required-new', requirement: 'required', type: 'string' }); }],
+    ['plugins.bundle.config:slot-missing', (c) => { c.slots['plugins.bundle.config'].found = false; }],
+    ['plugins.bundle.config:slot-kind-changed', (c) => { c.slots['plugins.bundle.config'].kind = 'list'; }],
+    ['plugins.bundle.config:slot-scope-changed', (c) => { c.slots['plugins.bundle.config'].scope = 'session'; }],
+    ['plugins.bundle.config:slot-owner-props-changed', (c) => { c.slots['plugins.bundle.config'].ownerProps = ['changed']; }],
+    ['plugins.bundle.config:slot-register-option-removed', (c) => { c.slots['plugins.bundle.config'].registerOptions = []; }],
+    ['plugins.bundle.config:slot-register-option-changed', (c) => { c.slots['plugins.bundle.config'].registerOptions[0].requirement = 'optional'; }],
+    ['plugins.bundle.config:slot-required-option-added', (c) => { c.slots['plugins.bundle.config'].registerOptions.push({ name: 'required-new', requirement: 'required', type: 'string' }); }],
+    ['slot-missing', (c) => { delete c.slots[LEGACY_SLOT]; }],
+    ['slot-kind-changed', (c) => { c.slots[LEGACY_SLOT].kind = 'single'; }],
+    ['slot-owner-props-changed', (c) => { c.slots[LEGACY_SLOT].ownerProps = ['changed']; }],
+    ['slot-register-option-removed', (c) => { c.slots[LEGACY_SLOT].registerOptions = c.slots[LEGACY_SLOT].registerOptions.filter((o) => o.name !== 'label'); }],
+    ['slot-required-option-added', (c) => { c.slots[LEGACY_SLOT].registerOptions.push({ name: 'required-new', requirement: 'required', type: 'string' }); }],
     ['event-missing', (c) => { c.events['agent/status'].found = false; }],
     ['event-signature-changed', (c) => { c.events['session/event'].signature = 'changed'; }],
     ['event-payload-removed', (c) => { delete c.events['agent/disposed'].payload.agent; }],
@@ -125,8 +152,15 @@ test('host-drift L3: missing slot, event, subscribe, dark selector, critical tok
     const report = classifyDrift(baseline, current);
     assert.equal(report.level, 'L3', `${expected}: expected L3, got ${report.level}`);
     assert.equal(report.exitCode, 1, `${expected}: exit code`);
-    assert.ok(codes(report).includes(expected), `${expected}: findings = ${codes(report).join(', ')}`);
+    const code = expected.includes(':') ? expected.split(':')[1] : expected;
+    assert.ok(codes(report).includes(code), `${expected}: findings = ${codes(report).join(', ')}`);
   }
+  const legacyGone = clone();
+  legacyGone.slots[LEGACY_SLOT].found = false;
+  const legacyReport = classifyDrift(baseline, legacyGone);
+  assert.equal(legacyReport.level, 'L3');
+  assert.ok(codes(legacyReport).includes('slot-missing'));
+  assert.equal(legacyReport.legacy.present, false, 'Legacy slot absence is surfaced in the LEGACY risk block');
 });
 
 test('host-drift CLI: the real asar against the checked-in baseline is L1 exit 0 (or SKIP exit 3 without asar)', () => {

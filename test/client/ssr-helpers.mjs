@@ -20,7 +20,6 @@ const BUILD_ROOT = join(ROOT, 'test', '.build-ssr');
 /** Short names → source paths under src/client. */
 const SOURCES = {
   section: 'domains/settings/SettingsSection.tsx',
-  icon: 'domains/settings/SectionIcon.tsx',
   menuItem: 'domains/settings/SessionMenuMuteItem.tsx',
   pure: 'domains/settings/pure.ts',
   runtimeView: 'domains/settings/runtime-view.ts',

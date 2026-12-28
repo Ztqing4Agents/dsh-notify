@@ -7,8 +7,8 @@
  *   2. installs this plugin's own stylesheet (`host-shell/styles.ts`, the single
  *      whitelisted DOM-creation module);
  *   3. mounts the native UI seats through the host's standard slots only:
- *        - `settings.section` (id `dsh-notify`): the notifications settings page;
- *        - `settings.section.icon` (id `dsh-notify`): its bell navigation glyph;
+ *        - `plugins.bundle.config` (key `@ztqing4agents/dsh-notify`): the
+ *          notifications settings page in the plugin detail's Settings tab;
  *        - `sidebar.workspaces.session.menu.item`: the mute / unmute session row.
  *
  * No host DOM node is queried or modified; React, react/jsx-runtime and the host
@@ -18,8 +18,7 @@ import { createAppRuntime, runtimeHolder } from './runtime.ts';
 import type { AppRuntime } from './runtime.ts';
 import type { Disposer, HostCtxLike } from '../shared/types.ts';
 import { injectStyles } from '../host-shell/styles.ts';
-import { SettingsSection } from '../domains/settings/SettingsSection.tsx';
-import { SectionIcon } from '../domains/settings/SectionIcon.tsx';
+import { SettingsConfigView } from '../domains/settings/SettingsSection.tsx';
 import { SessionMenuMuteItem } from '../domains/settings/SessionMenuMuteItem.tsx';
 
 /**
@@ -33,11 +32,11 @@ import { SessionMenuMuteItem } from '../domains/settings/SessionMenuMuteItem.tsx
  */
 export const inject = ['uiSession', 'uiWorkspace', 'locale', 'slots'];
 
-/** Settings section id shared by the section and its navigation icon. */
-export const SETTINGS_SECTION_ID = 'dsh-notify';
+/** Key of the bundle config cell: the package name the host dispatches on its detail page. */
+export const BUNDLE_CONFIG_KEY = '@ztqing4agents/dsh-notify';
 
-/** Order of the section in the host settings navigation. */
-export const SETTINGS_SECTION_ORDER = 100;
+/** Locale namespace declared by the `plugins.bundle.config` registration. */
+export const SETTINGS_LOCALE_NS = 'pluginManager';
 
 /** Registration id of the session context-menu mute row. */
 export const SESSION_MUTE_ITEM_ID = 'dsh-notify:session-mute';
@@ -61,16 +60,15 @@ export function createRuntime(ctx: HostCtxLike = {}): AppRuntime {
 }
 
 /**
- * Register the three native UI seats through the host slot service. Each seat is
+ * Register the native UI seats through the host slot service. Each seat is
  * wrapped in `slots.inject(name, ...)` so a host that never declares that slot leaves
  * the seat absent instead of breaking the boot. A host without `slots` (unit tests,
  * headless shells) simply mounts no UI.
  *
  * @param ctx - host client plugin context.
- * @param t - live translator for the section title thunk.
  * @returns disposers releasing every registration.
  */
-function registerSeats(ctx: HostCtxLike, t: (key: string) => string): Disposer[] {
+function registerSeats(ctx: HostCtxLike): Disposer[] {
   const slots = ctx.slots;
   if (slots === undefined || slots === null) return [];
   const disposers: Disposer[] = [];
@@ -83,14 +81,9 @@ function registerSeats(ctx: HostCtxLike, t: (key: string) => string): Disposer[]
     }
   };
   register(
-    'settings.section',
-    { name: 'settings.section', id: SETTINGS_SECTION_ID, order: SETTINGS_SECTION_ORDER, label: () => t('settings.title') },
-    SettingsSection,
-  );
-  register(
-    'settings.section.icon',
-    { name: 'settings.section.icon', id: SETTINGS_SECTION_ID, order: SETTINGS_SECTION_ORDER },
-    SectionIcon,
+    'plugins.bundle.config',
+    { name: 'plugins.bundle.config', key: BUNDLE_CONFIG_KEY, locale: SETTINGS_LOCALE_NS },
+    SettingsConfigView,
   );
   register(
     'sidebar.workspaces.session.menu.item',
@@ -115,7 +108,7 @@ export function apply(ctx: HostCtxLike): AppRuntime {
   const removeStyles = injectStyles();
   let seatDisposers: Disposer[] = [];
   try {
-    seatDisposers = registerSeats(ctx, runtime.translate);
+    seatDisposers = registerSeats(ctx);
   } catch {
     seatDisposers = [];
   }

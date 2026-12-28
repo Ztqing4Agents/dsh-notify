@@ -100,7 +100,7 @@ Host 与 Client 之间的全部数据形状：Settings（`schemaVersion: 1`）�
 
 **`user-questions/request` 只读旁路**：`index.js` 以 `{ prepend: true, global: true }` 订阅 `(request, next) => Promise<answer>`，监听器始终调用 `next()` 并原样返回它的结算结果（值或拒绝），绝不拦截回答链。若该请求属于已挂起的 `ask_user_question`（`pendingToolCallId` 对应的 token 仍在 `pending` 中），则沿用该 token，不重复弹第二条通知；否则以 `approval` 类型发一条通知（`source: 'user-questions'`，`detail` 为第一个问题的 `question`，`meta = { source: 'user-questions', questionId?, header? }`，token `question:<wait.callId | timeout.id | 首个问题 id | request-<时间戳>>`）。返回的 Promise 结算时以 `answered` 结算 token；`signal` 中止或 `next()` 拒绝时以 `aborted` 结算；会话 `pending` 清空才发 `withdraw`。
 
-**`question` 映射**：Host 侧 `events` 只有 `choice` 与 `input` 两个独立键（分别对应带选项与自由输入的提问）；设置页把它们合并为一个可见的 `question` 开关，读时两者都为真才算开，写时两个键同时置为同一值。
+**`question` 映射**：Host 侧 `events` 只有 `choice` 与 `input` 两个独立键（分别对应带选项与自由输入的提问）；设置页（插件 → `@ztqing4agents/dsh-notify` → 设置）把它们合并为一个可见的 `question` 开关，读时两者都为真才算开，写时两个键同时置为同一值。
 
 ## 子代理、Goal 与重启回填边界
 

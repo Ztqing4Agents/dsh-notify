@@ -13,7 +13,7 @@
 1. **宿主原生身份优先**：通知由 Electron 渲染层 `new Notification()` 发出，**严禁传入 `icon` 参数**（由自动化断言守护 `options.icon === undefined`），确保 macOS / Windows / Linux 自动渲染 DeepSeek Harness 原生应用图标，并归入系统的「DeepSeek Harness」通知设置与专注/勿扰模式。
 2. **通知只负责叫人，裁决回到对话**：不在系统通知栏里硬造「同意 / 拒绝」按钮，从而彻底免除 macOS 自建 ad-hoc `.app` 助手（规避 macOS 新版拒权问题）以及 Windows 伪造外来 AUMID + COM 激活器 + `conhost --headless` + PowerShell 链条。
 3. **Host 权威感知，Client 轻量投递**：会话与审批状态在 Host 侧通过核心事件流权威追踪，不依赖易变的前端 store 结构；投递、角标、闲置判定与跳转在 Client 侧完成。
-4. **视觉与交互零入侵**：仅挂载宿主标准槽位（`settings.section`、`settings.section.icon`、`sidebar.workspaces.session.menu.item`），完全复用 `@deepseek-ai/dsh-client-ui-primitives/client` 与宿主 CSS Token，**禁止任何 DOM 补丁或 `MutationObserver` 魔改宿主结构**。
+4. **视觉与交互零入侵**：仅挂载宿主标准槽位（`plugins.bundle.config`、`sidebar.workspaces.session.menu.item`），完全复用 `@deepseek-ai/dsh-client-ui-primitives/client` 与宿主 CSS Token，**禁止任何 DOM 补丁或 `MutationObserver` 魔改宿主结构**。
 5. **每步可由本地 Agent 实机验真**：每个开发阶段都绑定明确的可执行验证脚本与 PASS/FAIL 判据，未全绿不进入下一阶段。
 
 ### 1.2 明确的非目标（Non-Goals）
@@ -188,7 +188,8 @@ Host 入口声明 `inject = ['webServer', 'agents', 'sessions']`（`sessionQuery
 
 ### 4.2 原生 UI 挂载点与视觉规范
 
-- **设置分区**：注册 `settings.section` 与 `settings.section.icon`（`id: 'dsh-notify'`，标题「通知」/「Notifications」），位于 DSH 原生设置弹窗内。
+- **插件详情页设置**：仅注册 `plugins.bundle.config`（`key: '@ztqing4agents/dsh-notify'`、`locale: 'pluginManager'`），组件适配 `PluginConfigViewProps`（`view: 'summary' | 'page'`），入口为「插件 → `@ztqing4agents/dsh-notify` → 设置」（Plugins → `@ztqing4agents/dsh-notify` → Settings）；已移除 `settings.section` / `settings.section.icon`，唯一状态源仍是 `$DSH_HOME/dsh-notify/settings.json` 与 `/api/dsh-notify/settings`。
+- **设置页排版**：按插件详情页内嵌分组风格组织为「通知行为 / 事件类型 / 免打扰与静音 / 一键测试 / 运行诊断」，去大顶栏与厚重外层卡片边框，分组标题配细底线，控件行紧凑排布，文案全部收口到 `locale/{zh,en}.json`。
 - **会话右键静音**：注册 `sidebar.workspaces.session.menu.item`（宿主 0.4.0-rc.1 将其标为 **Legacy** 外部行、无内置注册者；owner props `{ sessionId, displayTitle }`，hookContext `MenuOpenState`），调用 `POST /api/dsh-notify/settings` 切换当前会话 ID 的静音状态。
 - **视觉体系**：完全沿用 `dsh-skill-panel` v2 的 `host-shell/primitives.ts` 与 `sync:host-tokens` 流水线：
   - 所有开关、分段选择、按钮、提示卡均来自 `@deepseek-ai/dsh-client-ui-primitives/client`。
@@ -309,7 +310,7 @@ Host 入口声明 `inject = ['webServer', 'agents', 'sessions']`（`sessionQuery
   1. `npm run check && npm test` 全绿（含 `check:i18n`、CSS 原语双写契约、L3 SSR 组件与 ARIA 断言）。
   2. 完整实机兼容套件（`node scripts/test-compat.mjs --host 0.4.0-rc.1`）全部通过 **`H1–H12` + `N1–N6`**：
      - `H1–H8`：宿主版本一致、`health` 200、插件非 `disabled`、零控制台 error、零模块表错误、全路由守卫正确；
-     - `H9–H10`：打开「设置 → 通知」渲染完整，切换总开关与隐私模式并刷新页面后状态持久化；
+     - `H9–H10`：进入「插件 → `@ztqing4agents/dsh-notify` → 设置」渲染完整，且全局「设置」弹窗左侧栏不再出现 `dsh-notify` 分区；切换总开关与隐私模式并刷新页面后状态持久化；
      - `H11`：CDP 切 `prefers-color-scheme: dark`（宿主由 `body[data-ds-dark-theme]` 切换暗色 Token），断言面板有效背景与文字严格解析为宿主暗色 `--dsw-*` Token（light 240 / dark 238），无硬编码白底溢出；
      - `H12`：700px 窄视口下无横向溢出、无控件截断。
      - **会话右键静音（`sidebar.workspaces.session.menu.item`，宿主标为 Legacy 外部行、无内置注册者）**：`test-compat.mjs` 增加真实渲染断言——打开会话右键菜单，确认静音项真实渲染可见、可点击并切换该会话的静音状态，不只做静态存在性判断。

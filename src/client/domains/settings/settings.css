@@ -1,21 +1,19 @@
-/* Notifications settings page (dsh-notify). Every colour references a host --dsw-*
- * token; no colour literal exists in this file. The panel uses the host's own card
- * fill and label tokens, so the host's dark palette (body[data-ds-dark-theme])
- * switches every surface and foreground automatically. All classes are ntf_*.
+/* Notifications configuration in the plugin detail's Settings tab (dsh-notify).
+ * Every colour references a host --dsw-* token; no colour literal exists in this file.
+ * The panel uses the host's own surface and label tokens, so the host's dark palette
+ * (body[data-ds-dark-theme]) switches every surface and foreground automatically.
+ * All classes are ntf_*. Group titles carry a thin bottom rule and rows stay compact.
  */
 
 .ntf_active {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 12px;
   width: 100%;
   max-width: 820px;
   min-width: 0;
-  /* Solid host surface: bg-base (light white / dark rgb(21,21,23)) so the page has an
-   * effective, theme-aware background of its own; the host's dark palette flips it. */
-  padding: 16px 18px 20px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-lg);
+  padding: 0;
+  border: none;
   background: var(--dsw-alias-bg-base);
   box-sizing: border-box;
   color: var(--dsw-alias-label-primary);
@@ -23,51 +21,52 @@
   line-height: 22px;
 }
 
-.ntf_title {
-  margin: 0;
-  font-size: 18px;
-  line-height: 28px;
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary);
+.ntf_summary {
+  display: inline-block;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
 }
 
 .ntf_group {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 4px;
   min-width: 0;
 }
 
 .ntf_groupTitle {
   margin: 0;
-  font-size: 13px;
-  line-height: 22px;
+  padding: 6px 0 5px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
   font-weight: 500;
-  color: var(--dsw-alias-label-primary);
 }
 
 .ntf_card {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 4px 16px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-lg);
-  /* Card fill token: light rgb(250,250,250) / dark rgb(33,33,35). */
-  background: var(--dsw-alias-card-fill);
+  padding: 0;
+  border: none;
+  background: transparent;
 }
 
 .ntf_row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   min-width: 0;
-  padding: 12px 0;
+  padding: 8px 0;
 }
 
 .ntf_row + .ntf_row {
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
 .ntf_rowText {
@@ -103,16 +102,24 @@
 
 .ntf_idleRow {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  padding: 12px 0;
+  min-width: 0;
+  padding: 8px 0;
+}
+
+.ntf_idleRow + .ntf_row,
+.ntf_row + .ntf_idleRow,
+.ntf_soundRow + .ntf_idleRow {
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
 .ntf_idleInput {
   flex: 0 0 auto;
   width: 96px;
+  max-width: 100%;
 }
 
 .ntf_soundRow {
@@ -122,7 +129,12 @@
   flex-wrap: wrap;
   gap: 12px;
   min-width: 0;
-  padding: 12px 0;
+  padding: 8px 0;
+}
+
+.ntf_soundRow + .ntf_row,
+.ntf_row + .ntf_soundRow {
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
 .ntf_soundRow .ntf_control,
@@ -144,8 +156,8 @@
   flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
-  padding: 8px 0;
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  padding: 6px 0;
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
 .ntf_mutedId {
@@ -171,8 +183,8 @@
   flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
-  padding: 10px 0 12px;
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  padding: 8px 0 6px;
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
 .ntf_addInput {
@@ -187,7 +199,7 @@
   flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
-  padding: 10px 0 12px;
+  padding: 6px 0 8px;
 }
 
 .ntf_status {
@@ -215,22 +227,22 @@
 
 .ntf_diagTerm {
   margin: 0;
-  padding: 8px 12px 8px 0;
+  padding: 6px 10px 6px 0;
   color: var(--dsw-alias-label-secondary);
   font-size: 13px;
   line-height: 20px;
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
 .ntf_diagValue {
   margin: 0;
-  padding: 8px 0;
+  padding: 6px 0;
   min-width: 0;
   color: var(--dsw-alias-label-primary);
   font-size: 13px;
   line-height: 20px;
   overflow-wrap: anywhere;
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
 .ntf_diagTerm:first-of-type,
@@ -267,7 +279,7 @@
   }
 
   .ntf_diagTerm + .ntf_diagValue {
-    border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+    border-bottom: 0.5px solid var(--dsw-alias-border-l1);
   }
 }
 

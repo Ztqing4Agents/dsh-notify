@@ -19,15 +19,16 @@
 
 ## 宿主基线要点（0.4.0-rc.1）
 
-基线文件 `docs/reference/host-baseline.json` 由 `scripts/asar-read.mjs` 从本机 `DeepSeek Harness.app/Contents/Resources/app.asar`（`DSH_APP_ASAR` 可覆盖）确定性提取，不手抄；本机 `0.4.0-rc.1` 的 asar 为 249,792,627 字节，sha256 `a2afac6fe85…7b0b`。基线含：宿主版本、3 个槽位、4 个事件、`sessionQuery`、客户端上下文、主题 token。Phase 0 的完整决策与证据见 [phase0-decision.md](../reference/phase0-decision.md)。
+基线文件 `docs/reference/host-baseline.json` 由 `scripts/asar-read.mjs` 从本机 `DeepSeek Harness.app/Contents/Resources/app.asar`（`DSH_APP_ASAR` 可覆盖）确定性提取，不手抄；本机 `0.4.0-rc.1` 的 asar 为 249,792,627 字节，sha256 `a2afac6fe85…7b0b`。基线含：宿主版本、4 个槽位、4 个事件、`sessionQuery`、客户端上下文、主题 token。Phase 0 的完整决策与证据见 [phase0-decision.md](../reference/phase0-decision.md)。
 
-**槽位（3/3 命中）**
+**强监控槽位（2/2 命中）**
 
 | 槽位 | 形态 | 本插件用法 |
 | --- | --- | --- |
-| `settings.section` | `kind: 'list'`、`scope: 'root'`；`registerOptions`：`id`（必填 string）、`order`（可选 number）、`label`（可选 `string \| (() => string)`）；owner props 含 `close: () => void`；宿主内置 5 个 occupants（`remote-connection`、`agent-presets`、`account`、`general`、`models`） | 注册 `id: 'dsh-notify'`、`order: 100`、`label: () => t('settings.title')`，组件 `SettingsSection` |
-| `settings.section.icon` | `kind: 'list'`、`scope: 'root'`、inline；`registerOptions` 同上；owner props `{ size: number; active: boolean }`；宿主无内置 occupants | 注册 `id: 'dsh-notify'`（与 section id 一致）、`order: 100`，组件 `SectionIcon` |
+| `plugins.bundle.config` | `kind: 'keyed'`、`scope: 'root'`；`registerOptions`：`key`（必填 string）；owner props `PluginConfigViewProps` 含 `readonly view: 'summary' \| 'page'` 与可选 `form?: ConfigPageForm`；宿主内置 6 个 occupants | 注册 `key: '@ztqing4agents/dsh-notify'`、`locale: 'pluginManager'`，组件 `SettingsConfigView`；入口「插件 → `@ztqing4agents/dsh-notify` → 设置」 |
 | `sidebar.workspaces.session.menu.item` | **Legacy 外部行**：`kind: 'list'`、`scope: 'root'`；owner props `{ sessionId, displayTitle }`，hookContext `MenuOpenState`（组件内 `useMenuOpenState()`）；catalog summary 标明 "Legacy external Session menu rows"；宿主无内置 occupants、没有任何随宿主发布的包注册它，只有契约 `@example` | 注册 `id: 'dsh-notify:session-mute'`、`order: 500`，组件 `SessionMenuMuteItem` |
+
+**非必选宿主上下文**：`settings.section` 与 `settings.section.icon` 仍在 `0.4.0-rc.1` 基线与漂移报告中记录，但方案 A 已移除本插件对它们的注册；宿主变更或移除这两个槽位不再触发 L3（报告 `optionalSlots` 字段仅作观察）。
 
 **事件与服务（4/4 + `sessionQuery` 命中）**
 
@@ -54,10 +55,10 @@
 | --- | --- | --- |
 | L1 兼容 | 0 | 宿主版本变化但仍在 `peerRange` 内（未登记 `supportedHosts` 时只提示）；asar 字节数 / sha256 变化；新增 token、槽位、事件、事件 payload 字段；无破坏性变化 |
 | L2 需关注 | 2 | `--dsw-*` token 值变化（light / dark）；非关键 token 被移除；槽位 `summary` / `declaredBy` / `example` / `catalogSource` 文本变化；`registerOptions` 新增可选字段；declaration / registration 状态变化；occupants 新增或移除；事件 payload 新增字段、`AgentStatus` 文本变化、`user-questions` 的 usage / prepend 选项文本变化 |
-| L3 破坏性 | 1 | 3 个槽位任一缺失，或 `kind` / `scope` / `ownerProps` / 已有 `registerOptions` 的 name / requirement / type 变化，或新增 required 选项；4 个事件任一缺失，或 signature / mode 变化、payload 字段被移除或改类型、`AgentStatus` 不再含 `idle` / `running`、`prepend` 选项消失；`sessionQuery` 缺失或 service / type / inject 变化；`uiSession.adapter.current.subscribe` 缺失、signature 或返回值变化；`uiWorkspace.openSession` 缺失或签名变化；暗色选择器不再是 `body[data-ds-dark-theme]`；本插件实际使用的关键 token（`--dsw-alias-bg-base`、`--dsw-alias-card-fill`、`--dsw-alias-label-primary` / `secondary` / `tertiary`、`--dsw-alias-border-l2`、`--dsw-alias-interactive-bg-hover`、`--dsw-alias-state-error-primary` / `success-primary`）在 light / dark 任一缺失；宿主版本缺失或超出 `peerRange` |
+| L3 破坏性 | 1 | 2 个强监控槽位任一缺失，或 `kind` / `scope` / `ownerProps` / 已有 `registerOptions` 的 name / requirement / type 变化，或新增 required 选项；4 个事件任一缺失，或 signature / mode 变化、payload 字段被移除或改类型、`AgentStatus` 不再含 `idle` / `running`、`prepend` 选项消失；`sessionQuery` 缺失或 service / type / inject 变化；`uiSession.adapter.current.subscribe` 缺失、signature 或返回值变化；`uiWorkspace.openSession` 缺失或签名变化；暗色选择器不再是 `body[data-ds-dark-theme]`；本插件实际使用的关键 token（`--dsw-alias-bg-base`、`--dsw-alias-card-fill`、`--dsw-alias-label-primary` / `secondary` / `tertiary`、`--dsw-alias-border-l2`、`--dsw-alias-interactive-bg-hover`、`--dsw-alias-state-error-primary` / `success-primary`）在 light / dark 任一缺失；宿主版本缺失或超出 `peerRange` |
 | SKIP | 3 | 缺基线、缺 asar，或 asar 无法解析 |
 
-**Legacy 槽位重点监控**：输出单独一段 `LEGACY 风险`，列出 `sidebar.workspaces.session.menu.item` 是否仍存在、summary 是否仍带 Legacy 标记、occupants 数量、是否有内置注册者出现、slots.ts 类型声明是否仍命中，并汇总所有带 `[LEGACY]` 标记的变化项。该槽位缺失按 L3；Legacy 标记丢失、summary / declaredBy / example / catalogSource 变化、occupants 或 registration 变化按 L2 并显式标注。当前真实 asar 与入库基线（同为 `0.4.0-rc.1`）的对比结果为 **L1、exit 0、0 条变化**，Legacy 槽位存在且无变化。
+**Legacy 槽位重点监控**：输出单独一段 `LEGACY 风险`，列出 `sidebar.workspaces.session.menu.item` 是否仍存在、summary 是否仍带 Legacy 标记、occupants 数量、是否有内置注册者出现、slots.ts 类型声明是否仍命中，并汇总所有带 `[LEGACY]` 标记的变化项。该槽位缺失按 L3；Legacy 标记丢失、summary / declaredBy / example / catalogSource 变化、occupants 或 registration 变化按 L2 并显式标注。当前真实 asar 与入库基线（同为 `0.4.0-rc.1`）的对比结果为 **L1、exit 0、0 条变化**，Legacy 槽位存在且无变化；已移除的 `settings.section` / `settings.section.icon` 仅作为非必选设置槽位单独列出观察状态，不参与 L1/L2/L3 判定。
 
 `npm run check:host-drift` 是本地 Exit Gate 与升级宿主时的第一道检查，不串入 `npm run check`（CI 没有 `app.asar`）。升级宿主后的推荐顺序：先跑 `node scripts/host-drift.mjs` 看分级 → L2 逐条核对文案 / token 值 → L3 立即修代码或收窄支持区间 → 更新 `supportedHosts` 与基线（`node scripts/asar-read.mjs`，仅由维护者确认后执行）→ 跑 `test:compat` 与 `verify-phase4`。
 

@@ -11,9 +11,12 @@
  *      存在的文件；外部 URL 与页内锚点跳过；
  *   3. 5 篇契约文档合集中齐备关键事实：`Long-Poll`、`/focus`、`200`、`question`、`choice`、
  *      `input`、`--dsw-`、`body[data-ds-dark-theme]`、`window.__dshNotify`、`unknown-host`、
- *      `0.4.0-rc.1`；
+ *      `0.4.0-rc.1`、`plugins.bundle.config`、`view: 'summary' | 'page'`；
  *   4. 无陈旧断言：任何一行同时出现 `/focus` 与 `501` 即报错，除非该行带有明确的否定 /
  *      历史语境（如「不再返回 501」「曾返回 501」「no longer」）——见 STALE_FOCUS_EXEMPT；
+ *      不得把本插件描述为仍挂载 `settings.section` / `settings.section.icon`，
+ *      且入口说明须统一为「插件 → `@ztqing4agents/dsh-notify` → 设置」与
+ *      「Plugins → `@ztqing4agents/dsh-notify` → Settings」；
  *   5. README.md、README.en.md、CHANGELOG.md、`docs/releases/v<version>.md` 存在；CHANGELOG
  *      含 `## [<version>]`；Release 文档首行为 `# v<version>`，文末含「详细变更日志」与
  *      `CHANGELOG.md` 链接；版本号与 `package.json` 一致；README 互相链接并链接 CHANGELOG；
@@ -60,7 +63,48 @@ export const REQUIRED_FACTS = Object.freeze([
   'window.__dshNotify',
   'unknown-host',
   '0.4.0-rc.1',
+  'plugins.bundle.config',
+  "view: 'summary' | 'page'",
 ]);
+
+/** 方案 A 的唯一入口说明（中英双语），须出现在文档入口与 README 中。 */
+export const REQUIRED_ENTRY = Object.freeze([
+  '插件 → `@ztqing4agents/dsh-notify` → 设置',
+  'Plugins → `@ztqing4agents/dsh-notify` → Settings',
+]);
+
+/** 已移除的全局设置槽位：文档只允许在明确否定 / 历史语境中提到。 */
+export const STALE_SECTION_EXEMPT = Object.freeze([
+  '不再',
+  '移除',
+  '已迁',
+  '旧',
+  '历史',
+  '曾',
+  'no longer',
+  'removed',
+  'instead of',
+  'not ',
+  'retired',
+]);
+
+/**
+ * 找出把本插件描述为仍挂载旧 `settings.section` / `settings.section.icon` 的行。
+ * @param {string} text - 文档全文。
+ * @returns {{line: number, text: string}[]} offending lines (1-based line numbers).
+ */
+export function findStaleSettingsSection(text) {
+  const hits = [];
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (!/settings\.section(?:\.icon)?/.test(line)) continue;
+    const lower = line.toLowerCase();
+    if (STALE_SECTION_EXEMPT.some((token) => lower.includes(token))) continue;
+    hits.push({ line: index + 1, text: line.trim() });
+  }
+  return hits;
+}
 
 /** 规模上限。 */
 export const MAX_CONTRACT_LINES = 300;
@@ -198,6 +242,9 @@ export function checkContractDoc(root, name) {
   for (const hit of findStaleFocus501(text)) {
     problems.push(`${rel}:${hit.line}: 陈旧断言（把 /focus 描述为 501）：${hit.text.slice(0, 80)}`);
   }
+  for (const hit of findStaleSettingsSection(text)) {
+    problems.push(`${rel}:${hit.line}: 陈旧入口（把本插件描述为挂载 settings.section）：${hit.text.slice(0, 80)}`);
+  }
   const linkResult = checkLinks(root, rel, text);
   problems.push(...linkResult.problems);
   return { problems, headings, links: linkResult.resolved };
@@ -234,18 +281,21 @@ export function runChecks(root = ROOT) {
     if (existsSync(abs)) docTexts.push(readFileSync(abs, 'utf8'));
   }
 
-  /* 2. 关键事实 */
+  /* 2. 关键事实与统一入口 */
   const combined = docTexts.join('\n');
   let facts = 0;
   for (const fact of REQUIRED_FACTS) {
     if (combined.includes(fact)) facts += 1;
     else problems.push(`docs/contracts: 5 篇契约文档合集中缺少关键事实 ${JSON.stringify(fact)}`);
   }
+  for (const entry of REQUIRED_ENTRY) {
+    if (!combined.includes(entry)) problems.push(`docs/contracts: 缺少方案 A 入口说明 ${JSON.stringify(entry)}`);
+  }
 
   /* 3. README / CHANGELOG / Release 文档 */
   const readmeSpecs = [
-    { rel: 'README.md', other: 'README.en.md' },
-    { rel: 'README.en.md', other: 'README.md' },
+    { rel: 'README.md', other: 'README.en.md', entry: REQUIRED_ENTRY[0] },
+    { rel: 'README.en.md', other: 'README.md', entry: REQUIRED_ENTRY[1] },
   ];
   for (const spec of readmeSpecs) {
     const abs = join(rootAbs, spec.rel);
@@ -260,8 +310,12 @@ export function runChecks(root = ROOT) {
     if (bytes > MAX_README_BYTES) problems.push(`${spec.rel}: ${bytes} 字节，超过上限 ${MAX_README_BYTES}`);
     if (!text.includes(spec.other)) problems.push(`${spec.rel}: 缺少指向 ${spec.other} 的链接`);
     if (!text.includes('CHANGELOG.md')) problems.push(`${spec.rel}: 缺少指向 CHANGELOG.md 的链接`);
+    if (!text.includes(spec.entry)) problems.push(`${spec.rel}: 缺少方案 A 入口说明 ${JSON.stringify(spec.entry)}`);
     for (const hit of findStaleFocus501(text)) {
       problems.push(`${spec.rel}:${hit.line}: 陈旧断言（把 /focus 描述为 501）：${hit.text.slice(0, 80)}`);
+    }
+    for (const hit of findStaleSettingsSection(text)) {
+      problems.push(`${spec.rel}:${hit.line}: 陈旧入口（把本插件描述为挂载 settings.section）：${hit.text.slice(0, 80)}`);
     }
     const linkResult = checkLinks(rootAbs, spec.rel, text);
     problems.push(...linkResult.problems);
@@ -278,6 +332,9 @@ export function runChecks(root = ROOT) {
     }
     for (const hit of findStaleFocus501(text)) {
       problems.push(`${changelogRel}:${hit.line}: 陈旧断言（把 /focus 描述为 501）：${hit.text.slice(0, 80)}`);
+    }
+    for (const hit of findStaleSettingsSection(text)) {
+      problems.push(`${changelogRel}:${hit.line}: 陈旧入口（把本插件描述为挂载 settings.section）：${hit.text.slice(0, 80)}`);
     }
     const linkResult = checkLinks(rootAbs, changelogRel, text);
     problems.push(...linkResult.problems);
@@ -297,6 +354,9 @@ export function runChecks(root = ROOT) {
     }
     for (const hit of findStaleFocus501(text)) {
       problems.push(`${releaseRel}:${hit.line}: 陈旧断言（把 /focus 描述为 501）：${hit.text.slice(0, 80)}`);
+    }
+    for (const hit of findStaleSettingsSection(text)) {
+      problems.push(`${releaseRel}:${hit.line}: 陈旧入口（把本插件描述为挂载 settings.section）：${hit.text.slice(0, 80)}`);
     }
     const linkResult = checkLinks(rootAbs, releaseRel, text);
     problems.push(...linkResult.problems);
@@ -338,7 +398,7 @@ function main(argv) {
     console.error(`check:docs:standards FAIL（${problems.length} 个问题）`);
     return 1;
   }
-  console.log(`check:docs:standards OK（契约文档 ${summary.contracts}/5，${summary.headings} 个二级章节，${summary.links} 条相对链接可解析，关键事实 ${summary.facts}/${REQUIRED_FACTS.length}，版本 v${summary.version}）`);
+  console.log(`check:docs:standards OK（契约文档 ${summary.contracts}/5，${summary.headings} 个二级章节，${summary.links} 条相对链接可解析，关键事实 ${summary.facts}/${REQUIRED_FACTS.length}，入口 ${REQUIRED_ENTRY.length}/${REQUIRED_ENTRY.length}，版本 v${summary.version}）`);
   return 0;
 }
 

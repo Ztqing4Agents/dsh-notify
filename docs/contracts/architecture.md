@@ -22,7 +22,7 @@
 | `exports["./locale/*.json"]` | `./locale/*.json` |
 | `dsh.bundle.patch` | `./cordis.patch.yml` |
 
-`cordis.patch.yml` 只有一条 `insert`：`id: dsh-notify`（内部短名，同时是路由前缀与 `$DSH_HOME` 下的状态目录名）、`name: '@ztqing4agents/dsh-notify'`（模块说明符，scoped 包名）。`dsh.client` 声明 `platform: 'web'`、`immediately: true`、`inject` 五个宿主客户端包（`dsh-client-ui-session`、`dsh-client-ui-workspace`、`dsh-client-locale`、`dsh-client-ui-renderer`、`dsh-client-ui-settings`），它们保证 `uiSession`、`uiWorkspace`、`locale`、`slots` 在 `apply` 前就绪。
+`cordis.patch.yml` 只有一条 `insert`：`id: dsh-notify`（内部短名，同时是路由前缀与 `$DSH_HOME` 下的状态目录名）、`name: '@ztqing4agents/dsh-notify'`（模块说明符，scoped 包名）。`dsh.client` 声明 `platform: 'web'`、`immediately: true`、`inject` 四个宿主客户端包（`dsh-client-ui-session`、`dsh-client-ui-workspace`、`dsh-client-locale`、`dsh-client-ui-renderer`），它们保证 `uiSession`、`uiWorkspace`、`locale`、`slots` 在 `apply` 前就绪。
 
 Host 入口导出 `name = 'dsh-notify'`、`inject = ['webServer', 'agents', 'sessions']`、`apply(ctx, config, options)` 与默认导出。`WeakSet<ctx>` 防止同一上下文重入；`apply` 第三参 `options` 是测试缝（`enrichTimeoutMs`、`goalBackfillLimit`、`goalBackfillTimeoutMs`、`bodyTimeoutMs`、`focus`），宿主只传 `(ctx, config)`。全部订阅、路由与定时器挂在一次 `ctx.effect` 内，释放时逐一撤销并调用 `runtime.dispose()` 与 `queue.dispose()`。
 
@@ -42,16 +42,16 @@ Host 入口导出 `name = 'dsh-notify'`、`inject = ['webServer', 'agents', 'ses
 | `src/client/app/{index.tsx,runtime.ts}` | 组合根、`createAppRuntime()`、`dispose()`、槽位注册、诊断全局 | 依赖 `domains/**`、`shared/**`、`host-shell/**` |
 | `src/client/domains/transport/**` | Single-Leader（`leader.ts`）、BroadcastChannel 总线（`bus.ts`）、Long-Poll（`longpoll.ts`） | 不互相引用别的 domain |
 | `src/client/domains/delivery/**` | `notifier`、`attention-gate`、`audio`、`app-badge`、`click-handler`、`formatter`、`session-watcher` | 同上 |
-| `src/client/domains/settings/**` | 设置页、会话右键静音项、导航图标、纯视图模型、`settings.css` | 同上 |
+| `src/client/domains/settings/**` | `plugins.bundle.config` 配置页与摘要、会话右键静音项、纯视图模型、`settings.css` | 同上 |
 | `src/client/shared/**` | `api.ts`、`validate.ts`、`types.ts`、`i18n.ts`、`timeout.ts`、`storage.ts` | 无 domain 依赖 |
 | `src/client/host-shell/{primitives.ts,styles.ts,tokens.css}` | 宿主原语唯一出口、样式唯一注入器、token 静态参考表 | `primitives.ts` 是唯一 import 宿主原语包的模块 |
-| `locale/{zh,en}.json` | 文案唯一真源，单层扁平点号键，92 个键 | 构建期内联进 `client.js` |
+| `locale/{zh,en}.json` | 文案唯一真源，单层扁平点号键，95 个键 | 构建期内联进 `client.js` |
 
 `src/client/host-shell/primitives.ts` 白名单只导出 `Button`、`Input`、`SegmentedControl`、`Switch` 四个宿主原语；业务文件一律从它 import（`check:client` C11）。`host-shell/styles.ts` 是唯一允许调用 `document.createElement('style')`、`setAttribute`、`head.appendChild` 的模块（C8 白名单），其余模块不得查询或改写宿主 DOM。`tokens.css` 不被任何模块 import，只是 `.ntf_tokens` 作用域下的静态参考表（`check:client` C14 校验其与 `scripts/sync-host-tokens.mjs` 的输出一致）。
 
 ## 构建流水线
 
-`npm run build` 调用 `scripts/build-client.mjs`：入口 `src/client/app/index.tsx`，`bundle`、`format: 'cjs'`、`platform: 'browser'`、`target: 'es2022'`、`jsx: 'automatic'`；`external` 恰为 `react`、`react/jsx-runtime`、`@deepseek-ai/dsh-client-ui-primitives/client`；`loader` 把 `.json` 与 `.css` 当文本内联；`minifyWhitespace` 与 `minifySyntax` 打开，但标识符不重命名（栈追踪可读）；输出套上 `window.__ModuleLoader__.load({ id: 包名, factory: (require) => … })` 外壳。当前产物 `client.js` 为 78,490 字节，`require` 只出现上述三个 external，绝不内嵌 React 实现。
+`npm run build` 调用 `scripts/build-client.mjs`：入口 `src/client/app/index.tsx`，`bundle`、`format: 'cjs'`、`platform: 'browser'`、`target: 'es2022'`、`jsx: 'automatic'`；`external` 恰为 `react`、`react/jsx-runtime`、`@deepseek-ai/dsh-client-ui-primitives/client`；`loader` 把 `.json` 与 `.css` 当文本内联；`minifyWhitespace` 与 `minifySyntax` 打开，但标识符不重命名（栈追踪可读）；输出套上 `window.__ModuleLoader__.load({ id: 包名, factory: (require) => … })` 外壳。当前产物 `client.js` 为 78,498 字节，`require` 只出现上述三个 external，绝不内嵌 React 实现。
 
 构建脚本连续构建两次并逐字节比对，不一致即退出 1（时钟、绝对路径等非确定性输入会在这里暴露）。`scripts/check-client.mjs` 再把已提交的 `client.js` 与重新构建的结果逐字节比对，并读取 esbuild metafile 守卫输入集合：只允许 `src/client/**` 与 `locale/*.json`，出现 `node_modules` 输入即失败。bundle 文本另有黑名单：`node:` 内建、`eval`、`new Function`、`innerHTML`、`dangerouslySetInnerHTML`、`MutationObserver`、`setInterval`、DOM 查询、直接 `new Notification`、`icon:` 键。改 `src/client/**` 或 `locale/*.json` 后必须重跑 `npm run build`。
 
@@ -92,15 +92,14 @@ BroadcastChannel('dsh-notify-bus')：state / notification-shown / notification-w
 
 ## 宿主槽位接线与样式注入
 
-Client 的 `apply(ctx)` 创建运行时、注入样式，再通过 `ctx.slots.inject(name, () => ctx.slots.register(...))` 注册三个原生槽位；每个注册都包在 `try/catch` 中，宿主没有声明某个槽位时该座位缺席，不影响其余功能。
+Client 的 `apply(ctx)` 创建运行时、注入样式，再通过 `ctx.slots.inject(name, () => ctx.slots.register(...))` 注册两个原生槽位；每个注册都包在 `try/catch` 中，宿主没有声明某个槽位时该座位缺席，不影响其余功能。
 
-| 槽位 | 注册 id | order | 组件 |
+| 槽位 | 注册键 / id | order | 组件 |
 | --- | --- | --- | --- |
-| `settings.section` | `dsh-notify` | 100 | `SettingsSection`（设置 → 通知） |
-| `settings.section.icon` | `dsh-notify`（与 section id 一致） | 100 | `SectionIcon`（导航铃铛图标） |
+| `plugins.bundle.config` | `key: '@ztqing4agents/dsh-notify'`，`locale: 'pluginManager'` | — | `SettingsConfigView`（插件 → `@ztqing4agents/dsh-notify` → 设置；`view: 'summary' \| 'page'`） |
 | `sidebar.workspaces.session.menu.item`（Legacy 外部行） | `dsh-notify:session-mute` | 500 | `SessionMenuMuteItem`（会话右键静音 / 取消静音） |
 
-运行时 Cordis 注入声明为 `inject = ['uiSession', 'uiWorkspace', 'locale', 'slots']`。三个槽位在宿主 `0.4.0-rc.1` 的声明与约束见 [host-support.md](host-support.md)；Legacy 槽位在宿主侧没有内置注册者，occupants 为空。
+运行时 Cordis 注入声明为 `inject = ['uiSession', 'uiWorkspace', 'locale', 'slots']`。两个槽位在宿主 `0.4.0-rc.1` 的声明与约束见 [host-support.md](host-support.md)；Legacy 槽位在宿主侧没有内置注册者，occupants 为空。方案 A 已移除全局设置侧的 `settings.section` / `settings.section.icon` 注册，`settings.json` 与 `/api/dsh-notify/settings` 仍是唯一状态源。
 
 样式只有一条注入路径：`settings.css` 在构建期以文本内联，`host-shell/styles.ts` 用 `document.createElement('style')` 创建 `<style data-plugin-css="dsh-notify/client.css">` 并 `head.appendChild`，模块级标志保证幂等，不调用 `querySelector` 去重，也不触碰任何宿主节点。所有类名以 `ntf_` 开头，颜色只引用宿主 `--dsw-*` token（light 240 / dark 238，暗色选择器 `body[data-ds-dark-theme]`），不写颜色字面量、不用 `!important`、不定义同名 token。`tokens.css` 只作静态参考，不参与样式级联。
 

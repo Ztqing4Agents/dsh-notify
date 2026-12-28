@@ -20,18 +20,19 @@
  *   H7  GET /settings -> schema-1 document with every default field (incl. events.burst);
  *   H8  the client entry was loaded by the host (window.__dshNotify ready) and the
  *       Notification options carry no icon key (with N1);
- *   H9  Settings -> Notifications renders completely (7 switches, 3 sound tabs, idle
- *       input, muted list, test buttons, 4 diagnostics fields), all visible;
+ *   H9  Plugins -> `@ztqing4agents/dsh-notify` -> Settings renders completely (7 switches,
+ *       3 sound tabs, idle input, muted list, test buttons, 4 diagnostics fields), all
+ *       visible; the global Settings dialog sidebar no longer lists a dsh-notify section;
  *   H10 toggling the master switch and privacy mode persists through POST /settings,
- *       survives Page.reload() and re-opening the settings dialog; the session
+ *       survives Page.reload() and re-opening the plugin detail Settings tab; the session
  *       context-menu mute row really renders on a real session row (right-click ->
  *       role=menuitem -> click -> mutedSessionIds persisted to settings.json -> reopen
  *       -> label flips to Unmute -> click -> removed from settings.json);
  *   H11 dark theme: Emulation.setEmulatedMedia prefers-color-scheme: dark -> host sets
- *       body[data-ds-dark-theme]; the section background resolves to --dsw-alias-bg-base
- *       dark, cards to --dsw-alias-card-fill dark, text to --dsw-alias-label-primary
- *       dark; no visible element inside the section has a white effective background;
- *   H12 700px viewport: no horizontal overflow / clipped control inside the dialog;
+ *       body[data-ds-dark-theme]; the plugin config section resolves to --dsw-alias-bg-base
+ *       dark, group labels to --dsw-alias-label-primary dark; no visible element inside
+ *       the section has a white effective background;
+ *   H12 700px viewport: no horizontal overflow / clipped control in the plugin detail;
  *   N1-N6 the Phase 2 delivery gate (icon red line, sound mutex, auto withdraw, click
  *       to open session, single leader + badge sync, on-demand idle gate).
  *
@@ -415,11 +416,17 @@ async function dismissOverlays(page) {
   await sleep(250);
 }
 
-/** Open the Settings dialog and select the Notifications section. */
+/**
+ * Open Plugins -> `@ztqing4agents/dsh-notify` -> Settings tab.
+ *
+ * The global Settings dialog is opened first so H9.7 can assert that its left
+ * navigation no longer lists the plugin, then dismissed before navigating to
+ * the plugin detail page.
+ */
 async function openNotificationsSettings(page) {
   await dismissOverlays(page);
-  // 1. Settings lives in the account menu ("账号菜单" / account menu trigger).
-  const opened = await page.evaluate(`(() => {
+  // 1. Inspect the global Settings dialog sidebar (the retired settings.section seat).
+  const globalOpened = await page.evaluate(`(() => {
     const dialog = document.querySelector('[data-shortcut-modal="settings"]');
     if (dialog !== null) return 'already-open';
     const trigger = [...document.querySelectorAll('button[aria-label]')].find((b) => /^(设置|Settings)$/.test((b.getAttribute('aria-label') || '').trim()));
@@ -429,7 +436,7 @@ async function openNotificationsSettings(page) {
     return 'none';
   })()`);
   await sleep(900);
-  if (opened === 'account') {
+  if (globalOpened === 'account') {
     const entry = await page.evaluate(`(() => {
       const items = [...document.querySelectorAll('[role="menuitem"]')];
       const b = items.find((x) => /^(设置|Settings)(\\s|$)/.test((x.innerText || '').trim()));
@@ -439,21 +446,65 @@ async function openNotificationsSettings(page) {
     verbose('account menu settings entry', entry);
   }
   const dialogUp = await page.waitFor('document.querySelector(\'[data-shortcut-modal="settings"]\') !== null', { timeoutMs: 5000 });
-  if (!dialogUp) return { ok: false, stage: 'dialog', opened };
-  const navClicked = await page.evaluate(`(() => {
-    const dialog = document.querySelector('[data-shortcut-modal="settings"]');
-    const buttons = [...dialog.querySelectorAll('button')];
-    const target = buttons.find((b) => /^(通知|Notifications)$/.test((b.innerText || '').trim()));
-    if (!target) return 'none:' + buttons.map((b) => (b.innerText || '').trim()).filter(Boolean).slice(0, 16).join('|');
+  let globalSidebar = { dialogFound: false, labels: [], hasDshNotify: false };
+  if (dialogUp) {
+    globalSidebar = await page.evaluate(`(() => {
+      const dialog = document.querySelector('[data-shortcut-modal="settings"]');
+      const nav = dialog ? dialog.querySelector('nav') : null;
+      const labels = nav ? [...nav.querySelectorAll('button')].map((b) => (b.innerText || '').trim()).filter(Boolean) : [];
+      return { dialogFound: true, labels, hasDshNotify: labels.some((t) => /^(通知|Notifications|dsh-notify)$/i.test(t) || /dsh-notify/i.test(t)) };
+    })()`);
+    verbose('global settings sidebar', JSON.stringify(globalSidebar));
+    await closeSettings(page);
+  }
+
+  // 2. Click the Plugins panel row in the left sidebar.
+  const pluginsClicked = await page.evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('button[aria-label]')];
+    const target = buttons.find((b) => /^(插件|Plugins)$/.test((b.getAttribute('aria-label') || '').trim()));
+    if (!target) return 'none:' + buttons.map((b) => (b.getAttribute('aria-label') || '').trim()).filter(Boolean).slice(0, 20).join('|');
     target.click();
     return 'clicked';
   })()`);
-  const sectionUp = await page.waitFor('document.querySelector(\'[data-dsh-notify-settings]\') !== null', { timeoutMs: 5000 });
-  if (!sectionUp) return { ok: false, stage: 'section', opened, navClicked };
-  return { ok: true, opened, navClicked };
+  verbose('plugins panel click', pluginsClicked);
+  const panelUp = await page.waitFor('document.querySelector(\'[data-plugin-panel]\') !== null', { timeoutMs: 8000 });
+  if (!panelUp) {
+    const navDump = await readJson(page, `({ labels: [...document.querySelectorAll('nav button')].map((b) => (b.getAttribute('aria-label') || b.innerText || '').trim()).filter(Boolean).slice(0, 30), panels: document.querySelectorAll('[data-plugin-panel]').length })`);
+    verbose('plugins panel missing', JSON.stringify(navDump));
+    return { ok: false, stage: 'plugins-panel', pluginsClicked, globalOpened, globalSidebar, navDump };
+  }
+  await page.waitFor('document.querySelectorAll(\'[data-plugin-package]\').length > 0', { timeoutMs: 10000 });
+
+  // 3. Open the installed plugin's detail page via its list entry.
+  const rowClicked = await page.evaluate(`(() => {
+    const exact = document.querySelector('[data-plugin-package="@ztqing4agents/dsh-notify"]');
+    if (!exact) return 'no-exact:' + [...document.querySelectorAll('[data-plugin-package]')].map((x) => x.getAttribute('data-plugin-package')).slice(0, 12).join('|');
+    const btn = exact.querySelector('button[aria-label]');
+    if (btn) { btn.click(); return 'clicked-button'; }
+    const row = exact.closest('[role="button"], button, li, [data-plugin-package]');
+    if (row && typeof row.click === 'function') row.click();
+    else exact.click();
+    return 'clicked-row';
+  })()`);
+  verbose('plugin row click', rowClicked);
+  const detailUp = await page.waitFor('document.querySelector(\'[data-plugin-detail="@ztqing4agents/dsh-notify"]\') !== null', { timeoutMs: 8000 });
+  if (!detailUp) return { ok: false, stage: 'plugin-detail', pluginsClicked, rowClicked, globalOpened, globalSidebar };
+
+  // 4. Ensure the Settings tab is selected (the host defaults to it).
+  const tabClicked = await page.evaluate(`(() => {
+    const detail = document.querySelector('[data-plugin-detail="@ztqing4agents/dsh-notify"]');
+    const tabs = detail ? [...detail.querySelectorAll('[role="tab"]')] : [];
+    const settings = tabs.find((t) => /^(设置|Settings)$/.test((t.innerText || '').trim()));
+    if (!settings) return 'none:' + tabs.map((t) => (t.innerText || '').trim()).join('|');
+    if (settings.getAttribute('aria-selected') !== 'true') settings.click();
+    return 'clicked';
+  })()`);
+  const sectionUp = await page.waitFor('document.querySelector(\'[data-dsh-notify-settings]\') !== null', { timeoutMs: 8000 });
+  if (!sectionUp) return { ok: false, stage: 'section', pluginsClicked, rowClicked, tabClicked, globalOpened, globalSidebar };
+  return { ok: true, opened: 'plugin-detail', pluginsClicked, rowClicked, tabClicked, globalOpened, globalSidebar };
 }
 
-/** Close the settings dialog (Escape). */
+/** Close the global Settings dialog (Escape). */
 async function closeSettings(page) {
   await page.bringToFront();
   await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
@@ -808,7 +859,7 @@ try {
     await page2.evaluate('window.__dshNotify.setTestIdleMs(null)');
   }
 
-  /* ============================================================ H9 Settings -> Notifications renders completely */
+  /* ============================================================ H9 Plugins -> dsh-notify -> Settings renders completely */
   await page2.bringToFront();
   await page2.waitFor('document.hasFocus() === true', { timeoutMs: 5000 });
   const open1 = await openNotificationsSettings(page2);
@@ -824,10 +875,11 @@ try {
       const muted = section.querySelector('[data-dsh-notify-muted-list]');
       const tests = [...section.querySelectorAll('[data-dsh-notify-test]')].map((el) => ({ kind: el.getAttribute('data-dsh-notify-test'), text: (el.innerText || '').trim(), visible: visible(el) }));
       const diag = [...section.querySelectorAll('[data-dsh-notify-diag-field]')].map((el) => ({ field: el.getAttribute('data-dsh-notify-diag-field'), text: (el.innerText || '').trim(), visible: visible(el) }));
-      const heading = section.querySelector('h2');
-      const dialog = document.querySelector('[data-shortcut-modal="settings"]');
+      const groupTitles = [...section.querySelectorAll('.ntf_groupTitle')].map((el) => (el.innerText || '').trim());
+      const detail = document.querySelector('[data-plugin-detail="@ztqing4agents/dsh-notify"]');
       return {
-        found: true, visible: visible(section), heading: heading ? heading.innerText.trim() : null, dialogRole: dialog ? dialog.getAttribute('role') : null, dialogModal: dialog ? dialog.getAttribute('aria-modal') : null,
+        found: true, visible: visible(section), groupTitles,
+        detailFound: detail !== null,
         switches, hasTablist: tablist !== null, tablistLabel: tablist ? tablist.getAttribute('aria-label') : null, tabs,
         idle: idle ? { value: idle.value, min: idle.min, max: idle.max, label: idle.getAttribute('aria-label'), visible: visible(idle) } : null,
         mutedFound: muted !== null, tests, diag,
@@ -841,8 +893,10 @@ try {
       && (labels.includes('启用桌面通知') || labels.includes('Enable desktop notifications') || labels.length === 7);
     const expectZh = labels.includes('启用桌面通知');
     const labelsMatchLocale = expectZh ? requiredLabels.every((l) => labels.includes(l)) : ['Approval requests', 'Question or input needed', 'Reply ready', 'Task interrupted', 'Burst summary', 'Privacy mode', 'Enable desktop notifications'].every((l) => labels.includes(l));
-    check('H9.1', open1.ok === true && facts.found === true && facts.visible === true && facts.dialogRole === 'dialog' && facts.dialogModal === 'true', 'Settings dialog -> Notifications section is mounted and visible inside role=dialog aria-modal=true', `opened=${String(open1.opened)} nav=${String(open1.navClicked)} heading=${JSON.stringify(facts.heading)}`);
-    check('H9.2', switchesOk && labelsMatchLocale, 'all 7 switches render visibly (master, approval, question, completed, failed, burst, privacy) with aria-label + aria-checked', `count=${String(facts.switches?.length)} labels=[${labels.join(' | ')}]`);
+    check('H9.1', open1.ok === true && facts.found === true && facts.detailFound === true && facts.visible === true && open1.globalSidebar?.dialogFound === true && open1.globalSidebar?.hasDshNotify === false, 'Plugins -> @ztqing4agents/dsh-notify -> Settings is mounted and visible, and the global Settings dialog sidebar has no dsh-notify section', `plugins=${String(open1.pluginsClicked)} row=${String(open1.rowClicked)} tab=${String(open1.tabClicked)} globalSidebar=${JSON.stringify(open1.globalSidebar?.labels)}`);
+    const requiredGroups = expectZh ? ['通知行为', '事件类型', '免打扰与静音', '一键测试', '运行诊断'] : ['Notification behavior', 'Event types', 'Do not disturb and mute', 'Quick tests', 'Diagnostics'];
+    const groupsOk = requiredGroups.every((g) => facts.groupTitles?.includes(g));
+    check('H9.2', switchesOk && labelsMatchLocale && groupsOk, 'all 7 switches render visibly (master, approval, question, completed, failed, burst, privacy) inside the five inline groups with aria-label + aria-checked', `groups=${JSON.stringify(facts.groupTitles)} count=${String(facts.switches?.length)} labels=[${labels.join(' | ')}]`);
     const tabTexts = (facts.tabs ?? []).map((t) => t.text);
     const tabsOk = facts.hasTablist === true && typeof facts.tablistLabel === 'string' && facts.tablistLabel.trim() !== '' && facts.tabs?.length === 3 && facts.tabs.every((t) => t.visible) && facts.tabs.some((t) => t.selected === 'true');
     check('H9.3', tabsOk, 'sound mode renders as a 3-tab SegmentedControl (tablist with accessible name, one selected tab, all visible)', `label=${JSON.stringify(facts.tablistLabel)} tabs=[${tabTexts.join(' | ')}]`);
@@ -852,6 +906,7 @@ try {
     const diagOk = facts.diag?.length === 4 && facts.diag.every((d) => d.visible === true && d.text !== '') && ['permission', 'connection', 'role', 'last'].every((k) => facts.diag.some((d) => d.field === k));
     check('H9.5', testsOk && facts.mutedFound === true, 'muted-sessions list and the three test buttons (approval / completed / failed) render visibly', `tests=[${(facts.tests ?? []).map((t) => t.kind).join(',')}] mutedList=${String(facts.mutedFound)}`);
     check('H9.6', diagOk, 'diagnostics card renders 4 labelled fields (permission, connection, role, last delivery/suppression) with non-empty values', `diag=${JSON.stringify((facts.diag ?? []).map((d) => [d.field, d.text]))}`);
+    check('H9.7', open1.globalSidebar?.dialogFound === true && open1.globalSidebar?.hasDshNotify === false, 'the global Settings dialog left sidebar no longer lists a dsh-notify section', `labels=${JSON.stringify(open1.globalSidebar?.labels)}`);
   }
 
   /* ============================================================ H10 settings persistence (toggle -> reload -> reopen) */
@@ -954,10 +1009,10 @@ try {
     const disk2 = diskSettings();
     check('H10.6', savedUnmuted.ok && disk2 !== null && Array.isArray(disk2.mutedSessionIds) && !disk2.mutedSessionIds.includes(muteId), 'clicking the unmute row removes the session id again (GET /settings and settings.json)', `muted=${JSON.stringify(savedUnmuted.body?.mutedSessionIds)} disk=${JSON.stringify(disk2?.mutedSessionIds)}`);
 
-    // Reopen Settings -> Notifications after the reload: both switches still show the persisted state.
+    // Reopen the plugin detail Settings tab after the reload: both switches still show the persisted state.
     const open2 = await openNotificationsSettings(page2);
     const persisted = await readJson(page2, `(() => { const sw = [...document.querySelectorAll('[data-dsh-notify-settings] [role="switch"]')]; const pick = (re) => { const el = sw.find((x) => re.test(x.getAttribute('aria-label') || '')); return el ? el.getAttribute('aria-checked') : null; }; return { enabled: pick(/^(启用桌面通知|Enable desktop notifications)$/), privacy: pick(/^(隐私模式|Privacy mode)$/) }; })()`);
-    check('H10.7', open2.ok === true && persisted.enabled === 'false' && persisted.privacy === 'true', 'after the reload, re-opening Settings -> Notifications shows the persisted switch states (master off, privacy on)', `opened=${String(open2.ok)} enabled=${String(persisted.enabled)} privacy=${String(persisted.privacy)}`);
+    check('H10.7', open2.ok === true && persisted.enabled === 'false' && persisted.privacy === 'true', 'after the reload, re-opening the plugin detail Settings tab shows the persisted switch states (master off, privacy on)', `opened=${String(open2.ok)} enabled=${String(persisted.enabled)} privacy=${String(persisted.privacy)}`);
     // Turn the master switch back on so the diagnostics stay meaningful for the dark/narrow checks.
     const reenabled = await clickSwitch('^(启用桌面通知|Enable desktop notifications)$');
     await waitServerSettings(port, origin, (b) => b.enabled === true && b.privacyMode === true);
@@ -979,20 +1034,19 @@ try {
       document.body.appendChild(probe);
       const readVar = (name, prop) => { probe.style[prop] = 'var(' + name + ')'; return getComputedStyle(probe)[prop]; };
       const base = readVar('--dsw-alias-bg-base', 'backgroundColor');
-      const card = readVar('--dsw-alias-card-fill', 'backgroundColor');
+      const secondary = readVar('--dsw-alias-label-secondary', 'color');
       const label = readVar('--dsw-alias-label-primary', 'color');
       const brandProbe = readVar('--dsw-alias-brand-primary', 'color');
       const switchTrackProbe = readVar('--dsw-alias-border-l3', 'backgroundColor');
       probe.remove();
-      const baseRgb = parse(base), cardRgb = parse(card), labelRgb = parse(label);
+      const baseRgb = parse(base), labelRgb = parse(label), secondaryRgb = parse(secondary);
       const near = (a, b) => a !== null && b !== null && Math.abs(a.r - b.r) <= 1 && Math.abs(a.g - b.g) <= 1 && Math.abs(a.b - b.b) <= 1;
       const section = document.querySelector('[data-dsh-notify-settings]');
-      if (!section) return { found: false, base, card, label, darkAttr: document.body.hasAttribute('data-ds-dark-theme') };
+      if (!section) return { found: false, base, label, darkAttr: document.body.hasAttribute('data-ds-dark-theme') };
       const effective = (el) => { const layers = []; let n = el; while (n !== null && n.nodeType === 1) { const c = parse(getComputedStyle(n).backgroundColor); if (c !== null && c.a > 0) { layers.push(c); if (c.a >= 0.999) break; } n = n.parentElement; } let out = baseRgb; for (let i = layers.length - 1; i >= 0; i -= 1) out = composite(layers[i], out); return out; };
       const css = (c) => c === null ? null : 'rgb(' + Math.round(c.r) + ', ' + Math.round(c.g) + ', ' + Math.round(c.b) + ')';
       const secStyle = getComputedStyle(section);
-      const cards = [...section.querySelectorAll('.ntf_card')].map((el) => { const cs = getComputedStyle(el); return { bg: cs.backgroundColor, matchesCard: near(parse(cs.backgroundColor), cardRgb), effective: css(effective(el)), effectiveLum: lum(effective(el)) }; });
-      const textEls = [...section.querySelectorAll('.ntf_title, .ntf_label, .ntf_diagValue')].slice(0, 12).map((el) => ({ color: getComputedStyle(el).color, matchesLabel: near(parse(getComputedStyle(el).color), labelRgb) }));
+      const textEls = [...section.querySelectorAll('.ntf_groupTitle, .ntf_label, .ntf_diagValue')].slice(0, 12).map((el) => ({ color: getComputedStyle(el).color, matchesLabel: near(parse(getComputedStyle(el).color), labelRgb) || near(parse(getComputedStyle(el).color), secondaryRgb) }));
       // Every visible own descendant (except the host Switch primitive, checked below):
       // the effective background composited up the ancestor chain must be dark, and no
       // element may paint its own near-white background. A switch track is allowed to be
@@ -1016,20 +1070,19 @@ try {
         if (lum(eb) > 128 || (own !== null && own.a > 0.5 && lum(own) > 200)) offenders.push({ tag: el.tagName, cls: (el.className || '').toString().slice(0, 30), eff: css(eb), own: getComputedStyle(el).backgroundColor });
       }
       return {
-        brand, switchTrack, switches,
         found: true, darkAttr: document.body.hasAttribute('data-ds-dark-theme'), colorScheme: document.documentElement.style.colorScheme,
-        base, baseRgb, card, cardRgb, label, labelRgb, baseLum: lum(baseRgb), cardLum: lum(cardRgb),
+        base, baseRgb, label, labelRgb, baseLum: lum(baseRgb),
         sectionBg: secStyle.backgroundColor, sectionColor: secStyle.color, sectionBgMatchesBase: near(parse(secStyle.backgroundColor), baseRgb), sectionColorMatchesLabel: near(parse(secStyle.color), labelRgb),
-        cards, textEls, checkedEls, offenders: offenders.slice(0, 6), offenderCount: offenders.length,
-        dialogBg: getComputedStyle(section.closest('[data-shortcut-modal="settings"]') || section).backgroundColor,
+        brand, switchTrack, switches, textEls, checkedEls, offenders: offenders.slice(0, 6), offenderCount: offenders.length,
+        panelBg: getComputedStyle(section.closest('[data-plugin-panel]') || section).backgroundColor,
       };
     })()`);
-    verbose('H11 theme', JSON.stringify({ base: theme.base, card: theme.card, label: theme.label, baseLum: theme.baseLum, sectionBg: theme.sectionBg, sectionColor: theme.sectionColor, offenders: theme.offenderCount }));
-    const darkVarsOk = theme.found === true && theme.darkAttr === true && theme.baseLum < 128 && theme.cardLum < 128 && theme.base !== theme.card;
-    check('H11.1', darkVarsOk, 'prefers-color-scheme: dark -> host sets body[data-ds-dark-theme]; --dsw-alias-bg-base and --dsw-alias-card-fill resolve to dark values', `darkAttr=${String(theme.darkAttr)} bg-base=${String(theme.base)} card-fill=${String(theme.card)} label-primary=${String(theme.label)}`);
-    check('H11.2', theme.sectionBgMatchesBase === true && theme.sectionColorMatchesLabel === true && theme.cards.length >= 5 && theme.cards.every((c) => c.matchesCard === true), 'section background equals the dark --dsw-alias-bg-base, cards equal --dsw-alias-card-fill, text equals --dsw-alias-label-primary', `sectionBg=${String(theme.sectionBg)} sectionColor=${String(theme.sectionColor)} cards=${String(theme.cards?.length)} textChecked=${String(theme.textEls?.length)}`);
+    verbose('H11 theme', JSON.stringify({ base: theme.base, label: theme.label, baseLum: theme.baseLum, sectionBg: theme.sectionBg, sectionColor: theme.sectionColor, offenders: theme.offenderCount }));
+    const darkVarsOk = theme.found === true && theme.darkAttr === true && theme.baseLum < 128;
+    check('H11.1', darkVarsOk, 'prefers-color-scheme: dark -> host sets body[data-ds-dark-theme]; --dsw-alias-bg-base resolves to a dark value', `darkAttr=${String(theme.darkAttr)} bg-base=${String(theme.base)} label-primary=${String(theme.label)}`);
+    check('H11.2', theme.sectionBgMatchesBase === true && theme.sectionColorMatchesLabel === true && theme.textEls.length >= 5, 'section background equals the dark --dsw-alias-bg-base, text equals --dsw-alias-label-primary', `sectionBg=${String(theme.sectionBg)} sectionColor=${String(theme.sectionColor)} textChecked=${String(theme.textEls?.length)}`);
     const switchesOnTokens = Array.isArray(theme.switches) && theme.switches.length === 7 && theme.switches.every((sw) => sw.hostToken === true);
-    check('H11.3', theme.checkedEls > 50 && theme.offenderCount === 0 && theme.textEls.every((t) => t.matchesLabel === true) && switchesOnTokens, 'no panel/card/control inside the section paints a white/near-white background (switch tracks follow the host brand token); every title/label/value uses the dark label-primary token', `checkedEls=${String(theme.checkedEls)} offenders=${String(theme.offenderCount)} switchTracks=${String(theme.switches?.length)} onHostTokens=${String(switchesOnTokens)} brand=${String(theme.brand)}${theme.offenderCount > 0 ? ' ' + JSON.stringify(theme.offenders) : ''}`);
+    check('H11.3', theme.checkedEls > 50 && theme.offenderCount === 0 && theme.textEls.every((t) => t.matchesLabel === true) && switchesOnTokens, 'no panel/group/control inside the section paints a white/near-white background (switch tracks follow the host brand token); every group title/label/value uses the dark label-primary or label-secondary token', `checkedEls=${String(theme.checkedEls)} offenders=${String(theme.offenderCount)} switchTracks=${String(theme.switches?.length)} onHostTokens=${String(switchesOnTokens)} brand=${String(theme.brand)}${theme.offenderCount > 0 ? ' ' + JSON.stringify(theme.offenders) : ''}`);
     await page2.send('Emulation.setEmulatedMedia', { features: [] });
     await page2.waitFor('document.body.hasAttribute("data-ds-dark-theme") === false', { timeoutMs: 4000 });
   }
@@ -1041,10 +1094,10 @@ try {
     await sleep(700);
     const narrow = await readJson(page2, `(() => {
       const vw = window.innerWidth;
-      const dialog = document.querySelector('[data-shortcut-modal="settings"]');
+      const panel = document.querySelector('[data-plugin-panel]');
       const section = document.querySelector('[data-dsh-notify-settings]');
-      if (!dialog || !section) return { found: false, vw };
-      const sel = '[role="switch"], [role="tab"], input, [data-dsh-notify-test], button, .ntf_card, .ntf_row, .ntf_mutedItem, .ntf_addRow, .ntf_actions, .ntf_diagValue';
+      if (!panel || !section) return { found: false, vw };
+      const sel = '[role="switch"], [role="tab"], input, [data-dsh-notify-test], button, .ntf_group, .ntf_row, .ntf_mutedItem, .ntf_addRow, .ntf_actions, .ntf_diagValue';
       const els = [...section.querySelectorAll(sel)];
       const clipped = [];
       let maxRight = 0;
@@ -1052,14 +1105,14 @@ try {
         const r = el.getBoundingClientRect();
         if (r.width === 0 && r.height === 0) continue;
         maxRight = Math.max(maxRight, r.right);
-        if (r.right > Math.min(vw, dialog.getBoundingClientRect().right) + 1 || r.left < -1 || el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflow !== 'visible') {
+        if (r.right > Math.min(vw, panel.getBoundingClientRect().right) + 1 || r.left < -1 || el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflow !== 'visible') {
           clipped.push({ tag: el.tagName, cls: (el.className || '').toString().slice(0, 30), text: (el.innerText || '').trim().slice(0, 20), right: Math.round(r.right), left: Math.round(r.left), sw: el.scrollWidth, cw: el.clientWidth });
         }
       }
-      const dr = dialog.getBoundingClientRect();
+      const dr = panel.getBoundingClientRect();
       const sr = section.getBoundingClientRect();
       return {
-        found: true, vw, dialog: { left: Math.round(dr.left), right: Math.round(dr.right), width: Math.round(dr.width), scrollWidth: dialog.scrollWidth, clientWidth: dialog.clientWidth },
+        found: true, vw, dialog: { left: Math.round(dr.left), right: Math.round(dr.right), width: Math.round(dr.width), scrollWidth: panel.scrollWidth, clientWidth: panel.clientWidth },
         section: { left: Math.round(sr.left), right: Math.round(sr.right), width: Math.round(sr.width), scrollWidth: section.scrollWidth, clientWidth: section.clientWidth },
         controls: els.length, maxRight: Math.round(maxRight), clipped: clipped.slice(0, 8), clippedCount: clipped.length,
         docScrollWidth: document.documentElement.scrollWidth, bodyScrollWidth: document.body.scrollWidth,
@@ -1069,8 +1122,8 @@ try {
     const sectionFits = narrow.found === true && narrow.section.scrollWidth <= narrow.section.clientWidth + 1 && narrow.section.right <= narrow.vw + 1 && narrow.section.left >= -1;
     const dialogFits = narrow.found === true && narrow.dialog.right <= narrow.vw + 1 && narrow.dialog.left >= -1;
     const controlsFit = narrow.found === true && narrow.controls >= 15 && narrow.clippedCount === 0 && narrow.maxRight <= narrow.vw + 1;
-    check('H12.1', sectionFits && dialogFits, 'at 700px the settings dialog and the Notifications section fit the viewport (no horizontal overflow)', `vw=${String(narrow.vw)} dialog=[${String(narrow.dialog?.left)}, ${String(narrow.dialog?.right)}] section=${String(narrow.section?.scrollWidth)}/${String(narrow.section?.clientWidth)}`);
-    check('H12.2', controlsFit, 'every control inside the section (switches, tabs, inputs, buttons, cards, rows) stays within the viewport with no clipped scrollWidth', `controls=${String(narrow.controls)} maxRight=${String(narrow.maxRight)} clipped=${String(narrow.clippedCount)}${narrow.clippedCount > 0 ? ' ' + JSON.stringify(narrow.clipped) : ''}`);
+    check('H12.1', sectionFits && dialogFits, 'at 700px the plugin detail panel and the Notifications section fit the viewport (no horizontal overflow)', `vw=${String(narrow.vw)} panel=[${String(narrow.dialog?.left)}, ${String(narrow.dialog?.right)}] section=${String(narrow.section?.scrollWidth)}/${String(narrow.section?.clientWidth)}`);
+    check('H12.2', controlsFit, 'every control inside the section (switches, tabs, inputs, buttons, groups, rows) stays within the viewport with no clipped scrollWidth', `controls=${String(narrow.controls)} maxRight=${String(narrow.maxRight)} clipped=${String(narrow.clippedCount)}${narrow.clippedCount > 0 ? ' ' + JSON.stringify(narrow.clipped) : ''}`);
     await page2.send('Emulation.clearDeviceMetricsOverride');
     await sleep(300);
   }
