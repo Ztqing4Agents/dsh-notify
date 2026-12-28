@@ -333,6 +333,9 @@ export function SettingsSection(props: SettingsSectionProps = {}): ReactElement 
             <dt className="ntf_diagTerm">{t('settings.diag.last')}</dt>
             <dd className="ntf_diagValue" data-dsh-notify-diag-field="last">{diag.last}</dd>
           </dl>
+          {diag.compat === '' ? null : (
+            <p className="ntf_hint" data-dsh-notify-diag-compat="" role="status">{diag.compat}</p>
+          )}
         </div>
       </section>
     </div>

@@ -49,7 +49,8 @@
     "test": "node scripts/run-tests.mjs",
     "test:compat": "node scripts/test-compat.mjs",
     "verify:phase1": "node scripts/verify-phase1.mjs",
-    "verify:phase2": "node scripts/verify-phase2.mjs"
+    "verify:phase2": "node scripts/verify-phase2.mjs",
+    "verify:phase4": "node scripts/verify-phase4.mjs"
   },
   "dsh": {
     "manifestVersion": 1,

@@ -1,7 +1,7 @@
 /**
  * Route-level tests: guard decisions (403 / 405 / envelopes), Long-Poll suspend
  * and wake-up, cursor replay, cold-start baseline on boot change, settings
- * persistence + broadcast, /test, /presence, /focus 501, malformed input.
+ * persistence + broadcast, /test, /presence, /focus assist contract, malformed input.
  *
  * The plugin is started on an ephemeral loopback port over a fake host context
  * (no real host process, no `~/.dsh`).
@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
 import { ROUTES } from '../../lib/shared/constants.js';
-import { call, startRoutes } from '../helpers/harness.js';
+import { call, fakeHost, startRoutes } from '../helpers/harness.js';
 
 /** @type {Awaited<ReturnType<typeof startRoutes>>} */
 let harness;
@@ -78,7 +78,33 @@ describe('routes: health', () => {
     assert.equal(typeof res.body.seq, 'number');
     assert.equal(typeof res.body.pendingCount, 'number');
     assert.ok(Array.isArray(res.body.faults));
-    assert.deepEqual(Object.keys(res.body).sort(), ['bootId', 'desktop', 'faults', 'ok', 'pendingCount', 'platform', 'seq', 'version'].sort());
+    assert.equal(res.body.hostVersion, null, 'the fake host context has no profileContext service');
+    assert.deepEqual(res.body.supportedHosts, ['0.4.0-rc.1']);
+    assert.deepEqual(Object.keys(res.body).sort(), ['bootId', 'desktop', 'faults', 'hostVersion', 'ok', 'pendingCount', 'platform', 'seq', 'supportedHosts', 'version'].sort());
+  });
+
+  it('GET /health reports the host runtimeVersion from profileContext and tolerates a throwing ctx.get', async () => {
+    const versionedHost = fakeHost();
+    versionedHost.ctx.get = (name) => (name === 'profileContext' ? { runtimeVersion: '0.4.0-rc.1' } : undefined);
+    const versioned = await startRoutes({ fake: versionedHost });
+    try {
+      const res = await call(versioned.base, 'GET', ROUTES.health);
+      assert.equal(res.body.hostVersion, '0.4.0-rc.1');
+      assert.deepEqual(res.body.supportedHosts, ['0.4.0-rc.1']);
+    } finally {
+      await versioned.dispose();
+    }
+    const throwingHost = fakeHost();
+    throwingHost.ctx.get = () => { throw new Error('service not ready'); };
+    const throwing = await startRoutes({ fake: throwingHost });
+    try {
+      const res = await call(throwing.base, 'GET', ROUTES.health);
+      assert.equal(res.status, 200);
+      assert.equal(res.body.hostVersion, null, 'a throwing ctx.get degrades to null, never a 500');
+      assert.deepEqual(res.body.supportedHosts, ['0.4.0-rc.1']);
+    } finally {
+      await throwing.dispose();
+    }
   });
 
   it('bootId stays stable across calls and setting the desktop marker changes desktop', async () => {
@@ -542,19 +568,94 @@ describe('routes: POST /presence', () => {
 });
 
 describe('routes: POST /focus', () => {
-  it('answers 501 E_NOT_IMPLEMENTED on macOS / non-desktop hosts', async () => {
+  it('answers 200 with the platform contract of the injected focus service (no 501 any more)', async () => {
     const res = await api('POST', ROUTES.focus, {});
-    assert.equal(res.status, 501);
-    assert.deepEqual(res.body, { ok: false, error: { code: 'E_NOT_IMPLEMENTED', message: 'focus assist is only available on Windows Desktop (Phase 4)' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.platform, process.platform);
+    assert.equal(res.body.desktop, false);
+    assert.equal(res.body.raised, false);
+    if (process.platform === 'win32') {
+      assert.equal(res.body.method, 'none');
+      assert.equal(res.body.reason, 'not-desktop');
+    } else {
+      assert.equal(res.body.method, 'renderer');
+      assert.equal(res.body.reason, 'renderer-only');
+    }
   });
 
-  it('answers 501 even with no body, and still enforces the guards first', async () => {
+  it('is idempotent: repeated calls answer the same 200 body', async () => {
+    const first = await api('POST', ROUTES.focus, {});
+    const second = await api('POST', ROUTES.focus, {});
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    assert.deepEqual(second.body, first.body);
+  });
+
+  it('answers 200 even with no body, and still enforces the guards first', async () => {
     const empty = await call(harness.base, 'POST', ROUTES.focus);
-    assert.equal(empty.status, 501);
+    assert.equal(empty.status, 200);
+    assert.equal(empty.body.ok, true);
     const badOrigin = await api('POST', ROUTES.focus, {}, { origin: 'https://evil.example' });
     assert.equal(badOrigin.status, 403);
+    assert.equal(badOrigin.body.error.code, 'E_FORBIDDEN');
     const proxied = await api('POST', ROUTES.focus, {}, { 'x-forwarded-for': '1.2.3.4' });
     assert.equal(proxied.status, 403);
+  });
+
+  it('returns exactly what an injected focus service reports', async () => {
+    const expected = { ok: true, platform: 'win32', desktop: true, raised: true, method: 'second-instance' };
+    const injected = await startRoutes({ focus: { raise: () => ({ ...expected }) } });
+    try {
+      const res = await call(injected.base, 'POST', ROUTES.focus, { body: {} });
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body, expected);
+    } finally {
+      await injected.dispose();
+    }
+  });
+
+  it('returns the safe unavailable result when the focus service is missing or throws', async () => {
+    const { createRoutes } = await import('../../lib/routes.js');
+    const { NoticeQueue } = await import('../../lib/notices.js');
+    const { createSettingsStore } = await import('../../lib/settings-store.js');
+    const { createServer } = await import('node:http');
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dshHome = await mkdtemp(join(tmpdir(), 'dsh-notify-focus-route-'));
+    const baseDeps = () => ({
+      version: '0.1.0',
+      platform: 'linux',
+      desktop: false,
+      bootId: 'boot-focus-route',
+      queue: new NoticeQueue({ bootId: 'boot-focus-route', getSettings: () => createSettingsStore({ dshHome }).get() }),
+      settings: createSettingsStore({ dshHome }),
+      warn: () => {},
+    });
+    for (const variant of ['missing', 'throwing']) {
+      const deps = baseDeps();
+      if (variant === 'throwing') {
+        deps.focus = { raise: () => { throw new Error('focus boom'); } };
+      }
+      const runtime = createRoutes(deps);
+      const handler = runtime.routes.find((route) => route.path === ROUTES.focus).handler;
+      const server = createServer((req, res) => { void handler(req, res); });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+      const address = server.address();
+      const port = typeof address === 'object' && address !== null ? address.port : 0;
+      try {
+        const res = await call(`http://127.0.0.1:${port}`, 'POST', ROUTES.focus, { body: {} });
+        assert.equal(res.status, 200, variant);
+        assert.deepEqual(res.body, { ok: true, platform: 'linux', desktop: false, raised: false, method: 'none', reason: 'unavailable' }, variant);
+      } finally {
+        await new Promise((resolve) => server.close(() => resolve(undefined)));
+        server.closeAllConnections?.();
+        runtime.dispose();
+        deps.queue.dispose();
+      }
+    }
+    await rm(dshHome, { recursive: true, force: true });
   });
 });
 

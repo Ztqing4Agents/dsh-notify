@@ -119,6 +119,10 @@ export interface HealthResponse {
   seq: number;
   pendingCount: number;
   faults: string[];
+  /** DSH host runtime version reported by the Host, or null when unavailable. */
+  hostVersion?: string | null | undefined;
+  /** Host versions this plugin is verified against, ascending. */
+  supportedHosts?: readonly string[] | undefined;
 }
 
 /** Body of `POST /api/dsh-notify/presence`. */

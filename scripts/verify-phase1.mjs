@@ -6,14 +6,15 @@
  * this repository root), and asserts the Host contract end to end:
  *
  *   P1  GET  /api/dsh-notify/health  → 200, fields complete (ok, version, platform,
- *       desktop, bootId, seq, pendingCount, faults);
+ *       desktop, bootId, seq, pendingCount, faults, hostVersion, supportedHosts);
  *   P2  POST /api/dsh-notify/settings { privacyMode: true } → 200; RESTART the host
  *       (same isolated DSH_HOME); GET /settings → privacyMode === true persisted;
  *   P3  a hanging GET /api/dsh-notify/events?after=<seq>&timeout=25 woken by
  *       POST /api/dsh-notify/test returns in < 300 ms with the test event and a
  *       monotonically increasing seq;
  *   P4  proxy header X-Forwarded-For → 403; wrong method → 405; foreign Origin write
- *       → 403; Origin: dsh-app://app write → 200; /focus on macOS → 501; /test for
+ *       → 403; Origin: dsh-app://app write → 200; /focus on macOS → 200 renderer-only
+ *       no-op (idempotent); /test for
  *       each kind produces an event; /events short timeout → empty array;
  *       /events?boot=<old>&after=<old> → cold-start baseline (empty events).
  *
@@ -279,8 +280,10 @@ try {
   /* ---------------- P1 health */
   const health = await call('GET', '/health');
   const body = health.body ?? {};
-  const fields = ['ok', 'version', 'platform', 'desktop', 'bootId', 'seq', 'pendingCount', 'faults'];
+  const fields = ['ok', 'version', 'platform', 'desktop', 'bootId', 'seq', 'pendingCount', 'faults', 'hostVersion', 'supportedHosts'];
   const missing = fields.filter((field) => !(field in body));
+  const hostVersionOk = body.hostVersion === null || typeof body.hostVersion === 'string';
+  const supportedHostsOk = Array.isArray(body.supportedHosts) && body.supportedHosts.includes(developmentHost);
   const healthOk = health.status === 200
     && body.ok === true
     && body.version === pkg.version
@@ -290,9 +293,11 @@ try {
     && typeof body.seq === 'number'
     && typeof body.pendingCount === 'number'
     && Array.isArray(body.faults) && body.faults.length === 0
+    && hostVersionOk
+    && supportedHostsOk
     && missing.length === 0
     && health.headers['cache-control'] === 'no-store';
-  check('P1.1', healthOk, 'GET /health → 200 with complete fields', `status=${String(health.status)} missing=[${missing.join(',')}] version=${String(body.version)} platform=${String(body.platform)} desktop=${String(body.desktop)} seq=${String(body.seq)} pending=${String(body.pendingCount)} faults=${JSON.stringify(body.faults)}`);
+  check('P1.1', healthOk, 'GET /health → 200 with complete fields', `status=${String(health.status)} missing=[${missing.join(',')}] version=${String(body.version)} platform=${String(body.platform)} desktop=${String(body.desktop)} hostVersion=${JSON.stringify(body.hostVersion)} supportedHosts=${JSON.stringify(body.supportedHosts)} seq=${String(body.seq)} pending=${String(body.pendingCount)} faults=${JSON.stringify(body.faults)}`);
   const bootId = body.bootId;
   const seq0 = typeof body.seq === 'number' ? body.seq : 0;
 
@@ -314,7 +319,16 @@ try {
   const loopbackLocalhost = await call('POST', '/test', { kind: 'failed' }, { origin: `http://localhost:${String(port)}` });
   check('P4.4b', loopbackLocalhost.status === 200, 'Origin http://localhost:<port> write → 200', `status=${String(loopbackLocalhost.status)}`);
   const focus = await call('POST', '/focus', {}, browser);
-  check('P4.5', focus.status === 501 && focus.body?.error?.code === 'E_NOT_IMPLEMENTED', 'POST /focus on macOS → 501', `status=${String(focus.status)} code=${String(focus.body?.error?.code)}`);
+  const focusAgain = await call('POST', '/focus', {}, browser);
+  const focusOk = focus.status === 200
+    && focus.body?.ok === true
+    && focus.body?.platform === process.platform
+    && focus.body?.desktop === false
+    && focus.body?.raised === false
+    && focus.body?.method === 'renderer'
+    && focus.body?.reason === 'renderer-only'
+    && JSON.stringify(focusAgain.body) === JSON.stringify(focus.body);
+  check('P4.5', focusOk, 'POST /focus on macOS → 200 { ok, raised:false, method:renderer, reason:renderer-only } and idempotent', `status=${String(focus.status)} body=${JSON.stringify(focus.body)} again=${JSON.stringify(focusAgain.body)}`);
 
   /* ---------------- P4.6 /test each kind + P3 concurrent long-poll wake-up */
   const before = (await call('GET', '/health')).body;

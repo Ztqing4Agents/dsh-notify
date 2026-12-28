@@ -3,8 +3,9 @@ import { test } from 'node:test';
 
 import { asBusMessage, createBus, BUS_CHANNEL } from '../../src/client/domains/transport/bus.ts';
 import { createSessionWatcher, readHostSessionKey } from '../../src/client/domains/delivery/session-watcher.ts';
-import { createAppRuntime, DEBUG_GLOBAL, TEST_IDLE_MS_KEY, TEST_SESSION_KEY } from '../../src/client/app/runtime.ts';
+import { createAppRuntime, COMPAT_HINT_UNKNOWN_HOST, COMPAT_MALFORMED_THRESHOLD, DEBUG_GLOBAL, TEST_IDLE_MS_KEY, TEST_SESSION_KEY } from '../../src/client/app/runtime.ts';
 import { createI18n } from '../../src/client/shared/i18n.ts';
+import { isVersionAboveSupported } from '../../src/client/shared/validate.ts';
 import { decideNotice, createAttentionGate } from '../../src/client/domains/delivery/attention-gate.ts';
 import { fakeClock, flush, makeChannelHub, makeSettings, makeShow, spyNotification, until } from './helpers.mjs';
 
@@ -322,6 +323,9 @@ function makeHost() {
     failHealth: false,
     failSettingsWrite: false,
     failTest: false,
+    // Undefined keeps /health free of the Phase 4 host-version fields (older-host shape).
+    hostVersion: undefined,
+    supportedHosts: undefined,
   };
   const waiters = [];
   const queued = [];
@@ -340,7 +344,18 @@ function makeHost() {
       const json = (status, body) => new Response(JSON.stringify(body), { status });
       if (url === '/api/dsh-notify/health') {
         if (state.failHealth) return json(500, { ok: false, error: { code: 'E_INTERNAL', message: 'down' } });
-        return json(200, { ok: true, version: '0.1.0', platform: 'darwin', desktop: true, bootId: state.bootId, seq: state.seq, pendingCount: state.pendingCount, faults: [] });
+        return json(200, {
+          ok: true,
+          version: '0.1.0',
+          platform: 'darwin',
+          desktop: true,
+          bootId: state.bootId,
+          seq: state.seq,
+          pendingCount: state.pendingCount,
+          faults: [],
+          ...(state.hostVersion !== undefined ? { hostVersion: state.hostVersion } : {}),
+          ...(state.supportedHosts !== undefined ? { supportedHosts: state.supportedHosts } : {}),
+        });
       }
       if (url === '/api/dsh-notify/settings') {
         if (init?.method === 'POST') {
@@ -382,7 +397,7 @@ function makeHost() {
 /** Build a runtime over the in-memory host with a fresh hub, spy Notification and fake navigator. */
 async function bootRuntime(host, options = {}) {
   const hub = makeChannelHub();
-  const spy = spyNotification();
+  const spy = options.spy ?? spyNotification();
   const locks = options.locks ?? makeSingleLocks();
   const clock = options.clock ?? fakeClock();
   const win = options.window ?? fakeWindow();
@@ -576,8 +591,9 @@ test('runtime: dispose aborts the long-poll, releases the lock, closes the bus, 
   host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11 })] });
   await until(() => env.spy.state.constructed.length === 1, 2000, 'shown');
   const n = env.spy.state.constructed[0];
-  // DOM listeners present while running: 3 activity listeners + focus/blur on window, 1 on document.
-  assert.equal(env.win.total(), 5);
+  // DOM listeners present while running: 3 activity listeners + focus/blur (watcher)
+  // + online/focus (reconnect nudge) on window = 7; visibilitychange on document = 1.
+  assert.equal(env.win.total(), 7);
   assert.equal(env.doc.total(), 1);
   assert.equal(env.obs.listenerCount(), 1);
   assert.equal(env.runtime.diag.parts.gate.listening, true);
@@ -923,6 +939,242 @@ test('runtime: diagnostics snapshot carries permission, pollPhase, locale and st
     }
     host.state.failSettingsWrite = false;
   } finally {
+    runtime_dispose(env);
+  }
+});
+
+
+/* ------------------------------------------------------------------ Phase 4 self-healing */
+
+test('validate: isVersionAboveSupported compares semantic versions (prerelease aware)', () => {
+  assert.equal(isVersionAboveSupported('0.5.0', ['0.4.0-rc.1']), true);
+  assert.equal(isVersionAboveSupported('0.4.0', ['0.4.0-rc.1']), true, 'a release outranks its own prerelease');
+  assert.equal(isVersionAboveSupported('0.4.0-rc.2', ['0.4.0-rc.1']), true);
+  assert.equal(isVersionAboveSupported('0.4.0-rc.1', ['0.4.0-rc.1']), false);
+  assert.equal(isVersionAboveSupported('0.4.0-rc.1', ['0.4.0-rc.2', '0.4.0-rc.1']), false, 'compared with the highest supported version');
+  assert.equal(isVersionAboveSupported('0.4.0-beta.2', ['0.4.0-rc.1']), false);
+  assert.equal(isVersionAboveSupported('0.3.9', ['0.4.0-rc.1']), false);
+  assert.equal(isVersionAboveSupported('1.0.0', ['0.4.0-rc.1', '0.5.0']), true);
+  assert.equal(isVersionAboveSupported('0.5.0', []), false, 'no supported list: never hint');
+  assert.equal(isVersionAboveSupported(null, ['0.4.0-rc.1']), false);
+  assert.equal(isVersionAboveSupported(undefined, ['0.4.0-rc.1']), false);
+  assert.equal(isVersionAboveSupported('not-a-version', ['0.4.0-rc.1']), false);
+  assert.equal(isVersionAboveSupported('0.5.0', ['garbage']), false);
+  assert.equal(isVersionAboveSupported('v0.5.0', ['0.4.0-rc.1']), true, 'a leading v is tolerated');
+});
+
+test('runtime: host version fields are adopted from /health; a health without them degrades to null/[]', async () => {
+  const legacyHost = makeHost();
+  const legacy = await bootRuntime(legacyHost);
+  try {
+    await until(() => legacy.runtime.diag.ready && legacy.runtime.diag.state().role === 'leader', 2000, 'legacy ready');
+    const st = legacy.runtime.diag.state();
+    assert.equal(st.hostVersion, null);
+    assert.deepEqual(st.supportedHosts, []);
+    assert.equal(st.compatHint, null);
+    assert.equal(st.malformedEvents, 0);
+  } finally {
+    runtime_dispose(legacy);
+  }
+  const versionedHost = makeHost();
+  versionedHost.state.hostVersion = '0.4.0-rc.1';
+  versionedHost.state.supportedHosts = ['0.4.0-rc.1'];
+  const versioned = await bootRuntime(versionedHost);
+  try {
+    await until(() => versioned.runtime.diag.ready && versioned.runtime.diag.state().role === 'leader', 2000, 'versioned ready');
+    const st = versioned.runtime.diag.state();
+    assert.equal(st.hostVersion, '0.4.0-rc.1');
+    assert.deepEqual(st.supportedHosts, ['0.4.0-rc.1']);
+    assert.equal(st.compatHint, null);
+  } finally {
+    runtime_dispose(versioned);
+  }
+});
+
+test('runtime: online/focus window events nudge the leader Long-Poll out of backoff and it recovers', async () => {
+  const host = makeHost();
+  host.state.failHealth = true;
+  const clock = fakeClock();
+  const env = await bootRuntime(host, { timers: clock, random: () => 0.5 });
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().pollPhase === 'reconnecting', 2000, 'reconnecting after failing health');
+    const lp = env.runtime.diag.parts.longPoll;
+    assert.notEqual(lp, null, 'the leader has a Long-Poll loop');
+    let nudges = 0;
+    const original = lp.nudge.bind(lp);
+    lp.nudge = () => {
+      nudges += 1;
+      original();
+    };
+    const healthCalls = () => host.state.calls.filter((c) => c.url === '/api/dsh-notify/health').length;
+    const before = healthCalls();
+    env.win.fire('online');
+    env.win.fire('focus');
+    assert.equal(nudges, 2, 'both online and focus nudge the loop');
+    await until(() => healthCalls() > before, 500, 'immediate retry without advancing the fake clock');
+    assert.equal(clock.now(), 1_000_000, 'the fake clock never moved: the backoff wait was interrupted, not awaited');
+    // Still failing: a fresh backoff wait is armed. Recover the host and nudge again.
+    host.state.failHealth = false;
+    env.win.fire('online');
+    await until(() => env.runtime.diag.state().pollPhase === 'connected' && env.runtime.diag.state().bootId === BOOT_A, 2000, 'recovered after nudge');
+    assert.equal(env.runtime.diag.state().role, 'leader');
+    // dispose removes the listeners: later online/focus events never nudge again.
+    const atDispose = nudges;
+    env.runtime.dispose();
+    env.win.fire('online');
+    env.win.fire('focus');
+    assert.equal(nudges, atDispose);
+    assert.equal(env.win.total(), 0, 'window listeners removed on dispose');
+  } finally {
+    env.locks.release?.();
+  }
+});
+
+test('runtime: a host restart (bootId change) resets the baseline without replaying history', async () => {
+  const host = makeHost();
+  const BOOT_B = 'boot-bbbbbbbbbbbbbbbb';
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader' && env.runtime.diag.state().pollPhase === 'connected', 2000, 'ready + connected');
+    host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11 })] });
+    await until(() => env.spy.state.constructed.length === 1, 2000, 'first shown');
+    assert.equal(env.runtime.diag.state().lastEventSeq, 11);
+    // Host restarted: new bootId, a lower seq, and historical events in the payload.
+    host.pushEvent({
+      bootId: BOOT_B,
+      seq: 2,
+      pendingCount: 0,
+      events: [makeShow({ seq: 1, key: 'old-1', sessionId: 'old-1', tag: 'dsh-notify:old-1' }), makeShow({ seq: 2, key: 'old-2', sessionId: 'old-2', tag: 'dsh-notify:old-2' })],
+    });
+    await until(() => env.runtime.diag.state().bootId === BOOT_B, 2000, 'new baseline adopted');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const after = env.runtime.diag.state();
+    assert.equal(env.spy.state.constructed.length, 1, 'no historical notification is replayed after the boot change');
+    assert.equal(after.showCount, 1);
+    assert.equal(after.seq, 2, 'the cursor adopts the new boot baseline');
+    assert.ok(after.lastEventSeq >= 11, 'lastEventSeq never moves backwards');
+    assert.equal(after.lastSuppressed, null, 'no suppression is recorded for the baseline reset');
+    // A fresh event on the new boot is delivered normally.
+    host.pushEvent({ bootId: BOOT_B, seq: 3, pendingCount: 1, events: [makeShow({ seq: 3, key: 'fresh', sessionId: 'fresh', tag: 'dsh-notify:fresh' })] });
+    await until(() => env.spy.state.constructed.length === 2, 2000, 'fresh event shown');
+    assert.equal(env.spy.state.constructed[1].options.tag, 'dsh-notify:fresh');
+    assert.equal(env.runtime.diag.state().bootId, BOOT_B);
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: compatHint unknown-host needs a newer host plus 3 consecutive anomalies; a valid event resets the streak', async () => {
+  assert.equal(COMPAT_MALFORMED_THRESHOLD, 3);
+  assert.equal(COMPAT_HINT_UNKNOWN_HOST, 'unknown-host');
+  const host = makeHost();
+  host.state.hostVersion = '0.5.0';
+  host.state.supportedHosts = ['0.4.0-rc.1'];
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader' && env.runtime.diag.state().pollPhase === 'connected', 2000, 'ready');
+    const st0 = env.runtime.diag.state();
+    assert.equal(st0.hostVersion, '0.5.0');
+    assert.deepEqual(st0.supportedHosts, ['0.4.0-rc.1']);
+    assert.equal(st0.compatHint, null);
+    assert.equal(st0.malformedEvents, 0);
+    // Two malformed events in a valid envelope: below the threshold.
+    host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 0, events: [{ bogus: 1 }, { bogus: 2 }] });
+    await until(() => env.runtime.diag.state().malformedEvents === 2, 2000, 'two anomalies counted');
+    assert.equal(env.runtime.diag.state().compatHint, null);
+    // A valid event resets the consecutive counter.
+    host.pushEvent({ bootId: BOOT_A, seq: 12, pendingCount: 1, events: [makeShow({ seq: 12 })] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 12, 2000, 'valid event');
+    assert.equal(env.runtime.diag.state().malformedEvents, 0);
+    assert.equal(env.runtime.diag.state().compatHint, null);
+    // Two more anomalies still below the threshold.
+    host.pushEvent({ bootId: BOOT_A, seq: 13, pendingCount: 1, events: [{ bogus: 3 }, { bogus: 4 }] });
+    await until(() => env.runtime.diag.state().malformedEvents === 2, 2000, 'two more anomalies');
+    assert.equal(env.runtime.diag.state().compatHint, null);
+    // The third consecutive anomaly flips the hint on.
+    host.pushEvent({ bootId: BOOT_A, seq: 14, pendingCount: 1, events: [{ bogus: 5 }] });
+    await until(() => env.runtime.diag.state().compatHint === 'unknown-host', 2000, 'compat hint');
+    assert.equal(env.runtime.diag.state().malformedEvents, 3);
+    assert.ok(env.runtime.diag.notes.includes('unknown-host-compat'));
+    assert.equal(env.spy.state.constructed.length, 1, 'malformed events never reach the notifier');
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: the compat hint never fires for the supported host, a lower host or a missing host version', async () => {
+  const variants = [
+    { hostVersion: '0.4.0-rc.1', supportedHosts: ['0.4.0-rc.1'] },
+    { hostVersion: '0.4.0-beta.9', supportedHosts: ['0.4.0-rc.1'] },
+    { hostVersion: undefined, supportedHosts: undefined },
+    { hostVersion: '0.4.0-rc.1', supportedHosts: [] },
+  ];
+  for (const variant of variants) {
+    const host = makeHost();
+    if (variant.hostVersion !== undefined) host.state.hostVersion = variant.hostVersion;
+    if (variant.supportedHosts !== undefined) host.state.supportedHosts = variant.supportedHosts;
+    const env = await bootRuntime(host);
+    try {
+      await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader' && env.runtime.diag.state().pollPhase === 'connected', 2000, 'ready');
+      host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 0, events: [{ bogus: 1 }, { bogus: 2 }, { bogus: 3 }] });
+      await until(() => env.runtime.diag.state().malformedEvents >= 3, 2000, 'anomalies counted');
+      assert.equal(env.runtime.diag.state().compatHint, null, JSON.stringify(variant));
+      assert.equal(env.spy.state.constructed.length, 0);
+    } finally {
+      runtime_dispose(env);
+    }
+  }
+});
+
+test('runtime: malformed stream envelopes and health payloads count as anomalies too (no hint on the supported host)', async () => {
+  const host = makeHost();
+  host.state.hostVersion = '0.5.0';
+  host.state.supportedHosts = ['0.4.0-rc.1'];
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader' && env.runtime.diag.state().pollPhase === 'connected', 2000, 'ready');
+    // A rejected envelope (normalizeStreamPayload -> null) is one anomaly and backs off.
+    host.pushEvent({ bogus: true });
+    await until(() => env.runtime.diag.state().malformedEvents === 1 && env.runtime.diag.state().pollPhase === 'reconnecting', 2000, 'malformed envelope counted');
+    // A malformed settings event (normalizeSettings fails) is another anomaly.
+    host.pushEvent({ bootId: BOOT_A, seq: 12, pendingCount: 0, events: [{ seq: 12, time: 1, kind: 'settings', settings: { schemaVersion: 99 } }] });
+    await until(() => env.runtime.diag.state().malformedEvents === 2, 2000, 'malformed settings event counted');
+    assert.equal(env.runtime.diag.state().compatHint, null);
+    assert.ok(env.runtime.diag.notes.includes('malformed-settings-event'));
+    host.pushEvent({ bootId: BOOT_A, seq: 13, pendingCount: 0, events: [{ bogus: 6 }] });
+    await until(() => env.runtime.diag.state().compatHint === 'unknown-host', 2000, 'third anomaly flips the hint');
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: Notification.permission denied degrades silently: no throw, no console.error, permission-denied recorded', async () => {
+  const host = makeHost();
+  const denied = spyNotification({ permission: 'denied' });
+  let consoleErrors = 0;
+  const originalError = console.error;
+  console.error = () => { consoleErrors += 1; };
+  const env = await bootRuntime(host, { spy: denied });
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+    assert.equal(env.runtime.diag.state().permission, 'denied');
+    host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11 })] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 11, 2000, 'event processed');
+    const st = env.runtime.diag.state();
+    assert.equal(st.showCount, 0);
+    assert.equal(denied.state.constructed.length, 0, 'no Notification is constructed while denied');
+    assert.equal(st.lastSuppressed.reason, 'permission-denied');
+    assert.equal(st.lastSuppressed.seq, 11);
+    assert.equal(st.permission, 'denied');
+    assert.ok(env.runtime.diag.notes.includes('notification-denied'));
+    // A second kind (failed) degrades the same way, still without throwing.
+    host.pushEvent({ bootId: BOOT_A, seq: 12, pendingCount: 1, events: [makeShow({ seq: 12, notice: 'failed' })] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 12, 2000, 'second event processed');
+    assert.equal(env.runtime.diag.state().lastSuppressed.reason, 'permission-denied');
+    assert.equal(denied.state.constructed.length, 0);
+    assert.equal(consoleErrors, 0, 'no console.error on the denied path');
+  } finally {
+    console.error = originalError;
     runtime_dispose(env);
   }
 });

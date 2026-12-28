@@ -2,7 +2,7 @@
  * dsh-notify — Host half.
  *
  * Mounts the `/api/dsh-notify/*` routes (health, settings, Long-Poll events, test,
- * presence, focus placeholder) and feeds them from the host's core event stream:
+ * presence, focus assist) and feeds them from the host's core event stream:
  *
  *   - `agents.list()` seeds the SessionTracker at startup (running agents / subagents);
  *   - `agent/created` `{ agent, source, signal? }` re-runs the goal-phase backfill for a
@@ -34,6 +34,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 
 import { withTimeout } from './lib/http.js';
+import { createFocusService } from './lib/focus.js';
 import { NoticeQueue } from './lib/notices.js';
 import { createRoutes } from './lib/routes.js';
 import { createSettingsStore, resolveDshHome } from './lib/settings-store.js';
@@ -94,9 +95,34 @@ export function isDesktopHost(ctx, env = process.env) {
   if (typeof env.DSH_CLIENT_VERSION === 'string' && env.DSH_CLIENT_VERSION.trim() !== '') return true;
   if (typeof env.DSH_PRIMARY_RUNTIME === 'string' && env.DSH_PRIMARY_RUNTIME.trim() !== '') return true;
   if (typeof ctx?.get === 'function') {
-    if (ctx.get('sharedTexture') !== undefined) return true;
+    try {
+      if (ctx.get('sharedTexture') !== undefined) return true;
+    } catch {
+      // A throwing service lookup is treated as "marker absent".
+    }
   }
   return false;
+}
+
+/**
+ * Read the running DSH host version from the launcher-owned `profileContext` service
+ * (`ctx.get('profileContext')?.runtimeVersion`, provided by `dsh web` / Desktop).
+ * Every failure path answers `null`: the caller reports that as `hostVersion: null`
+ * and the client's unknown-host self-check stays silent (safe default).
+ *
+ * @param {{get?: (name: string) => unknown}|null|undefined} ctx - host plugin context.
+ * @returns {string|null} runtime version, or null when unavailable.
+ */
+export function readHostVersion(ctx) {
+  try {
+    if (typeof ctx?.get !== 'function') return null;
+    const profile = ctx.get('profileContext');
+    if (typeof profile !== 'object' || profile === null) return null;
+    const version = /** @type {{runtimeVersion?: unknown}} */ (profile).runtimeVersion;
+    return typeof version === 'string' && version.trim() !== '' ? version : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -205,7 +231,7 @@ async function readTrailingLog(sources, sessionId, limit) {
  *
  * @param {HostContext} ctx - host plugin context carrying webServer / agents / sessions / logger / effect / on.
  * @param {{dshHome?: string}} [config] - plugin config.
- * @param {{enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number}} [options] - internal test seam (timings); the host never passes it.
+ * @param {{enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number, focus?: import('./lib/focus.js').FocusService}} [options] - internal test seam (timings, focus service); the host never passes it.
  * @returns {void}
  */
 export function apply(ctx, config, options) {
@@ -496,15 +522,26 @@ export function apply(ctx, config, options) {
   /** The running startup backfill pass (tests await it; the host ignores it). */
   const ready = backfillPass;
 
+  const desktop = isDesktopHost(host);
+  const focus = createFocusService({
+    platform: process.platform,
+    desktop,
+    execPath: process.execPath,
+    env: process.env,
+    logger: { warn },
+  });
+
   runtime = createRoutes({
     version: pkgVersion,
     platform: process.platform,
-    desktop: isDesktopHost(host),
+    desktop,
     bootId,
     queue,
     settings,
     warn,
     faults: () => [...faults],
+    hostVersion: readHostVersion(host),
+    focus: options?.focus ?? focus,
     ...(typeof options?.bodyTimeoutMs === 'number' ? { bodyTimeoutMs: options.bodyTimeoutMs } : {}),
   });
 

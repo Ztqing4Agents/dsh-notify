@@ -133,6 +133,8 @@ export interface DiagnosticsView {
   last: string;
   test: string;
   error: string;
+  /** Gentle unknown-host compatibility hint ('' when the host looks supported). */
+  compat: string;
 }
 
 /** The subset of the runtime state the diagnostics card reads. */
@@ -145,6 +147,8 @@ export interface DiagnosticsInput {
   lastSuppressed: { seq: number; notice: string; reason: string } | null;
   testOutcome: { kind: string; ok: boolean; seq?: number | undefined; error?: string | undefined } | null;
   settingsError: string | null;
+  /** Runtime `compatHint` (`unknown-host` only after a newer host + repeated anomalies). */
+  compatHint?: string | null | undefined;
 }
 
 /**
@@ -181,5 +185,6 @@ export function describeDiagnostics(state: DiagnosticsInput, t: Lookup): Diagnos
     last,
     test,
     error: state.settingsError === null ? '' : t('settings.diag.settingsError', { code: state.settingsError }),
+    compat: state.compatHint === 'unknown-host' ? t('settings.diag.compat.unknownHost') : '',
   };
 }

@@ -54,6 +54,10 @@ function baseState(patch = {}) {
     testOutcome: null,
     settingsError: null,
     locale: 'zh',
+    hostVersion: '0.4.0-rc.1',
+    supportedHosts: ['0.4.0-rc.1'],
+    compatHint: null,
+    malformedEvents: 0,
     ...patch,
   };
 }
@@ -138,7 +142,8 @@ test('ssr: diagnostics reflect permission, connection phase, role and suppressio
     testOutcome: { kind: 'approval', ok: true, seq: 12 },
   }));
   const html = renderToStaticMarkup(createElement(SettingsSection, { runtime }));
-  assert.ok(html.includes('>已拒绝<'));
+  assert.ok(html.includes('>未授权<'));
+  assert.ok(!html.includes('>已拒绝<'), 'the denied permission label is the friendly not-authorized copy');
   assert.ok(html.includes('>重连中<'));
   assert.ok(html.includes('>跟随窗口（Follower）<'));
   assert.ok(html.includes('已抑制：回复完成 · 窗口在前台且未闲置'));
@@ -262,9 +267,54 @@ test('pure: event switch mapping, mute toggles, idle parse, diagnostics view', (
   assert.equal(view.connection, '请求中');
   assert.equal(view.role, '已停止');
   assert.ok(view.last.includes('未知原因（unheard-of）'));
+  assert.equal(view.compat, '', 'no compat hint by default');
   assert.equal(pure.kindLabel('weird', zh), '其他事件');
   assert.equal(pure.reasonLabel('muted', zh), '该会话已静音');
+  assert.equal(pure.reasonLabel('permission-denied', zh), '系统通知权限未授权');
+  assert.equal(pure.reasonLabel('notification-unavailable', zh), '通知不可用或未授权');
   assert.equal(pure.reasonLabel('something-new', zh), '未知原因（something-new）');
+});
+
+test('ssr: unknown-host compat hint renders only when the runtime set compatHint', () => {
+  const normal = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState()) }));
+  assert.ok(!normal.includes('data-dsh-notify-diag-compat'), 'the normal 0.4.0-rc.1 host never renders the compat hint');
+  assert.ok(!normal.includes('较新的 DSH 宿主版本'));
+  const hinted = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ hostVersion: '0.5.0', compatHint: 'unknown-host', malformedEvents: 3 })) }));
+  assert.ok(hinted.includes('data-dsh-notify-diag-compat=""'));
+  assert.ok(hinted.includes('role="status"'));
+  assert.ok(hinted.includes('检测到较新的 DSH 宿主版本，部分事件可能无法识别；如遇异常请更新插件或反馈问题。'));
+  // English copy for the same hint.
+  const runtimeEn = makeRuntime(baseState({ locale: 'en', compatHint: 'unknown-host' }));
+  runtimeEn.t = en;
+  const hintedEn = renderToStaticMarkup(createElement(SettingsSection, { runtime: runtimeEn }));
+  assert.ok(hintedEn.includes('A newer DSH host version was detected'));
+  // A known hint string that is not the supported one renders nothing.
+  const other = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ compatHint: 'something-else' })) }));
+  assert.ok(!other.includes('data-dsh-notify-diag-compat'));
+});
+
+test('pure: describeDiagnostics maps compatHint and permission labels through the locale', () => {
+  const pure = mods.pure;
+  const base = {
+    permission: 'denied',
+    pollPhase: 'connected',
+    role: 'leader',
+    settings: defaultSettings(),
+    lastNotification: null,
+    lastSuppressed: { seq: 4, notice: 'approval', reason: 'permission-denied' },
+    testOutcome: null,
+    settingsError: null,
+  };
+  const zhView = pure.describeDiagnostics({ ...base, compatHint: 'unknown-host' }, zh);
+  assert.equal(zhView.permission, '未授权');
+  assert.equal(zhView.compat, '检测到较新的 DSH 宿主版本，部分事件可能无法识别；如遇异常请更新插件或反馈问题。');
+  assert.ok(zhView.last.includes('系统通知权限未授权'));
+  const enView = pure.describeDiagnostics({ ...base, compatHint: null }, en);
+  assert.equal(enView.permission, 'Not authorized');
+  assert.equal(enView.compat, '');
+  assert.ok(enView.last.includes('System notification permission is not granted'));
+  const old = pure.describeDiagnostics({ ...base, lastSuppressed: { seq: 5, notice: 'approval', reason: 'notification-unavailable' }, compatHint: undefined }, zh);
+  assert.ok(old.last.includes('通知不可用或未授权'), 'the legacy notification-unavailable reason keeps its mapping');
 });
 
 test('entry: apply registers the three native seats through ctx.slots and disposes them on teardown', () => {

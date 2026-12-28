@@ -6,8 +6,14 @@
  * not a captured bound method), so a UI-level replacement is honoured and a failing or
  * missing service never escapes as an unhandled error.
  *
- * `/api/dsh-notify/focus` (Windows raise-window assist) is left to Phase 4: this phase
- * only calls `window.focus()` plus `uiWorkspace.openSession(sessionId)`.
+ * Focus assist: on Windows, `window.focus()` cannot bring back a minimized or hidden
+ * Electron window, so the handler also asks the Host to raise it through
+ * `POST /api/dsh-notify/focus` (the Host reuses Electron's single-instance lock).
+ * The request is fire-and-forget and every failure (sync throw, rejected promise,
+ * HTTP 4xx/5xx, network error) is swallowed into a diagnostic note: zero console
+ * errors, zero unhandled rejections on any platform. By default it is issued only when
+ * the page reports Windows (`navigator.platform` / `navigator.userAgent`); the
+ * `shouldRequestFocus` hook exists for tests and previews.
  */
 import type { HostCtxLike, WindowLike } from '../../shared/types.ts';
 
@@ -19,6 +25,13 @@ export interface ClickHandlerOptions {
   window?: WindowLike | undefined;
   /** Observer for diagnostics. */
   onDiagnostic?: ((message: string) => void) | undefined;
+  /**
+   * Ask the Host to raise the main window (runtime passes `() => api.focus()`).
+   * Called after `window.focus()` and `uiWorkspace.openSession(sessionId)`.
+   */
+  requestFocus?: (() => Promise<void> | void) | undefined;
+  /** Whether `requestFocus` should be called now; defaults to Windows detection. */
+  shouldRequestFocus?: (() => boolean) | undefined;
 }
 
 /** Click handler handle. */
@@ -38,9 +51,25 @@ function ambientWindow(): WindowLike | undefined {
 }
 
 /**
+ * Whether the current page looks like Windows (navigator.platform / userAgent).
+ *
+ * @returns true when either string mentions Windows; false otherwise (and on error).
+ */
+function ambientIsWindows(): boolean {
+  try {
+    const nav = (globalThis as unknown as { navigator?: { platform?: unknown; userAgent?: unknown } }).navigator;
+    const platform = typeof nav?.platform === 'string' ? nav.platform : '';
+    const agent = typeof nav?.userAgent === 'string' ? nav.userAgent : '';
+    return /win/i.test(platform) || /windows/i.test(agent);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Create the click handler.
  *
- * @param options - host context and window.
+ * @param options - host context, window and the optional focus-assist hooks.
  * @returns the click handler.
  */
 export function createClickHandler(options: ClickHandlerOptions): ClickHandler {
@@ -54,10 +83,18 @@ export function createClickHandler(options: ClickHandlerOptions): ClickHandler {
       }
       try {
         const workspace = options.ctx.uiWorkspace;
-        if (workspace === undefined || workspace === null) return;
-        workspace.openSession(sessionId);
+        if (workspace !== undefined && workspace !== null) workspace.openSession(sessionId);
       } catch {
         options.onDiagnostic?.('open-session-failed');
+      }
+      try {
+        const wanted = options.shouldRequestFocus !== undefined ? options.shouldRequestFocus() : ambientIsWindows();
+        if (!wanted || options.requestFocus === undefined) return;
+        void Promise.resolve(options.requestFocus()).catch(() => {
+          options.onDiagnostic?.('focus-request-failed');
+        });
+      } catch {
+        options.onDiagnostic?.('focus-request-failed');
       }
     },
   };

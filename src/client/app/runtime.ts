@@ -20,7 +20,13 @@
  */
 import { ApiError, createApi } from '../shared/api.ts';
 import { createI18n, detectLocale, navigatorLanguage } from '../shared/i18n.ts';
-import { cloneSettings, defaultSettings, normalizeSettings } from '../shared/validate.ts';
+import {
+  cloneSettings,
+  defaultSettings,
+  isVersionAboveSupported,
+  normalizeHealth,
+  normalizeSettings,
+} from '../shared/validate.ts';
 import type {
   DocumentLike,
   FetchLike,
@@ -55,6 +61,7 @@ import type { AttentionGate } from '../domains/delivery/attention-gate.ts';
 import { createAudioPlayer } from '../domains/delivery/audio.ts';
 import type { AudioContextCtor, AudioPlayer } from '../domains/delivery/audio.ts';
 import { createClickHandler } from '../domains/delivery/click-handler.ts';
+import type { ClickHandler } from '../domains/delivery/click-handler.ts';
 import { formatNotice } from '../domains/delivery/formatter.ts';
 import { createNotifier } from '../domains/delivery/notifier.ts';
 import type { Notifier } from '../domains/delivery/notifier.ts';
@@ -72,6 +79,12 @@ export const DEBUG_GLOBAL = '__dshNotify';
 
 /** Global key of the live translator shared with the settings components. */
 export const DEBUG_I18N_KEY = '__dshNotifyI18n';
+
+/** Stable `compatHint` value: a newer-than-supported Host with repeated malformed events. */
+export const COMPAT_HINT_UNKNOWN_HOST = 'unknown-host';
+
+/** Consecutive structural anomalies required before the unknown-host hint is shown. */
+export const COMPAT_MALFORMED_THRESHOLD = 3;
 
 /** The runtime instance of this page (shared by the slot components mounted in app/index.tsx). */
 export interface RuntimeHolder {
@@ -106,6 +119,14 @@ export interface RuntimeState {
   settingsError: string | null;
   /** Active UI locale of this window (follows the host locale service). */
   locale: Locale;
+  /** DSH host runtime version reported by /health, or null when unknown. */
+  hostVersion: string | null;
+  /** Host versions the plugin is verified against (from /health), ascending. */
+  supportedHosts: readonly string[];
+  /** Unknown-host compatibility hint (`unknown-host`), or null when everything is fine. */
+  compatHint: string | null;
+  /** Consecutive structural anomalies observed on the wire (reset by a valid event). */
+  malformedEvents: number;
 }
 
 /** Injectable dependencies of the runtime (all optional except `ctx`). */
@@ -136,6 +157,8 @@ export interface RuntimeOptions {
   windowId?: string | undefined;
   /** Test-only idle threshold override in ms (same effect as the global key). */
   testIdleMs?: number | undefined;
+  /** Random source for Long-Poll backoff jitter (test seam; defaults to Math.random). */
+  random?: (() => number) | undefined;
 }
 
 /** The runtime handle returned by `createAppRuntime`. */
@@ -168,6 +191,7 @@ export interface RuntimeParts {
   readonly watcher: SessionWatcher;
   readonly bus: Bus;
   readonly longPoll: LongPoll | null;
+  readonly clickHandler: ClickHandler;
 }
 
 /** The diagnostic surface (also exposed on `window.__dshNotify`). */
@@ -197,6 +221,15 @@ export interface RuntimeDiag {
 function ambientNavigator(): NavigatorLike | undefined {
   try {
     return (globalThis as unknown as { navigator?: NavigatorLike }).navigator;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolve the ambient window, or undefined. */
+function ambientWindow(): WindowLike | undefined {
+  try {
+    return (globalThis as unknown as { window?: WindowLike }).window;
   } catch {
     return undefined;
   }
@@ -343,6 +376,10 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   let testOutcome: TestOutcome | null = null;
   let settingsError: string | null = null;
   let cachedSnapshot: RuntimeState | null = null;
+  let hostVersion: string | null = null;
+  let supportedHosts: readonly string[] = [];
+  let compatHint: string | null = null;
+  let malformedEvents = 0;
   const listeners = new Set<() => void>();
 
   let localeTag = options.locale ?? detectLocale(hostLocale(ctx), navigatorLanguage(nav()));
@@ -373,7 +410,12 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     idleMsOverride: () => testIdleOverride ?? globalTestIdleMs() ?? null,
   });
 
-  const clickHandler = createClickHandler({ ctx, window: options.window, onDiagnostic: note });
+  const clickHandler = createClickHandler({
+    ctx,
+    window: options.window,
+    onDiagnostic: note,
+    requestFocus: () => api.focus(),
+  });
 
   const notifier = createNotifier({
     getNotificationCtor: options.getNotificationCtor,
@@ -415,6 +457,33 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     notifyListeners();
   };
 
+  /** Re-evaluate the unknown-host hint after host facts or the anomaly counter changed. */
+  const refreshCompatHint = (): void => {
+    if (compatHint !== null) return;
+    if (malformedEvents < COMPAT_MALFORMED_THRESHOLD) return;
+    if (!isVersionAboveSupported(hostVersion, supportedHosts)) return;
+    compatHint = COMPAT_HINT_UNKNOWN_HOST;
+    note('unknown-host-compat');
+    notifyListeners();
+  };
+
+  /**
+   * Record consecutive structural anomalies (malformed health / stream envelope /
+   * dropped event / settings event). The counter resets on the next valid event.
+   */
+  const recordMalformed = (count: number): void => {
+    malformedEvents += Math.max(1, count);
+    refreshCompatHint();
+    cachedSnapshot = null;
+  };
+
+  /** A structurally valid event arrived: the consecutive-anomaly streak is over. */
+  const resetMalformed = (): void => {
+    if (malformedEvents === 0) return;
+    malformedEvents = 0;
+    cachedSnapshot = null;
+  };
+
   const handleShow = (event: Extract<StreamEvent, { kind: 'show' }>, status: PollStatus): void => {
     // Every notice goes through the same client gate: the Host already filters most
     // kinds, but the completed policy depends on this window's focus and idle state,
@@ -435,7 +504,13 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     const formatted = formatNotice(event, settings, t);
     const instance = notifier.show(formatted);
     if (instance === null) {
-      lastSuppressed = { seq: event.seq, notice: event.notice, reason: 'notification-unavailable' };
+      const denied = readPermission() === 'denied';
+      lastSuppressed = {
+        seq: event.seq,
+        notice: event.notice,
+        reason: denied ? 'permission-denied' : 'notification-unavailable',
+      };
+      if (denied) note('notification-denied');
       notifyListeners();
       return;
     }
@@ -451,8 +526,10 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   const handleEvent = (event: StreamEvent, status: PollStatus): void => {
     lastEventSeq = Math.max(lastEventSeq, event.seq);
     if (event.kind === 'show') {
+      resetMalformed();
       handleShow(event, status);
     } else if (event.kind === 'withdraw') {
+      resetMalformed();
       notifier.close(event.key);
       pendingCount = status.pendingCount;
       applyBadge();
@@ -462,8 +539,11 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       const next = normalizeSettings(event.settings);
       if (next === null) {
         note('malformed-settings-event');
+        recordMalformed(1);
+        notifyListeners();
         return;
       }
+      resetMalformed();
       setSettings(next);
       bus.post({ type: 'settings', settings: cloneSettings(next) });
       publishState();
@@ -591,6 +671,11 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
         pollPhase = next;
         notifyListeners();
       },
+      ...(options.random !== undefined ? { random: options.random } : {}),
+      onMalformed: (kind, count) => {
+        if (disposed) return;
+        recordMalformed(kind === 'event' ? count : 1);
+      },
       timers,
     });
     longPoll.start();
@@ -636,6 +721,10 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     testOutcome,
     settingsError,
     locale: localeTag,
+    hostVersion,
+    supportedHosts: [...supportedHosts],
+    compatHint,
+    malformedEvents,
   });
 
   const getSnapshot = (): RuntimeState => {
@@ -651,6 +740,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     audio,
     watcher,
     bus,
+    clickHandler,
     get longPoll(): LongPoll | null {
       return longPoll;
     },
@@ -698,20 +788,42 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   gate.start();
   watcher.start();
 
+  // Fast reconnect hints: the browser says the network is back (`online`) or the window
+  // regained focus. Both only nudge the Leader's Long-Poll loop while it is waiting in
+  // backoff; a Follower has no loop (no-op) and a healthy in-flight request is untouched.
+  const wakeTarget = options.window ?? ambientWindow();
+  const onWake = (): void => {
+    if (disposed) return;
+    longPoll?.nudge();
+  };
+  if (wakeTarget !== undefined) {
+    try {
+      wakeTarget.addEventListener('online', onWake);
+      wakeTarget.addEventListener('focus', onWake);
+    } catch {
+      // A window that refuses listeners must not stop delivery.
+    }
+  }
+
   const handshake = async (): Promise<void> => {
     // Health gives the cursor baseline: whatever happened before this moment is history
     // and is never replayed as banners (only pendingCount syncs the badge).
     try {
-      const health: HealthResponse = await api.health();
+      const raw: HealthResponse = await api.health();
       if (disposed) return;
-      if (typeof health.bootId === 'string' && typeof health.seq === 'number' && typeof health.pendingCount === 'number') {
+      const health = normalizeHealth(raw);
+      if (health !== null) {
         bootId = health.bootId;
         seq = health.seq;
         pendingCount = health.pendingCount;
+        hostVersion = health.hostVersion ?? null;
+        supportedHosts = [...(health.supportedHosts ?? [])];
+        refreshCompatHint();
         applyBadge();
         publishState();
       } else {
         note('malformed-health');
+        recordMalformed(1);
       }
     } catch (error) {
       if (!disposed) note(`health-failed:${error instanceof ApiError ? error.code : 'network'}`);
@@ -721,7 +833,10 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       if (disposed) return;
       const normalized = normalizeSettings(loaded);
       if (normalized !== null) setSettings(normalized);
-      else note('malformed-settings');
+      else {
+        note('malformed-settings');
+        recordMalformed(1);
+      }
     } catch (error) {
       if (!disposed) note(`settings-failed:${error instanceof ApiError ? error.code : 'network'}`);
     }
@@ -807,6 +922,14 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       role = 'stopped';
       unsubscribeLocale?.();
       unsubscribeLocale = null;
+      if (wakeTarget !== undefined) {
+        try {
+          wakeTarget.removeEventListener('online', onWake);
+          wakeTarget.removeEventListener('focus', onWake);
+        } catch {
+          // listener already gone
+        }
+      }
       longPoll?.dispose();
       longPoll = null;
       leader.dispose();

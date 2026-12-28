@@ -29,7 +29,7 @@ const DYNAMIC_PREFIXES = {
   'settings.diag.phase.': ['idle', 'polling', 'connected', 'reconnecting'],
   'settings.diag.role.': ['leader', 'follower', 'stopped'],
   'settings.kind.': ['approval', 'choice', 'input', 'completed', 'failed'],
-  'settings.reason.': ['disabled', 'kind-off', 'muted', 'subagent-muted', 'policy-never', 'policy-other-session-current', 'policy-background-active', 'notification-unavailable'],
+  'settings.reason.': ['disabled', 'kind-off', 'muted', 'subagent-muted', 'policy-never', 'policy-other-session-current', 'policy-background-active', 'notification-unavailable', 'permission-denied'],
   'settings.events.': ['approval', 'question', 'completed', 'failed', 'burst', 'burstHint'],
 };
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createLeaderElector, LEADER_LOCK } from '../../src/client/domains/transport/leader.ts';
-import { createLongPoll, DEFAULT_BACKOFF_MS } from '../../src/client/domains/transport/longpoll.ts';
+import { backoffDelay, createLongPoll, DEFAULT_BACKOFF_MS, MAX_BACKOFF_MS } from '../../src/client/domains/transport/longpoll.ts';
 import { createAppBadge } from '../../src/client/domains/delivery/app-badge.ts';
 import { createClickHandler } from '../../src/client/domains/delivery/click-handler.ts';
 import { ApiError, createApi, toApiError } from '../../src/client/shared/api.ts';
@@ -298,6 +298,7 @@ test('longpoll: network errors retry with backoff 0.5s / 1s / 2s / 5s / 5s', asy
     onEvents: () => {},
     onStatus: () => {},
     onError: (e) => errors.push(String(e)),
+    random: () => 0.5,
     timers,
   });
   loop.start();
@@ -358,7 +359,7 @@ test('longpoll: a failing events request backs off, then resumes from the same c
   };
   const emitted = [];
   const errors = [];
-  const loop = createLongPoll({ api, onBaseline: () => {}, onEvents: (e) => emitted.push(...e), onStatus: () => {}, onError: (e) => errors.push(String(e?.message ?? e)), timers });
+  const loop = createLongPoll({ api, onBaseline: () => {}, onEvents: (e) => emitted.push(...e), onStatus: () => {}, onError: (e) => errors.push(String(e?.message ?? e)), random: () => 0.5, timers });
   loop.start();
   await until(() => requests.length === 2 && errors.length === 1, 2000, 'error after first events request');
   assert.equal(emitted.length, 0);
@@ -387,7 +388,7 @@ test('longpoll: malformed payloads are treated as errors and never emit', async 
   };
   const emitted = [];
   const baselines = [];
-  const loop = createLongPoll({ api, onBaseline: (s) => baselines.push(s), onEvents: (e) => emitted.push(...e), onStatus: () => {}, onError: (e) => errors.push(String(e?.message ?? e)), timers });
+  const loop = createLongPoll({ api, onBaseline: (s) => baselines.push(s), onEvents: (e) => emitted.push(...e), onStatus: () => {}, onError: (e) => errors.push(String(e?.message ?? e)), random: () => 0.5, timers });
   loop.start();
   await flush(10);
   assert.equal(errors.length, 1);
@@ -454,7 +455,7 @@ test('longpoll: health errors also back off and retry', async () => {
     async events() { return new Promise(() => {}); },
   };
   const baselines = [];
-  const loop = createLongPoll({ api, onBaseline: (s) => baselines.push(s), onEvents: () => {}, onStatus: () => {}, onError: (e) => errors.push(e), timers });
+  const loop = createLongPoll({ api, onBaseline: (s) => baselines.push(s), onEvents: () => {}, onStatus: () => {}, onError: (e) => errors.push(e), random: () => 0.5, timers });
   loop.start();
   await flush(10);
   assert.equal(baselines.length, 0);
@@ -465,6 +466,228 @@ test('longpoll: health errors also back off and retry', async () => {
   timers.advance(1);
   await flush(10);
   assert.equal(baselines.length, 1);
+  loop.dispose();
+});
+
+/* ------------------------------------------------------------------ long-poll self-healing */
+
+test('longpoll: backoff jitter is +/-20% around each step and clamped to MAX_BACKOFF_MS', async () => {
+  assert.equal(MAX_BACKOFF_MS, 6000);
+  assert.equal(backoffDelay(500, () => 0), 400);
+  assert.equal(backoffDelay(500, () => 1), 600);
+  assert.equal(backoffDelay(500, () => 0.5), 500);
+  assert.equal(backoffDelay(1000, () => 0), 800);
+  assert.equal(backoffDelay(1000, () => 1), 1200);
+  assert.equal(backoffDelay(2000, () => 0), 1600);
+  assert.equal(backoffDelay(2000, () => 1), 2400);
+  assert.equal(backoffDelay(5000, () => 0), 4000);
+  assert.equal(backoffDelay(5000, () => 1), 6000, 'the 5s step plus 20% jitter is exactly the 6s ceiling');
+  assert.equal(backoffDelay(5000, () => 2), 6000, 'random() > 1 is clamped to 1');
+  assert.equal(backoffDelay(5000, () => -1), 4000, 'random() < 0 is clamped to 0');
+  assert.equal(backoffDelay(5000, () => Number.NaN), 5000, 'a non-finite sample falls back to the plain step');
+  assert.equal(backoffDelay(5000, () => { throw new Error('rng boom'); }), 5000, 'a throwing random falls back to the plain step');
+
+  // random() = 0: waits are 400 / 800 / 1600 / 4000 / 4000 ms (last step repeats).
+  const clock = fakeClock(0);
+  const attempts = [];
+  const api = {
+    async health() {
+      attempts.push(clock.now());
+      throw new Error('down');
+    },
+    events: () => new Promise(() => {}),
+  };
+  const loop = createLongPoll({ api, onBaseline: () => {}, onEvents: () => {}, onStatus: () => {}, random: () => 0, timers: clock });
+  loop.start();
+  await flush(10);
+  assert.equal(attempts.length, 1);
+  clock.advance(399);
+  await flush(10);
+  assert.equal(attempts.length, 1, 'the first jittered wait is 400 ms, not the 500 ms base step');
+  clock.advance(1);
+  await flush(10);
+  assert.equal(attempts.length, 2);
+  clock.advance(800);
+  await flush(10);
+  assert.equal(attempts.length, 3);
+  clock.advance(1600);
+  await flush(10);
+  assert.equal(attempts.length, 4);
+  clock.advance(4000);
+  await flush(10);
+  assert.equal(attempts.length, 5);
+  clock.advance(4000);
+  await flush(10);
+  assert.equal(attempts.length, 6, 'the last step repeats with the same jitter');
+  assert.deepEqual(attempts, [0, 400, 1200, 2800, 6800, 10800]);
+  loop.dispose();
+
+  // random() = 1: waits are 600 / 1200 / 2400 / 6000 / 6000 ms.
+  const clock2 = fakeClock(0);
+  const attempts2 = [];
+  const api2 = {
+    async health() {
+      attempts2.push(clock2.now());
+      throw new Error('down');
+    },
+    events: () => new Promise(() => {}),
+  };
+  const loop2 = createLongPoll({ api: api2, onBaseline: () => {}, onEvents: () => {}, onStatus: () => {}, random: () => 1, timers: clock2 });
+  loop2.start();
+  await flush(10);
+  clock2.advance(600);
+  await flush(10);
+  clock2.advance(1200);
+  await flush(10);
+  clock2.advance(2400);
+  await flush(10);
+  clock2.advance(6000);
+  await flush(10);
+  clock2.advance(6000);
+  await flush(10);
+  assert.deepEqual(attempts2, [0, 600, 1800, 4200, 10200, 16200]);
+  loop2.dispose();
+});
+
+test('longpoll: nudge interrupts a backoff wait, retries immediately and resets the failure counter', async () => {
+  const clock = fakeClock(0);
+  const attempts = [];
+  const errors = [];
+  const phases = [];
+  let healthy = false;
+  const api = {
+    async health() {
+      attempts.push(clock.now());
+      if (!healthy) throw new Error('network down');
+      return { bootId: BOOT_A, seq: 1, pendingCount: 0 };
+    },
+    events: () => new Promise(() => {}),
+  };
+  const loop = createLongPoll({ api, onBaseline: () => {}, onEvents: () => {}, onStatus: () => {}, onError: (e) => errors.push(String(e)), onPhase: (p) => phases.push(p), random: () => 0.5, timers: clock });
+  loop.start();
+  await flush(10);
+  assert.equal(attempts.length, 1);
+  assert.equal(errors.length, 1, 'onError still reports the failure before backing off');
+  assert.equal(phases.at(-1), 'reconnecting');
+  // First 500 ms wait fires; the second wait (1000 ms) is armed.
+  clock.advance(500);
+  await flush(10);
+  assert.equal(attempts.length, 2);
+  assert.equal(clock.pending(), 1);
+  healthy = true;
+  loop.nudge();
+  await flush(10);
+  assert.equal(attempts.length, 3, 'the pending wait was interrupted without advancing the clock');
+  assert.equal(clock.now(), 500, 'the clock did not move');
+  assert.equal(phases.at(-1), 'connected');
+  assert.equal(clock.pending(), 0);
+  loop.dispose();
+});
+
+test('longpoll: after a nudge the next failure restarts the backoff from the first step', async () => {
+  const clock = fakeClock(0);
+  const attempts = [];
+  const api = {
+    async health() {
+      attempts.push(clock.now());
+      throw new Error('down');
+    },
+    events: () => new Promise(() => {}),
+  };
+  const loop = createLongPoll({ api, onBaseline: () => {}, onEvents: () => {}, onStatus: () => {}, random: () => 0.5, timers: clock });
+  loop.start();
+  await flush(10);
+  clock.advance(500);
+  await flush(10);
+  assert.equal(attempts.length, 2, 'second attempt after the first 500 ms wait');
+  loop.nudge();
+  await flush(10);
+  assert.equal(attempts.length, 3, 'immediate retry at t=500');
+  clock.advance(499);
+  await flush(10);
+  assert.equal(attempts.length, 3, 'the restarted wait is the first step (500 ms), not the third step (2000 ms)');
+  clock.advance(1);
+  await flush(10);
+  assert.equal(attempts.length, 4);
+  assert.deepEqual(attempts, [0, 500, 500, 1000]);
+  loop.dispose();
+});
+
+test('longpoll: nudge is a no-op while a Long-Poll request is in flight (never aborts it) and after dispose', async () => {
+  const { api, calls, push } = fakeApi({ health: [{ bootId: BOOT_A, seq: 4, pendingCount: 0 }], events: [] });
+  const loop = createLongPoll({ api, onBaseline: () => {}, onEvents: () => {}, onStatus: () => {}, timers: fakeTimers(fakeClock()) });
+  loop.start();
+  await until(() => calls.events.length === 1, 2000, 'in-flight poll');
+  const inFlightSignal = calls.signals[calls.signals.length - 1];
+  loop.nudge();
+  loop.nudge();
+  await flush(10);
+  assert.equal(inFlightSignal.aborted, false, 'the in-flight Long-Poll request is not aborted');
+  assert.equal(calls.events.length, 1, 'no extra request is issued');
+  // A normal response still arrives and advances the cursor afterwards.
+  push({ bootId: BOOT_A, seq: 5, pendingCount: 0, events: [] });
+  await until(() => calls.events.length === 2, 2000, 'next poll');
+  assert.equal(calls.events[1].after, 5);
+  loop.dispose();
+  assert.doesNotThrow(() => loop.nudge());
+  await flush(10);
+  assert.equal(calls.events.length, 2);
+});
+
+test('longpoll: dispose during a backoff wait clears the pending timer and stops retrying', async () => {
+  const clock = fakeClock(0);
+  const attempts = [];
+  const api = {
+    async health() {
+      attempts.push(clock.now());
+      throw new Error('down');
+    },
+    events: () => new Promise(() => {}),
+  };
+  const loop = createLongPoll({ api, onBaseline: () => {}, onEvents: () => {}, onStatus: () => {}, random: () => 0.5, timers: clock });
+  loop.start();
+  await flush(10);
+  assert.equal(attempts.length, 1);
+  assert.equal(clock.pending(), 1);
+  loop.dispose();
+  await flush(10);
+  assert.equal(clock.pending(), 0, 'the backoff timer was cleared on dispose');
+  clock.advance(10000);
+  await flush(10);
+  assert.equal(attempts.length, 1, 'no retry after dispose');
+  assert.equal(loop.running, false);
+});
+
+test('longpoll: malformed payloads report onMalformed (health, envelope, dropped events)', async () => {
+  const reported = [];
+  const clock = fakeClock(0);
+  let healthPhase = 0;
+  let eventsPhase = 0;
+  const api = {
+    async health() {
+      healthPhase += 1;
+      if (healthPhase === 1) return { bootId: '', seq: 'x' };
+      return { bootId: BOOT_A, seq: 2, pendingCount: 0 };
+    },
+    async events() {
+      eventsPhase += 1;
+      if (eventsPhase === 1) return { nope: true };
+      if (eventsPhase === 2) return { bootId: BOOT_A, seq: 4, pendingCount: 0, events: [{ bogus: 1 }, { bogus: 2 }, makeShow({ seq: 4 })] };
+      return new Promise(() => {});
+    },
+  };
+  const emitted = [];
+  const loop = createLongPoll({ api, onBaseline: () => {}, onEvents: (e) => emitted.push(...e), onStatus: () => {}, onMalformed: (kind, count) => reported.push([kind, count]), random: () => 0.5, timers: clock });
+  loop.start();
+  await flush(10);
+  assert.deepEqual(reported[0], ['health', 1]);
+  clock.advance(500);
+  await flush(10);
+  assert.deepEqual(reported[1], ['events', 1]);
+  clock.advance(500);
+  await flush(10);
+  assert.deepEqual(reported[2], ['event', 2]);
+  assert.deepEqual(emitted.map((e) => e.seq), [4]);
   loop.dispose();
 });
 
@@ -672,6 +895,94 @@ test('click handler: failures in focus or openSession never escape (no console.e
     console.error = original;
   }
   assert.equal(errored, 0);
+});
+
+test('click handler: requestFocus runs after window.focus and openSession; rejections and throws are swallowed', async () => {
+  const order = [];
+  const notes = [];
+  const win = { focus: () => order.push('focus') };
+  const ctx = { uiWorkspace: { openSession: (id) => order.push(`open:${id}`) } };
+  let unhandled = 0;
+  const onUnhandled = () => { unhandled += 1; };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const handler = createClickHandler({
+      ctx,
+      window: win,
+      onDiagnostic: (m) => notes.push(m),
+      requestFocus: () => {
+        order.push('focus-request');
+        return Promise.reject(new Error('HTTP 501'));
+      },
+      shouldRequestFocus: () => true,
+    });
+    assert.doesNotThrow(() => handler.onClick('session-42'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(order, ['focus', 'open:session-42', 'focus-request']);
+    assert.deepEqual(notes, ['focus-request-failed']);
+    assert.equal(unhandled, 0, 'the rejected focus request never leaks as an unhandled rejection');
+
+    const syncHandler = createClickHandler({
+      ctx,
+      window: win,
+      onDiagnostic: (m) => notes.push(m),
+      requestFocus: () => {
+        throw new Error('sync boom');
+      },
+      shouldRequestFocus: () => true,
+    });
+    assert.doesNotThrow(() => syncHandler.onClick('session-7'));
+    assert.equal(notes.at(-1), 'focus-request-failed');
+
+    let resolved = 0;
+    const okHandler = createClickHandler({ ctx, window: win, requestFocus: () => { resolved += 1; }, shouldRequestFocus: () => true });
+    okHandler.onClick('s');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(resolved, 1);
+
+    let skipped = 0;
+    const skipHandler = createClickHandler({ ctx, window: win, requestFocus: () => { skipped += 1; }, shouldRequestFocus: () => false });
+    skipHandler.onClick('s');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(skipped, 0, 'shouldRequestFocus false never calls requestFocus');
+
+    let defaultCalls = 0;
+    const defaultHandler = createClickHandler({ ctx, window: win, requestFocus: () => { defaultCalls += 1; } });
+    defaultHandler.onClick('s');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(defaultCalls, 0, 'default policy only requests focus on Windows (this Node process is not Windows)');
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+  assert.equal(unhandled, 0);
+});
+
+test('click handler: default shouldRequestFocus follows navigator.platform / userAgent (Windows only)', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let calls = 0;
+  try {
+    Object.defineProperty(globalThis, 'navigator', { value: { platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true, writable: true });
+    const windows = createClickHandler({ ctx: {}, window: { focus: () => {} }, requestFocus: () => { calls += 1; } });
+    windows.onClick('s');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(calls, 1, 'a Windows navigator triggers the Host focus assist by default');
+
+    Object.defineProperty(globalThis, 'navigator', { value: { platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' }, configurable: true, writable: true });
+    const mac = createClickHandler({ ctx: {}, window: { focus: () => {} }, requestFocus: () => { calls += 1; } });
+    mac.onClick('s');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(calls, 1, 'a macOS navigator does not request focus by default');
+
+    // A throwing navigator getter degrades to "not Windows".
+    const throwing = createClickHandler({ ctx: {}, window: { focus: () => {} }, requestFocus: () => { calls += 1; } });
+    Object.defineProperty(globalThis, 'navigator', { get() { throw new Error('denied'); }, configurable: true });
+    assert.doesNotThrow(() => throwing.onClick('s'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(calls, 1);
+  } finally {
+    if (descriptor === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, 'navigator', descriptor);
+  }
 });
 
 /* ------------------------------------------------------------------ storage */

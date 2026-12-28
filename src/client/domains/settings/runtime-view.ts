@@ -50,5 +50,9 @@ export function fallbackState(): RuntimeState {
     testOutcome: null,
     settingsError: null,
     locale: 'zh',
+    hostVersion: null,
+    supportedHosts: [],
+    compatHint: null,
+    malformedEvents: 0,
   };
 }

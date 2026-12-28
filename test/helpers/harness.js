@@ -63,7 +63,7 @@ export function fakeHost(options = {}) {
 
 /**
  * Start the plugin on an ephemeral loopback port.
- * @param {{dshHome?: string, agents?: {list: () => unknown}, fake?: ReturnType<typeof fakeHost>, timing?: {enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number}}} [options] - harness options.
+ * @param {{dshHome?: string, agents?: {list: () => unknown}, fake?: ReturnType<typeof fakeHost>, timing?: {enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number}, focus?: import('../../lib/focus.js').FocusService}} [options] - harness options.
  * @returns {Promise<{base: string, port: number, host: ReturnType<typeof fakeHost>, dispose: () => Promise<void>, dshHome: string, ownedHome: boolean, ready: Promise<void>}>} harness.
  */
 export async function startRoutes(options = {}) {
@@ -74,7 +74,8 @@ export async function startRoutes(options = {}) {
     ownedHome = true;
   }
   const host = options.fake ?? fakeHost(options);
-  apply(host.ctx, { dshHome }, options.timing);
+  const applyOptions = { ...(options.timing ?? {}), ...(options.focus !== undefined ? { focus: options.focus } : {}) };
+  apply(host.ctx, { dshHome }, applyOptions);
   /** Resolves once the plugin's startup goal-phase backfill pass finished (or was skipped). */
   const ready = /** @type {Promise<void>|undefined} */ (/** @type {Record<string, unknown>} */ (host.ctx)['__dshNotifyReady']) ?? Promise.resolve();
   /** @type {Map<string, Function>} */

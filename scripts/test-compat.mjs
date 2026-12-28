@@ -8,13 +8,14 @@
  *
  *   H1  host version: the asar host version equals `--host` (default: developmentHost);
  *   H2  GET /api/dsh-notify/health -> 200 with ok/version/platform/desktop/bootId/seq/
- *       pendingCount/faults of the right types;
+ *       pendingCount/faults/hostVersion/supportedHosts of the right types;
  *   H3  the plugin is active (not disabled): runtime ready + leader, no boot notes, no
  *       plugin-disabled fault, host output free of dsh-notify load errors;
  *   H4  zero console errors / uncaught exceptions across the run;
  *   H5  zero module-table errors (host output + page console) and no diagnostic notes;
  *   H6  route guards: X-Forwarded-For / CF-Connecting-IP -> 403, DELETE -> 405, bad
- *       Origin write -> 403, dsh-app://app and same-origin writes -> 200, /focus -> 501,
+ *       Origin write -> 403, dsh-app://app and same-origin writes -> 200, /focus -> 200
+ *       renderer-only no-op on non-Windows,
  *       /events /presence /test /settings reachable and validated;
  *   H7  GET /settings -> schema-1 document with every default field (incl. events.burst);
  *   H8  the client entry was loaded by the host (window.__dshNotify ready) and the
@@ -522,8 +523,10 @@ try {
     && typeof hb?.desktop === 'boolean'
     && typeof hb?.bootId === 'string' && hb.bootId !== ''
     && typeof hb?.seq === 'number' && typeof hb?.pendingCount === 'number'
-    && Array.isArray(hb?.faults) && hb.faults.every((f) => typeof f === 'string');
-  check('H2', healthFieldsOk, 'GET /api/dsh-notify/health -> 200 with ok/version/platform/desktop/bootId/seq/pendingCount/faults', `status=${String(health.status)} version=${String(hb?.version)} platform=${String(hb?.platform)} desktop=${String(hb?.desktop)} bootId=${String(hb?.bootId).slice(0, 8)}... seq=${String(hb?.seq)} faults=[${(hb?.faults ?? []).join(',')}]`);
+    && Array.isArray(hb?.faults) && hb.faults.every((f) => typeof f === 'string')
+    && (hb?.hostVersion === null || typeof hb?.hostVersion === 'string')
+    && Array.isArray(hb?.supportedHosts) && hb.supportedHosts.includes(declaredHost);
+  check('H2', healthFieldsOk, 'GET /api/dsh-notify/health -> 200 with ok/version/platform/desktop/bootId/seq/pendingCount/faults/hostVersion/supportedHosts', `status=${String(health.status)} version=${String(hb?.version)} platform=${String(hb?.platform)} desktop=${String(hb?.desktop)} hostVersion=${JSON.stringify(hb?.hostVersion)} supportedHosts=${JSON.stringify(hb?.supportedHosts)} bootId=${String(hb?.bootId).slice(0, 8)}... seq=${String(hb?.seq)} faults=[${(hb?.faults ?? []).join(',')}]`);
   const bootId = hb?.bootId;
   const bootSeq = typeof hb?.seq === 'number' ? hb.seq : 0;
 
@@ -541,7 +544,11 @@ try {
     const sameOrigin = await raw(port, 'POST', `${ROUTE}/settings`, { headers: o, body: { keepOnReturn: false } });
     check('H6.4', appOrigin.status === 200 && appOrigin.body?.keepOnReturn === true && sameOrigin.status === 200 && sameOrigin.body?.keepOnReturn === false, 'writes from dsh-app://app and the same origin -> 200 and land', `app=${String(appOrigin.status)} same=${String(sameOrigin.status)}`);
     const focus = await raw(port, 'POST', `${ROUTE}/focus`, { headers: o, body: {} });
-    check('H6.5', focus.status === 501 && focus.body?.error?.code === 'E_NOT_IMPLEMENTED', 'POST /focus -> 501 E_NOT_IMPLEMENTED', `status=${String(focus.status)} code=${String(focus.body?.error?.code)}`);
+    const focusAgain = await raw(port, 'POST', `${ROUTE}/focus`, { headers: o, body: {} });
+    const focusOk = process.platform === 'win32'
+      ? focus.status === 200 && focus.body?.ok === true && focus.body?.raised === false && focus.body?.desktop === false && focus.body?.method === 'none' && focus.body?.reason === 'not-desktop'
+      : focus.status === 200 && focus.body?.ok === true && focus.body?.raised === false && focus.body?.desktop === false && focus.body?.method === 'renderer' && focus.body?.reason === 'renderer-only';
+    check('H6.5', focusOk && JSON.stringify(focusAgain.body) === JSON.stringify(focus.body), 'POST /focus -> 200 idempotent no-op (macOS/Linux: raised:false method:renderer reason:renderer-only)', `status=${String(focus.status)} body=${JSON.stringify(focus.body)}`);
     const events = await raw(port, 'GET', `${ROUTE}/events?after=${String(bootSeq)}&boot=${encodeURIComponent(bootId)}&timeout=0`, { headers: o });
     check('H6.6', events.status === 200 && Array.isArray(events.body?.events) && events.body?.bootId === bootId, 'GET /events?after=<seq>&boot=<bootId>&timeout=0 -> 200 empty envelope', `status=${String(events.status)} seq=${String(events.body?.seq)} events=${Array.isArray(events.body?.events) ? events.body.events.length : 'n/a'}`);
     const presence = await raw(port, 'POST', `${ROUTE}/presence`, { headers: o, body: { windowId: 'compat-probe', focused: false, activeSessionId: null } });
@@ -585,9 +592,14 @@ try {
     const hasDiag = await page1.evaluate('typeof window.__dshNotify === "object" && typeof window.__dshNotify.state === "function" && typeof window.__dshNotify.parts === "object"');
     const healthAfter = await raw(port, 'GET', `${ROUTE}/health`, { headers: { origin } });
     const pluginFault = (healthAfter.body?.faults ?? []).some((f) => /disabled|dsh-notify/i.test(f));
+    // `role === 'leader'` is reported as soon as the lock is granted, before the first
+    // Long-Poll /health round trip flips pollPhase to 'connected'. Wait for the phase with
+    // a bounded budget so H8.1 never races the first health response; the assertion below
+    // still requires pollPhase === 'connected'.
+    const connected = await page1.waitFor('window.__dshNotify.state().pollPhase === "connected"', { timeoutMs: 10000 });
     const s = await stateOf(page1);
     check('H3', hasDiag === true && s.ready === true && s.role === 'leader' && pluginFault === false && notes0.length === 0, 'plugin client is active (not disabled): runtime ready + leader, no disabled fault, no boot notes', `diag=${String(hasDiag)} ready=${String(s.ready)} role=${String(s.role)} faults=[${(healthAfter.body?.faults ?? []).join(',')}]`);
-    check('H8.1', s.settings.events.burst === true && s.pollPhase === 'connected' && s.permission === 'granted' && s.locale !== undefined, 'client schema carries events.burst and the runtime diagnostics are live (pollPhase connected, permission granted)', `burst=${String(s.settings.events.burst)} pollPhase=${String(s.pollPhase)} permission=${String(s.permission)} locale=${String(s.locale)}`);
+    check('H8.1', connected === true && s.settings.events.burst === true && s.pollPhase === 'connected' && s.permission === 'granted' && s.locale !== undefined, 'client schema carries events.burst and the runtime diagnostics are live (pollPhase connected, permission granted)', `connected=${String(connected)} burst=${String(s.settings.events.burst)} pollPhase=${String(s.pollPhase)} permission=${String(s.permission)} locale=${String(s.locale)}`);
   }
 
   /** Trigger one synthetic Host notice from inside the page. */

@@ -195,6 +195,13 @@ export function normalizeHealth(value: unknown): HealthResponse | null {
   if (typeof value.seq !== 'number' || !Number.isFinite(value.seq) || value.seq < 0) return null;
   if (typeof value.pendingCount !== 'number' || !Number.isFinite(value.pendingCount) || value.pendingCount < 0) return null;
   const faults = Array.isArray(value.faults) ? value.faults.filter((item): item is string => typeof item === 'string') : [];
+  // The host-version fields are optional so an older Host (or a test fake) without
+  // them still parses: missing hostVersion means "unknown" and never triggers the
+  // unknown-host hint; missing supportedHosts means an empty list.
+  const hostVersion = typeof value.hostVersion === 'string' && value.hostVersion.trim() !== '' ? value.hostVersion : null;
+  const supportedHosts = Array.isArray(value.supportedHosts)
+    ? value.supportedHosts.filter((item): item is string => typeof item === 'string')
+    : [];
   return {
     ok: value.ok === true,
     version: typeof value.version === 'string' ? value.version : '',
@@ -204,7 +211,96 @@ export function normalizeHealth(value: unknown): HealthResponse | null {
     seq: value.seq,
     pendingCount: value.pendingCount,
     faults,
+    hostVersion,
+    supportedHosts,
   };
+}
+
+/** A parsed semantic version: numeric core plus dot-separated prerelease identifiers. */
+export interface ParsedVersion {
+  core: [number, number, number];
+  pre: string[];
+}
+
+/** `major.minor.patch[-prerelease][+build]` (a leading `v` is tolerated). */
+const VERSION_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/**
+ * Parse a semantic version string.
+ *
+ * @param value - version text.
+ * @returns the parsed version, or null when the text is not a semantic version.
+ */
+export function parseVersion(value: string): ParsedVersion | null {
+  const match = VERSION_PATTERN.exec(value.trim());
+  if (match === null) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (!Number.isFinite(major) || !Number.isFinite(minor) || !Number.isFinite(patch)) return null;
+  const pre = match[4] === undefined ? [] : match[4].split('.').filter((part) => part !== '');
+  return { core: [major, minor, patch], pre };
+}
+
+/** Compare two prerelease identifiers (numeric identifiers compare numerically). */
+function compareIdentifiers(a: string, b: string): number {
+  const aNumeric = /^\d+$/.test(a);
+  const bNumeric = /^\d+$/.test(b);
+  if (aNumeric && bNumeric) return Number(a) - Number(b);
+  if (aNumeric) return -1;
+  if (bNumeric) return 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Compare two parsed semantic versions (semver precedence: a release ranks above any
+ * of its prereleases; prerelease identifiers compare numerically, then lexically,
+ * and a shorter identifier list ranks lower when it is a prefix of the longer one).
+ *
+ * @param a - first version.
+ * @param b - second version.
+ * @returns negative when a < b, 0 when equal, positive when a > b.
+ */
+export function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
+  for (let index = 0; index < 3; index += 1) {
+    const av = a.core[index] ?? 0;
+    const bv = b.core[index] ?? 0;
+    if (av !== bv) return av - bv;
+  }
+  if (a.pre.length === 0 && b.pre.length === 0) return 0;
+  if (a.pre.length === 0) return 1;
+  if (b.pre.length === 0) return -1;
+  const length = Math.min(a.pre.length, b.pre.length);
+  for (let index = 0; index < length; index += 1) {
+    const order = compareIdentifiers(a.pre[index] ?? '', b.pre[index] ?? '');
+    if (order !== 0) return order;
+  }
+  return a.pre.length - b.pre.length;
+}
+
+/**
+ * Whether the reported host version is a valid semantic version strictly above the
+ * highest version this plugin supports. Equal or lower versions (including the
+ * verified baseline `0.4.0-rc.1`), a missing/invalid host version, or an empty
+ * supported list all answer false, so the unknown-host hint never fires by accident.
+ *
+ * @param hostVersion - `hostVersion` reported by `/health` (null when unknown).
+ * @param supportedHosts - `supportedHosts` reported by `/health`.
+ * @returns true only when hostVersion is strictly above every supported version.
+ */
+export function isVersionAboveSupported(hostVersion: string | null | undefined, supportedHosts: readonly string[]): boolean {
+  if (typeof hostVersion !== 'string' || hostVersion.trim() === '') return false;
+  const host = parseVersion(hostVersion);
+  if (host === null) return false;
+  let highest: ParsedVersion | null = null;
+  for (const entry of supportedHosts) {
+    if (typeof entry !== 'string') continue;
+    const parsed = parseVersion(entry);
+    if (parsed === null) continue;
+    if (highest === null || compareVersions(parsed, highest) > 0) highest = parsed;
+  }
+  if (highest === null) return false;
+  return compareVersions(host, highest) > 0;
 }
 
 /**
