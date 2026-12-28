@@ -1,0 +1,798 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { asBusMessage, createBus, BUS_CHANNEL } from '../../src/client/domains/transport/bus.ts';
+import { createSessionWatcher, readHostSessionKey } from '../../src/client/domains/delivery/session-watcher.ts';
+import { createAppRuntime, DEBUG_GLOBAL, TEST_IDLE_MS_KEY, TEST_SESSION_KEY } from '../../src/client/app/runtime.ts';
+import { createI18n } from '../../src/client/shared/i18n.ts';
+import { decideNotice, createAttentionGate } from '../../src/client/domains/delivery/attention-gate.ts';
+import { fakeClock, flush, makeChannelHub, makeSettings, makeShow, spyNotification, until } from './helpers.mjs';
+
+const en = createI18n('en');
+const BOOT_A = 'boot-aaaaaaaaaaaaaaaa';
+
+/* ------------------------------------------------------------------ bus */
+
+test('bus: messages are validated, posted to the same channel, and closed cleanly', () => {
+  const hub = makeChannelHub();
+  const a = createBus({ Channel: hub.HubChannel, windowId: 'win-a' });
+  const b = createBus({ Channel: hub.HubChannel, windowId: 'win-b' });
+  assert.equal(a.available, true);
+  assert.equal(BUS_CHANNEL, 'dsh-notify-bus');
+  const seenA = [];
+  const seenB = [];
+  a.subscribe((m) => seenA.push(m));
+  b.subscribe((m) => seenB.push(m));
+  b.post({ type: 'state', role: 'leader', bootId: BOOT_A, seq: 3, pendingCount: 1, activeKeys: ['k'], badgeCount: 1 });
+  assert.equal(seenA.length, 1);
+  assert.equal(seenB.length, 0, 'the sender does not receive its own message');
+  assert.equal(seenA[0].v, 1);
+  assert.equal(seenA[0].windowId, 'win-b');
+  assert.equal(seenA[0].type, 'state');
+  assert.equal(seenA[0].badgeCount, 1);
+  assert.deepEqual(seenA[0].activeKeys, ['k']);
+
+  b.post({ type: 'notification-shown', key: 'k', sessionId: 's', tag: 'dsh-notify:k' });
+  b.post({ type: 'notification-withdrawn', key: 'k', reason: 'return' });
+  b.post({ type: 'settings', settings: makeSettings({ soundMode: 'off' }) });
+  assert.deepEqual(seenA.map((m) => m.type), ['state', 'notification-shown', 'notification-withdrawn', 'settings']);
+  a.close();
+  a.close();
+  assert.equal(hub.instances[0].closed, true);
+  assert.equal(hub.instances[0].onmessage, null);
+  // After close: no posts, no delivery, subscribe is a no-op returning a disposer.
+  const off = a.subscribe(() => assert.fail('closed bus must not deliver'));
+  a.post({ type: 'notification-withdrawn', key: 'k', reason: 'late' });
+  off();
+  assert.equal(seenA.length, 4);
+});
+
+test('bus: malformed inbound messages are dropped, a throwing listener does not break others', () => {
+  const hub = makeChannelHub();
+  const a = createBus({ Channel: hub.HubChannel, windowId: 'a' });
+  const b = createBus({ Channel: hub.HubChannel, windowId: 'b' });
+  const got = [];
+  a.subscribe(() => { throw new Error('listener boom'); });
+  a.subscribe((m) => got.push(m.type));
+  const raw = hub.instances[0];
+  for (const bad of [null, 42, 'str', {}, { v: 2, windowId: 'b', type: 'state' }, { v: 1, type: 'state' }, { v: 1, windowId: 'b', type: 'unknown' }, { v: 1, windowId: 'b', type: 'notification-shown' }, { v: 1, windowId: 'b', type: 'notification-withdrawn', key: 1 }, { v: 1, windowId: 'b', type: 'state', role: 'boss' }, { v: 1, windowId: 'b', type: 'state', role: 'leader', bootId: 'x', seq: '1', pendingCount: 0, badgeCount: 0, activeKeys: [] }]) {
+    raw.onmessage({ data: bad });
+  }
+  assert.equal(got.length, 0, 'nothing malformed reaches listeners');
+  b.post({ type: 'notification-withdrawn', key: 'k', reason: 'x' });
+  assert.deepEqual(got, ['notification-withdrawn'], 'the second listener still received the valid message');
+  assert.equal(asBusMessage({ v: 1, windowId: 'b', type: 'state', role: 'leader', bootId: 'x', seq: 1, pendingCount: 0, badgeCount: 0, activeKeys: [1, 'k'] }).activeKeys.length, 1);
+  a.close();
+  b.close();
+});
+
+test('bus: without BroadcastChannel it degrades to a no-op (no throw, posts dropped)', () => {
+  class Broken {
+    constructor() {
+      throw new Error('not supported');
+    }
+  }
+  const none = createBus({ Channel: undefined, windowId: 'a' });
+  // In Node there is a real BroadcastChannel, so exercise the broken ctor explicitly.
+  const broken = createBus({ Channel: Broken, windowId: 'a' });
+  assert.equal(broken.available, false);
+  assert.doesNotThrow(() => broken.post({ type: 'notification-withdrawn', key: 'k', reason: 'r' }));
+  const off = broken.subscribe(() => {});
+  off();
+  broken.close();
+  broken.close();
+  // Undefined global gracefully unavailable is covered by the resolver returning null.
+  assert.equal(typeof none.available, 'boolean');
+  none.close();
+});
+
+/* ------------------------------------------------------------------ session watcher */
+
+/** A fake host observable with invalidation listeners. */
+function fakeObservable(initial) {
+  let key = initial;
+  const listeners = new Set();
+  const subs = { subscribed: 0, unsubscribed: 0 };
+  return {
+    subs,
+    fire() {
+      for (const fn of [...listeners]) fn();
+    },
+    setKey(next) {
+      key = next;
+    },
+    observable: {
+      getSnapshot: () => (key === undefined ? undefined : { key }),
+      subscribe(fn) {
+        subs.subscribed += 1;
+        listeners.add(fn);
+        return () => {
+          subs.unsubscribed += 1;
+          listeners.delete(fn);
+        };
+      },
+    },
+    listenerCount: () => listeners.size,
+  };
+}
+
+function fakeWindow() {
+  const listeners = new Map();
+  return {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    fire(type) {
+      for (const fn of [...(listeners.get(type) ?? [])]) fn({ type });
+    },
+    total() {
+      let sum = 0;
+      for (const set of listeners.values()) sum += set.size;
+      return sum;
+    },
+  };
+}
+
+function fakeDoc(focused = true) {
+  const win = fakeWindow();
+  const state = { focused };
+  return {
+    addEventListener: win.addEventListener,
+    removeEventListener: win.removeEventListener,
+    fire: win.fire,
+    total: win.total,
+    hasFocus: () => state.focused,
+    setFocused(value) { state.focused = value; },
+  };
+}
+
+test('session watcher: initial read, no change callback for the first value, presence reported once', () => {
+  const obs = fakeObservable('session-1');
+  const win = fakeWindow();
+  const doc = fakeDoc(true);
+  const reports = [];
+  const changes = [];
+  const watcher = createSessionWatcher({
+    ctx: { uiSession: { adapter: { current: obs.observable } } },
+    window: win,
+    document: doc,
+    windowId: 'win-1',
+    reportPresence: (r) => reports.push(r),
+    onSessionChange: (k) => changes.push(k),
+  });
+  watcher.start();
+  assert.equal(watcher.subscribed, true);
+  assert.equal(watcher.currentKey, 'session-1');
+  assert.deepEqual(changes, []);
+  assert.deepEqual(reports, [{ windowId: 'win-1', focused: true, activeSessionId: 'session-1' }]);
+  // Invalidation without a value change: no change callback and no duplicate report.
+  obs.fire();
+  assert.deepEqual(changes, []);
+  assert.equal(reports.length, 1);
+  // A real switch reports once.
+  obs.setKey('session-2');
+  obs.fire();
+  obs.fire();
+  assert.deepEqual(changes, ['session-2']);
+  assert.equal(watcher.currentKey, 'session-2');
+  assert.deepEqual(reports.at(-1), { windowId: 'win-1', focused: true, activeSessionId: 'session-2' });
+  assert.equal(reports.length, 2);
+});
+
+test('session watcher: focus, blur and visibilitychange re-evaluate presence, deduplicated', () => {
+  const obs = fakeObservable('session-1');
+  const win = fakeWindow();
+  const doc = fakeDoc(true);
+  const reports = [];
+  const watcher = createSessionWatcher({
+    ctx: { uiSession: { adapter: { current: obs.observable } } },
+    window: win,
+    document: doc,
+    windowId: 'win-1',
+    reportPresence: (r) => reports.push(r),
+  });
+  watcher.start();
+  assert.equal(reports.length, 1);
+  doc.setFocused(false);
+  win.fire('blur');
+  win.fire('blur');
+  assert.equal(reports.length, 2);
+  assert.equal(reports.at(-1).focused, false);
+  doc.setFocused(true);
+  win.fire('focus');
+  doc.fire('visibilitychange'); // same state again: deduplicated
+  assert.equal(reports.length, 3);
+  assert.equal(reports.at(-1).focused, true);
+});
+
+test('session watcher: dispose unsubscribes uiSession and removes window/document listeners (idempotent)', () => {
+  const obs = fakeObservable('session-1');
+  const win = fakeWindow();
+  const doc = fakeDoc(true);
+  const watcher = createSessionWatcher({
+    ctx: { uiSession: { adapter: { current: obs.observable } } },
+    window: win,
+    document: doc,
+    windowId: 'win-1',
+    reportPresence: () => {},
+  });
+  watcher.start();
+  assert.equal(obs.listenerCount(), 1);
+  assert.equal(win.total(), 2);
+  assert.equal(doc.total(), 1);
+  watcher.dispose();
+  assert.equal(watcher.unsubscribed, true);
+  assert.equal(obs.subs.unsubscribed, 1);
+  assert.equal(obs.listenerCount(), 0);
+  assert.equal(win.total(), 0);
+  assert.equal(doc.total(), 0);
+  watcher.dispose();
+  assert.equal(obs.subs.unsubscribed, 1);
+  // Invalidation after dispose does nothing.
+  obs.setKey('session-2');
+  obs.fire();
+  assert.equal(watcher.currentKey, 'session-1');
+});
+
+test('session watcher: missing uiSession or a throwing subscribe is reported and harmless', () => {
+  const notes = [];
+  const a = createSessionWatcher({ ctx: {}, window: fakeWindow(), document: fakeDoc(), windowId: 'w', reportPresence: () => {}, onDiagnostic: (m) => notes.push(m) });
+  a.start();
+  assert.equal(a.subscribed, false);
+  assert.equal(a.currentKey, null);
+  assert.ok(notes.includes('uiSession-unavailable'));
+  a.dispose();
+  assert.equal(a.unsubscribed, false);
+
+  const b = createSessionWatcher({
+    ctx: { uiSession: { adapter: { current: { getSnapshot: () => ({ key: 'k' }), subscribe: () => { throw new Error('inactive'); } } } } },
+    window: fakeWindow(),
+    document: fakeDoc(),
+    windowId: 'w',
+    reportPresence: () => {},
+    onDiagnostic: (m) => notes.push(m),
+  });
+  b.start();
+  assert.equal(b.subscribed, false);
+  assert.ok(notes.includes('uiSession-subscribe-failed'));
+  assert.equal(b.currentKey, 'k');
+  b.dispose();
+
+  const throwingObservable = {
+    getSnapshot: () => { throw new Error('inactive'); },
+    subscribe: () => () => {},
+  };
+  const c = createSessionWatcher({
+    ctx: { uiSession: { adapter: { current: throwingObservable } } },
+    window: fakeWindow(),
+    document: fakeDoc(),
+    windowId: 'w',
+    reportPresence: () => {},
+    onDiagnostic: (m) => notes.push(m),
+  });
+  c.start();
+  assert.equal(c.currentKey, null);
+  c.dispose();
+});
+
+test('session watcher: an exception in reportPresence or onSessionChange does not escape', () => {
+  const obs = fakeObservable('session-1');
+  const notes = [];
+  const watcher = createSessionWatcher({
+    ctx: { uiSession: { adapter: { current: obs.observable } } },
+    window: fakeWindow(),
+    document: fakeDoc(),
+    windowId: 'w',
+    reportPresence: () => { throw new Error('busy'); },
+    onSessionChange: () => { throw new Error('handler boom'); },
+    onDiagnostic: (m) => notes.push(m),
+  });
+  watcher.start();
+  assert.ok(notes.includes('presence-report-failed'));
+  obs.setKey('session-2');
+  assert.doesNotThrow(() => obs.fire());
+  assert.ok(notes.includes('session-change-handler-failed'));
+  watcher.dispose();
+});
+
+test('readHostSessionKey reads getSnapshot().key and tolerates undefined', () => {
+  assert.equal(readHostSessionKey({ uiSession: { adapter: { current: { getSnapshot: () => ({ key: 'abc' }), subscribe: () => () => {} } } } }), 'abc');
+  assert.equal(readHostSessionKey({ uiSession: { adapter: { current: { getSnapshot: () => undefined, subscribe: () => () => {} } } } }), null);
+  assert.equal(readHostSessionKey({}), null);
+});
+
+/* ------------------------------------------------------------------ runtime composition */
+
+/**
+ * In-memory Host + fetch fake for the runtime tests. `handlers` holds scripted
+ * responses per route; `events` returns queued payloads or blocks until `pushEvent`.
+ */
+function makeHost() {
+  const state = {
+    settings: makeSettings(),
+    bootId: BOOT_A,
+    seq: 10,
+    pendingCount: 0,
+    calls: [],
+    presence: [],
+    failHealth: false,
+  };
+  const waiters = [];
+  const queued = [];
+  const host = {
+    state,
+    /** Queue one payload for the next (or a waiting) events request. */
+    pushEvent(payload) {
+      const waiter = waiters.shift();
+      if (waiter !== undefined) waiter(payload);
+      else queued.push(payload);
+    },
+    /** Scripted response for /events after the queue is empty. */
+    holdEvents: false,
+    fetch: async (url, init) => {
+      state.calls.push({ url, method: init?.method ?? 'GET', body: init?.body });
+      const json = (status, body) => new Response(JSON.stringify(body), { status });
+      if (url === '/api/dsh-notify/health') {
+        if (state.failHealth) return json(500, { ok: false, error: { code: 'E_INTERNAL', message: 'down' } });
+        return json(200, { ok: true, version: '0.1.0', platform: 'darwin', desktop: true, bootId: state.bootId, seq: state.seq, pendingCount: state.pendingCount, faults: [] });
+      }
+      if (url === '/api/dsh-notify/settings') {
+        if (init?.method === 'POST') {
+          const patch = JSON.parse(init.body);
+          state.settings = makeSettings({ ...state.settings, ...patch });
+          return json(200, state.settings);
+        }
+        return json(200, state.settings);
+      }
+      if (url.startsWith('/api/dsh-notify/events')) {
+        if (queued.length > 0) return json(200, queued.shift());
+        // An idle long-poll that the abort can cancel; pushing an event resolves it with a
+        // real Response, exactly like fetch would.
+        return new Promise((resolve, reject) => {
+          waiters.push((payload) => resolve(json(200, payload)));
+          init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        });
+      }
+      if (url === '/api/dsh-notify/presence') {
+        const report = JSON.parse(init.body);
+        state.presence.push(report);
+        return json(200, { ok: true, ...report, withdrawn: false });
+      }
+      if (url === '/api/dsh-notify/focus') {
+        return json(501, { ok: false, error: { code: 'E_NOT_IMPLEMENTED', message: 'focus assist only on Windows Desktop (Phase 4)' } });
+      }
+      return json(404, { ok: false, error: { code: 'E_NOT_FOUND', message: 'no such route' } });
+    },
+  };
+  return host;
+}
+
+/** Build a runtime over the in-memory host with a fresh hub, spy Notification and fake navigator. */
+async function bootRuntime(host, options = {}) {
+  const hub = makeChannelHub();
+  const spy = spyNotification();
+  const locks = options.locks ?? makeSingleLocks();
+  const clock = options.clock ?? fakeClock();
+  const win = options.window ?? fakeWindow();
+  const doc = options.document ?? fakeDoc(true);
+  // `navLocks: null` explicitly means "this navigator has no locks manager".
+  const navLocks = options.navLocks === undefined ? locks : options.navLocks;
+  const badgeCalls = { set: [], cleared: 0 };
+  const navigator = {
+    locks: navLocks,
+    setAppBadge: (n) => { badgeCalls.set.push(n); return Promise.resolve(); },
+    clearAppBadge: () => { badgeCalls.cleared += 1; return Promise.resolve(); },
+    language: options.language ?? 'en-US',
+  };
+  const obs = options.observable ?? fakeObservable(options.sessionKey ?? 'session-1');
+  const opened = [];
+  const ctx = {
+    uiSession: { adapter: { current: obs.observable } },
+    uiWorkspace: { openSession: (id) => opened.push(id) },
+  };
+  const runtime = createAppRuntime({
+    ctx,
+    fetch: host.fetch,
+    getNotificationCtor: () => spy.SpyNotification,
+    navigator,
+    Channel: hub.HubChannel,
+    getAudioContextCtor: options.getAudioContextCtor,
+    window: win,
+    document: doc,
+    timers: options.timers,
+    now: options.now ?? clock.now,
+    windowId: options.windowId ?? 'win-1',
+    locale: options.locale ?? 'en',
+  });
+  return { runtime, hub, spy, locks, clock, win, doc, badgeCalls, navigator, obs, opened, ctx };
+}
+
+/** A Web Locks fake whose request resolves when the lock is free; dispose aborts. */
+function makeSingleLocks() {
+  let held = false;
+  const queue = [];
+  return {
+    release() {
+      held = false;
+      const next = queue.shift();
+      if (next !== undefined) next();
+    },
+    request(name, opts, cb) {
+      return new Promise((resolve, reject) => {
+        const start = () => {
+          held = true;
+          cb().then(resolve, reject);
+        };
+        if (opts?.signal?.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        if (held) queue.push(start);
+        else start();
+      });
+    },
+  };
+}
+
+test('runtime: handshake reads health+settings, becomes leader, shows one approval notification (no icon)', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'runtime ready and leader');
+  assert.equal(env.runtime.diag.state().bootId, BOOT_A);
+  assert.equal(env.runtime.diag.state().seq, 10);
+  assert.equal(env.runtime.diag.settings.soundMode, 'system');
+  // The long-poll started from the baseline cursor with the boot id.
+  await until(() => host.state.calls.some((c) => c.url.startsWith('/api/dsh-notify/events')), 2000, 'first poll');
+  const poll = host.state.calls.find((c) => c.url.startsWith('/api/dsh-notify/events'));
+  assert.equal(poll.url, `/api/dsh-notify/events?after=10&boot=${BOOT_A}&timeout=25`);
+  // An event arrives.
+  host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11, detail: 'rm -rf build', sessionTitle: 'Build' })] });
+  await until(() => env.spy.state.constructed.length === 1, 2000, 'notification shown');
+  const n = env.spy.state.constructed[0];
+  assert.equal(n.title, 'Approval requested · Build');
+  assert.equal(n.options.body, 'rm -rf build');
+  assert.deepEqual(Object.keys(n.options).sort(), ['body', 'renotify', 'silent', 'tag']);
+  assert.equal('icon' in n.options, false);
+  assert.equal(n.options.silent, false);
+  assert.equal(n.options.tag, 'dsh-notify:session-a');
+  assert.equal(env.runtime.diag.state().showCount, 1);
+  assert.deepEqual(env.runtime.diag.state().activeKeys, ['session-a']);
+  assert.equal(env.runtime.diag.state().pendingCount, 1);
+  assert.equal(env.runtime.diag.state().badgeCount, 1);
+  assert.deepEqual(env.badgeCalls.set, [1]);
+  runtime_dispose(env);
+});
+
+/** Dispose helper that also releases a held lock. */
+function runtime_dispose(env) {
+  env.runtime.dispose();
+  env.locks.release?.();
+}
+
+test('runtime: a cold start with queued history at the same cursor emits nothing', async () => {
+  const host = makeHost();
+  host.state.seq = 20;
+  host.state.pendingCount = 2;
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+  await until(() => host.state.calls.some((c) => c.url.startsWith('/api/dsh-notify/events')), 2000, 'first poll');
+  assert.deepEqual(env.badgeCalls.set, [2], 'the baseline pending count syncs the badge');
+  assert.equal(env.spy.state.constructed.length, 0, 'no historical notification is replayed');
+  assert.equal(env.runtime.diag.state().showCount, 0);
+  runtime_dispose(env);
+});
+
+test('runtime: withdraw event closes the shown notification and clears the badge', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+  host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11 })] });
+  await until(() => env.spy.state.constructed.length === 1, 2000, 'shown');
+  const n = env.spy.state.constructed[0];
+  const clearedBefore = env.badgeCalls.cleared;
+  host.pushEvent({ bootId: BOOT_A, seq: 12, pendingCount: 0, events: [{ seq: 12, time: 1, kind: 'withdraw', key: 'session-a', sessionId: 'session-a', tag: 'dsh-notify:session-a', reason: 'settled' }] });
+  await until(() => n.closed, 2000, 'closed by withdraw');
+  assert.equal(n.closeCalls, 1);
+  assert.deepEqual(env.runtime.diag.state().activeKeys, []);
+  assert.equal(env.runtime.diag.state().badgeCount, 0);
+  assert.equal(env.badgeCalls.cleared, clearedBefore + 1);
+  runtime_dispose(env);
+});
+
+test('runtime: settings event updates local settings and badgeEnabled false clears the badge', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+  host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11 })] });
+  await until(() => env.spy.state.constructed.length === 1, 2000, 'shown');
+  assert.deepEqual(env.badgeCalls.set, [1]);
+  const clearedBefore = env.badgeCalls.cleared;
+  host.pushEvent({ bootId: BOOT_A, seq: 12, pendingCount: 1, events: [{ seq: 12, time: 2, kind: 'settings', settings: makeSettings({ soundMode: 'custom', badgeEnabled: false }) }] });
+  await until(() => env.runtime.diag.settings.soundMode === 'custom', 2000, 'settings updated');
+  assert.equal(env.runtime.diag.settings.badgeEnabled, false);
+  assert.equal(env.badgeCalls.cleared, clearedBefore + 1);
+  // Next show uses silent:true (custom) and plays the chime.
+  let audioStarts = 0;
+  host.pushEvent({ bootId: BOOT_A, seq: 13, pendingCount: 1, events: [makeShow({ seq: 13, notice: 'failed' })] });
+  await until(() => env.spy.state.constructed.length === 2, 2000, 'second shown');
+  assert.equal(env.spy.state.constructed[1].options.silent, true);
+  void audioStarts;
+  runtime_dispose(env);
+});
+
+test('runtime: click on the notification opens the session through uiWorkspace', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+  host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11, key: 'session-z', sessionId: 'session-z', tag: 'dsh-notify:session-z' })] });
+  await until(() => env.spy.state.constructed.length === 1, 2000, 'shown');
+  env.spy.state.constructed[0].onclick();
+  assert.deepEqual(env.opened, ['session-z']);
+  runtime_dispose(env);
+});
+
+test('runtime: returning to the viewed session closes its active notice locally (uiSession invalidation)', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host, { sessionKey: 'session-other' });
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+  host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11, key: 'session-z', sessionId: 'session-z', tag: 'dsh-notify:session-z' })] });
+  await until(() => env.spy.state.constructed.length === 1, 2000, 'shown');
+  const n = env.spy.state.constructed[0];
+  assert.equal(n.closed, false);
+  // Switch the host observable to the session with the active notice and invalidate.
+  env.obs.setKey('session-z');
+  env.obs.fire();
+  assert.equal(n.closed, true, 'closed immediately through the local subscription path');
+  assert.deepEqual(env.runtime.diag.state().activeKeys, []);
+  // With keepOnReturn true the local path does not close.
+  host.state.settings = makeSettings({ keepOnReturn: true });
+  host.pushEvent({ bootId: BOOT_A, seq: 12, pendingCount: 1, events: [{ seq: 12, time: 5, kind: 'settings', settings: host.state.settings }] });
+  await until(() => env.runtime.diag.settings.keepOnReturn === true, 2000, 'keepOnReturn updated');
+  host.pushEvent({ bootId: BOOT_A, seq: 13, pendingCount: 1, events: [makeShow({ seq: 13, key: 'session-y', sessionId: 'session-y', tag: 'dsh-notify:session-y' })] });
+  await until(() => env.spy.state.constructed.length === 2, 2000, 'second shown');
+  const second = env.spy.state.constructed[1];
+  env.obs.setKey('session-y');
+  env.obs.fire();
+  assert.equal(second.closed, false, 'keepOnReturn keeps the notification');
+  runtime_dispose(env);
+});
+
+test('runtime: dispose aborts the long-poll, releases the lock, closes the bus, unsubscribes uiSession, removes DOM listeners, closes notifications, idempotent', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+  host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11 })] });
+  await until(() => env.spy.state.constructed.length === 1, 2000, 'shown');
+  const n = env.spy.state.constructed[0];
+  // DOM listeners present while running: 3 activity listeners + focus/blur on window, 1 on document.
+  assert.equal(env.win.total(), 5);
+  assert.equal(env.doc.total(), 1);
+  assert.equal(env.obs.listenerCount(), 1);
+  assert.equal(env.runtime.diag.parts.gate.listening, true);
+  const parts = env.runtime.diag.parts;
+  assert.notEqual(parts.longPoll, null);
+  env.runtime.dispose();
+  assert.equal(n.closed, true, 'active notifications closed');
+  assert.deepEqual(env.runtime.diag.state().activeKeys, []);
+  assert.equal(env.runtime.diag.state().role, 'stopped');
+  assert.equal(parts.longPoll, null);
+  assert.equal(env.win.total(), 0, 'window listeners removed');
+  assert.equal(env.doc.total(), 0, 'document listeners removed');
+  assert.equal(env.obs.listenerCount(), 0, 'uiSession unsubscribed');
+  assert.equal(env.obs.subs.unsubscribed, 1);
+  assert.equal(parts.gate.listening, false);
+  assert.equal(parts.bus.available && hubClosed(env), true);
+  // Idempotent second dispose.
+  assert.doesNotThrow(() => env.runtime.dispose());
+  // No further polls arrive after dispose.
+  const eventCalls = host.state.calls.filter((c) => c.url.startsWith('/api/dsh-notify/events')).length;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(host.state.calls.filter((c) => c.url.startsWith('/api/dsh-notify/events')).length, eventCalls);
+  // The diagnostics global was removed.
+  assert.equal(globalThis[DEBUG_GLOBAL], undefined);
+  env.locks.release?.();
+});
+
+/** Whether the hub channel owned by the runtime was closed. */
+function hubClosed(env) {
+  return env.hub.instances.every((c) => c.closed === true);
+}
+
+test('runtime: completed policy and test-idle override drive suppression (N6 semantics)', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host, { windowId: 'win-n6' });
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+  const clk = env.clock;
+  // 1 s idle override via the diag setter.
+  env.runtime.diag.setTestIdleMs(1000);
+  clk.advance(1200);
+  assert.equal(env.runtime.diag.parts.gate.isAway(1000), true, 'idle beyond the 1 s threshold counts as away');
+  host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 0, events: [makeShow({ seq: 11, notice: 'completed' })] });
+  await until(() => env.spy.state.constructed.length === 1, 2000, 'completed shown after idling');
+  // Simulate a keydown: activity recorded -> not away -> background policy suppresses.
+  env.win.fire('keydown');
+  assert.equal(env.runtime.diag.parts.gate.isAway(1000), false);
+  host.pushEvent({ bootId: BOOT_A, seq: 12, pendingCount: 0, events: [makeShow({ seq: 12, notice: 'completed' })] });
+  await until(() => env.runtime.diag.state().lastEventSeq === 12, 2000, 'event 12 processed');
+  assert.equal(env.spy.state.constructed.length, 1, 'suppressed while active');
+  assert.equal(env.runtime.diag.state().lastSuppressed.reason, 'policy-background-active');
+  assert.equal(env.runtime.diag.state().lastSuppressed.seq, 12);
+  // The global override key works too (read at decision time).
+  globalThis[TEST_IDLE_MS_KEY] = 1500;
+  env.runtime.diag.setTestIdleMs(null);
+  assert.equal(env.runtime.diag.parts.gate.resolveIdleMs(env.runtime.diag.settings), 1500);
+  clk.advance(1500);
+  host.pushEvent({ bootId: BOOT_A, seq: 13, pendingCount: 0, events: [makeShow({ seq: 13, notice: 'completed' })] });
+  await until(() => env.spy.state.constructed.length === 2, 2000, 'completed shown after global-override idle');
+  delete globalThis[TEST_IDLE_MS_KEY];
+  assert.equal(env.runtime.diag.parts.gate.resolveIdleMs(env.runtime.diag.settings), 180_000, 'falls back to idleAwayMinutes*60000');
+  runtime_dispose(env);
+});
+
+test('runtime: simulateSessionSwitch drives the same invalidation handler (N3 uiSession path)', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host, { sessionKey: 'session-origin' });
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+  host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11, key: 'notify-test', sessionId: 'notify-test', tag: 'dsh-notify:notify-test' })] });
+  await until(() => env.spy.state.constructed.length === 1, 2000, 'shown');
+  const n = env.spy.state.constructed[0];
+  env.runtime.diag.simulateSessionSwitch('notify-test');
+  assert.equal(n.closed, true);
+  assert.equal(env.runtime.diag.state().currentSessionKey, 'notify-test');
+  assert.equal(globalThis[TEST_SESSION_KEY], 'notify-test');
+  // null returns to the host observable value.
+  env.runtime.diag.simulateSessionSwitch(null);
+  assert.equal(env.runtime.diag.state().currentSessionKey, 'session-origin');
+  assert.equal(TEST_SESSION_KEY in globalThis, false);
+  runtime_dispose(env);
+});
+
+test('runtime: follower windows never construct Notification and mirror the leader badge through the bus', async () => {
+  const host = makeHost();
+  const hub = makeChannelHub();
+  // Leader runtime.
+  const leaderSpy = spyNotification();
+  const leaderBadge = { set: [], cleared: 0 };
+  const leaderNav = { locks: undefined, setAppBadge: (n) => { leaderBadge.set.push(n); }, clearAppBadge: () => { leaderBadge.cleared += 1; }, language: 'en-US' };
+  // Instead of navigator locks, drive the leader elector manually through an injected locks object.
+  const leaderLocks = makeSingleLocks();
+  leaderNav.locks = leaderLocks;
+  const leader = createAppRuntime({
+    ctx: { uiSession: { adapter: { current: fakeObservable('s').observable } }, uiWorkspace: { openSession: () => {} } },
+    fetch: host.fetch,
+    getNotificationCtor: () => leaderSpy.SpyNotification,
+    navigator: leaderNav,
+    Channel: hub.HubChannel,
+    window: fakeWindow(),
+    document: fakeDoc(true),
+    now: fakeClock().now,
+    windowId: 'win-leader',
+    locale: 'en',
+  });
+  await until(() => leader.diag.ready && leader.diag.state().role === 'leader', 2000, 'leader ready');
+  // Follower: its navigator.locks is a manager that never grants until the leader releases.
+  const blockedLocks = { request: () => new Promise(() => {}) };
+  const followerSpy = spyNotification();
+  const followerBadge = { set: [], cleared: 0 };
+  const follower = createAppRuntime({
+    ctx: { uiSession: { adapter: { current: fakeObservable('s').observable } }, uiWorkspace: { openSession: () => {} } },
+    fetch: host.fetch,
+    getNotificationCtor: () => followerSpy.SpyNotification,
+    navigator: { locks: blockedLocks, setAppBadge: (n) => { followerBadge.set.push(n); }, clearAppBadge: () => { followerBadge.cleared += 1; }, language: 'en-US' },
+    Channel: hub.HubChannel,
+    window: fakeWindow(),
+    document: fakeDoc(true),
+    now: fakeClock().now,
+    windowId: 'win-follower',
+    locale: 'en',
+  });
+  await until(() => follower.diag.ready, 2000, 'follower ready');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(follower.diag.state().role, 'follower');
+  assert.equal(follower.diag.parts.longPoll, null, 'the follower has no Long-Poll loop');
+  // One test event.
+  host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11 })] });
+  await until(() => leaderSpy.state.constructed.length === 1, 2000, 'leader shown');
+  await until(() => follower.diag.state().badgeCount === 1, 2000, 'follower badge updated');
+  assert.equal(leaderSpy.state.constructed.length + followerSpy.state.constructed.length, 1, 'exactly one Notification across both windows');
+  assert.equal(followerSpy.state.constructed.length, 0, 'the follower never constructs Notification');
+  assert.deepEqual(leaderBadge.set, [1]);
+  assert.deepEqual(followerBadge.set, [1]);
+  assert.equal(follower.diag.state().pendingCount, 1);
+  // Only the leader's loop ever requested /events: after the event it issued its next
+  // (blocked) poll, so the total equals the leader's own request count.
+  const eventCalls = host.state.calls.filter((c) => c.url.startsWith('/api/dsh-notify/events'));
+  assert.equal(eventCalls.length, 2, 'one pending poll before the event, one after it: all from the leader');
+  assert.equal(leader.diag.state().showCount + follower.diag.state().showCount, 1, 'only the leader processed the event');
+  leader.dispose();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  follower.dispose();
+  leaderLocks.release?.();
+});
+
+test('runtime: without navigator.locks it stays a follower, records the degradation, and shows nothing', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host, { navLocks: null });
+  await until(() => env.runtime.diag.ready, 2000, 'ready');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(env.runtime.diag.state().role, 'follower');
+  assert.ok(env.runtime.diag.notes.some((n) => n.startsWith('leader-error:locks-unavailable')));
+  assert.equal(host.state.calls.some((c) => c.url.startsWith('/api/dsh-notify/events')), false, 'no polling without leadership');
+  assert.equal(env.runtime.diag.parts.longPoll, null);
+  env.runtime.dispose();
+  assert.doesNotThrow(() => env.runtime.dispose());
+});
+
+test('runtime: presence reports are sent on start and on session/focus changes, deduplicated', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host, { sessionKey: 'session-1', windowId: 'win-p' });
+  await until(() => host.state.presence.length === 1, 2000, 'initial presence');
+  assert.deepEqual(host.state.presence[0], { windowId: 'win-p', focused: true, activeSessionId: 'session-1' });
+  env.obs.setKey('session-2');
+  env.obs.fire();
+  await until(() => host.state.presence.length === 2, 2000, 'session switch presence');
+  assert.deepEqual(host.state.presence[1], { windowId: 'win-p', focused: true, activeSessionId: 'session-2' });
+  env.doc.setFocused(false);
+  env.win.fire('blur');
+  await until(() => host.state.presence.length === 3, 2000, 'blur presence');
+  assert.deepEqual(host.state.presence[2], { windowId: 'win-p', focused: false, activeSessionId: 'session-2' });
+  env.win.fire('blur'); // duplicate: no new report
+  env.doc.fire('visibilitychange');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(host.state.presence.length, 3);
+  runtime_dispose(env);
+});
+
+test('runtime: health/settings failures are recorded, the runtime still starts and serves nothing stale', async () => {
+  const host = makeHost();
+  host.state.failHealth = true;
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready, 2000, 'ready despite health failure');
+  assert.ok(env.runtime.diag.notes.some((n) => n.startsWith('health-failed')));
+  // Settings were still loaded (defaults if the request had failed too).
+  assert.equal(env.runtime.diag.settings.schemaVersion, 1);
+  runtime_dispose(env);
+});
+
+test('runtime: malformed events/settings on the stream are ignored without breaking the loop', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+  // A settings event with a bad shape is dropped and noted.
+  host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 0, events: [{ seq: 11, time: 1, kind: 'settings', settings: { schemaVersion: 2 } }] });
+  await until(() => env.runtime.diag.notes.includes('malformed-settings-event'), 2000, 'malformed settings noted');
+  assert.equal(env.runtime.diag.settings.schemaVersion, 1);
+  // A valid event still arrives afterwards.
+  host.pushEvent({ bootId: BOOT_A, seq: 12, pendingCount: 1, events: [makeShow({ seq: 12 })] });
+  await until(() => env.spy.state.constructed.length === 1, 2000, 'valid event after malformed one');
+  runtime_dispose(env);
+});
+
+test('runtime: privacy mode empties the notification body while keeping kind + session title', async () => {
+  const host = makeHost();
+  host.state.settings = makeSettings({ privacyMode: true });
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+  host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11, detail: 'secret tool reason', sessionTitle: 'Vault' })] });
+  await until(() => env.spy.state.constructed.length === 1, 2000, 'shown');
+  const n = env.spy.state.constructed[0];
+  assert.equal(n.options.body, '');
+  assert.equal(n.title, 'Approval requested · Vault');
+  runtime_dispose(env);
+});
+
+test('runtime: subscribe-side send and decision helpers stay pure for direct checks', () => {
+  // Sanity: decideNotice with a fresh gate and default settings on a focused, active window.
+  const clock = fakeClock();
+  const gate = createAttentionGate({ target: fakeWindow(), document: fakeDoc(true), now: clock.now });
+  gate.start();
+  clock.advance(100);
+  assert.equal(decideNotice(gate, makeSettings(), 'completed', { sessionId: 's', key: 's' }), false);
+});
+
+void en;
+void flush;

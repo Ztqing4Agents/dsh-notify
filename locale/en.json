@@ -1,0 +1,9 @@
+{
+  "notice.approval.title": "Approval requested · {session}",
+  "notice.choice.title": "Choice needed · {session}",
+  "notice.input.title": "Input needed · {session}",
+  "notice.completed.title": "Reply ready · {session}",
+  "notice.failed.title": "Task interrupted · {session}",
+  "notice.burst.title": "{count} background tasks completed",
+  "notice.unknownSession": "Untitled session"
+}

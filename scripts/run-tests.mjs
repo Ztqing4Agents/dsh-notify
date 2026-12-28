@@ -2,10 +2,12 @@
 /**
  * Stable test entry shared by `npm test`.
  *
- * Recursively collects `test/**\/*.test.js` (unit and routes), skipping dot
- * directories, `node_modules` and `fixtures`, sorting by POSIX relative path,
- * and spawning `node --test` with explicit file paths — stable across shells
- * and Node versions that do not expand globs themselves.
+ * Recursively collects `test/**\/*.test.js` (unit and routes) and
+ * `test/**\/*.test.mjs` (client, imports the TypeScript modules under `src/client/**`
+ * directly through Node's native type stripping), skipping dot directories,
+ * `node_modules`, `fixtures` and `helpers`, sorting by POSIX relative path, and
+ * spawning `node --test` with explicit file paths — stable across shells and Node
+ * versions that do not expand globs themselves.
  *
  * Extra arguments (for example `--experimental-test-coverage`, or a name
  * pattern `--test-name-pattern=tracker`) are forwarded before the file list.
@@ -31,7 +33,7 @@ function walk(dir, out) {
     if (entry.isDirectory()) {
       if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
       walk(abs, out);
-    } else if (entry.isFile() && entry.name.endsWith('.test.js')) {
+    } else if (entry.isFile() && (entry.name.endsWith('.test.js') || entry.name.endsWith('.test.mjs'))) {
       out.push({ abs, rel: relative(ROOT, abs).split(sep).join('/') });
     }
   }

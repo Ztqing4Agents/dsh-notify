@@ -1,0 +1,9 @@
+{
+  "notice.approval.title": "审批请求 · {session}",
+  "notice.choice.title": "需要选择 · {session}",
+  "notice.input.title": "需要输入 · {session}",
+  "notice.completed.title": "回复完成 · {session}",
+  "notice.failed.title": "任务中断 · {session}",
+  "notice.burst.title": "{count} 个后台任务已完成",
+  "notice.unknownSession": "未命名会话"
+}

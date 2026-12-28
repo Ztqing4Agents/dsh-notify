@@ -2,7 +2,7 @@
   "name": "@ztqing4agents/dsh-notify",
   "version": "0.1.0",
   "type": "module",
-  "description": "Native desktop notifications for DeepSeek Harness — Host half (long-poll event stream, pessimistic state tracker, atomic settings store).",
+  "description": "Native desktop notifications for DeepSeek Harness — Host half (long-poll event stream, pessimistic state tracker, atomic settings store) and headless Client half (single-leader delivery, attention gate, native Notification).",
   "license": "MIT",
   "author": {
     "name": "Ztqing"
@@ -20,11 +20,15 @@
   "main": "index.js",
   "exports": {
     ".": "./index.js",
-    "./package.json": "./package.json"
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "index.js",
+    "client.js",
     "lib",
+    "locale",
     "cordis.patch.yml"
   ],
   "publishConfig": {
@@ -32,17 +36,29 @@
     "access": "public"
   },
   "scripts": {
+    "build": "node scripts/build-client.mjs",
+    "check:client": "node scripts/check-client.mjs",
     "check:syntax": "node scripts/check-syntax.mjs",
     "check:hosts": "node scripts/sync-hosts.mjs",
     "check:arch": "node scripts/check-arch.mjs",
-    "check:types": "tsc -p tsconfig.lib.json",
+    "check:types": "tsc -p tsconfig.lib.json && tsc -p tsconfig.client.json",
     "test": "node scripts/run-tests.mjs",
-    "verify:phase1": "node scripts/verify-phase1.mjs"
+    "verify:phase1": "node scripts/verify-phase1.mjs",
+    "verify:phase2": "node scripts/verify-phase2.mjs"
   },
   "dsh": {
     "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-locale"
+      ]
     }
   },
   "engines": {
@@ -51,6 +67,7 @@
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
+    "esbuild": "0.25.0",
     "typescript": "^5.9.0"
   }
 }

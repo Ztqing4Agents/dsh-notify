@@ -1,0 +1,660 @@
+/**
+ * Composition root of the dsh-notify browser half.
+ *
+ * One runtime per host client `apply`:
+ *   - fetches settings and the health baseline (bootId + seq) from the Host;
+ *   - elects a single Leader per browser profile via `navigator.locks`;
+ *   - the Leader alone runs the Long-Poll and constructs `Notification`, fans state out
+ *     over `BroadcastChannel('dsh-notify-bus')`;
+ *   - every window mirrors the badge (`navigator.setAppBadge`) and settings;
+ *   - every window follows the currently viewed session and reports presence.
+ *
+ * Cold start: the first `bootId`/`seq` from `/health` is the baseline. Events older
+ * than the baseline are never shown; only `pendingCount` syncs the badge.
+ *
+ * Diagnostics: `runtime.diag` is the observable surface used by the automated gate
+ * (see scripts/verify-phase2.mjs) and exposed on `window.__dshNotify`.
+ * Test-only overrides (never set in production):
+ *   - `globalThis.__DSH_NOTIFY_TEST_IDLE_MS__` positive finite number: idle threshold ms;
+ *   - `globalThis.__DSH_NOTIFY_TEST_SESSION__` string: current session override.
+ */
+import { ApiError, createApi } from '../shared/api.ts';
+import { createI18n, detectLocale, navigatorLanguage } from '../shared/i18n.ts';
+import { cloneSettings, defaultSettings, normalizeSettings } from '../shared/validate.ts';
+import type {
+  DocumentLike,
+  FetchLike,
+  FormattedNotice,
+  HealthResponse,
+  HostCtxLike,
+  LeaderRole,
+  Locale,
+  NavigatorLike,
+  NotificationCtor,
+  Settings,
+  StreamEvent,
+  TimerApi,
+  WindowLike,
+} from '../shared/types.ts';
+import { createBus } from '../domains/transport/bus.ts';
+import type { Bus, ChannelCtor, StateMessage } from '../domains/transport/bus.ts';
+import { createLeaderElector } from '../domains/transport/leader.ts';
+import type { LeaderElector } from '../domains/transport/leader.ts';
+import { createLongPoll } from '../domains/transport/longpoll.ts';
+import type { LongPoll, PollStatus } from '../domains/transport/longpoll.ts';
+import { createAppBadge } from '../domains/delivery/app-badge.ts';
+import type { AppBadge } from '../domains/delivery/app-badge.ts';
+import { createAttentionGate, suppressionReason } from '../domains/delivery/attention-gate.ts';
+import type { AttentionGate } from '../domains/delivery/attention-gate.ts';
+import { createAudioPlayer } from '../domains/delivery/audio.ts';
+import type { AudioContextCtor, AudioPlayer } from '../domains/delivery/audio.ts';
+import { createClickHandler } from '../domains/delivery/click-handler.ts';
+import { formatNotice } from '../domains/delivery/formatter.ts';
+import { createNotifier } from '../domains/delivery/notifier.ts';
+import type { Notifier } from '../domains/delivery/notifier.ts';
+import { createSessionWatcher } from '../domains/delivery/session-watcher.ts';
+import type { SessionWatcher } from '../domains/delivery/session-watcher.ts';
+
+/** Global key of the idle-threshold test override (milliseconds). */
+export const TEST_IDLE_MS_KEY = '__DSH_NOTIFY_TEST_IDLE_MS__';
+
+/** Global key of the current-session test override. */
+export const TEST_SESSION_KEY = '__DSH_NOTIFY_TEST_SESSION__';
+
+/** Global key of the diagnostics object exposed on the page. */
+export const DEBUG_GLOBAL = '__dshNotify';
+
+/** Runtime state snapshot for diagnostics. */
+export interface RuntimeState {
+  ready: boolean;
+  role: LeaderRole | 'stopped';
+  bootId: string;
+  seq: number;
+  pendingCount: number;
+  badgeCount: number;
+  activeKeys: string[];
+  currentSessionKey: string | null;
+  settings: Settings;
+  lastNotification: FormattedNotice | null;
+  lastSuppressed: { seq: number; notice: string; reason: string } | null;
+  showCount: number;
+  lastEventSeq: number;
+}
+
+/** Injectable dependencies of the runtime (all optional except `ctx`). */
+export interface RuntimeOptions {
+  /** Host client context (uiSession, uiWorkspace, locale). */
+  ctx: HostCtxLike;
+  /** fetch implementation (defaults to the ambient one, resolved per call). */
+  fetch?: FetchLike | undefined;
+  /** Notification constructor resolver (defaults to the ambient one, resolved per delivery). */
+  getNotificationCtor?: (() => NotificationCtor | undefined) | undefined;
+  /** navigator-like object (locks, badge, language). */
+  navigator?: NavigatorLike | undefined;
+  /** BroadcastChannel constructor. */
+  Channel?: ChannelCtor | undefined;
+  /** AudioContext constructor resolver. */
+  getAudioContextCtor?: (() => AudioContextCtor | undefined) | undefined;
+  /** window-like object (activity listeners, focus). */
+  window?: WindowLike | undefined;
+  /** document-like object (hasFocus, visibilitychange). */
+  document?: DocumentLike | undefined;
+  /** Timer API for backoff waits / request timeouts. */
+  timers?: TimerApi | undefined;
+  /** Clock injected into the attention gate. */
+  now?: (() => number) | undefined;
+  /** Explicit locale; otherwise detected from ctx.locale, then navigator.language. */
+  locale?: Locale | undefined;
+  /** Explicit window identity; otherwise generated once per page and kept in sessionStorage. */
+  windowId?: string | undefined;
+  /** Test-only idle threshold override in ms (same effect as the global key). */
+  testIdleMs?: number | undefined;
+}
+
+/** The runtime handle returned by `createAppRuntime`. */
+export interface AppRuntime {
+  /** The diagnostic surface (also exposed on `window.__dshNotify`). */
+  readonly diag: RuntimeDiag;
+  /** Force a settings refresh (diagnostics). */
+  refreshSettings(): Promise<void>;
+  /** Stop everything. Idempotent. */
+  dispose(): void;
+}
+
+/** Subsystems exposed for diagnostics and tests. */
+export interface RuntimeParts {
+  readonly leader: LeaderElector;
+  readonly notifier: Notifier;
+  readonly gate: AttentionGate;
+  readonly badge: AppBadge;
+  readonly audio: AudioPlayer;
+  readonly watcher: SessionWatcher;
+  readonly bus: Bus;
+  readonly longPoll: LongPoll | null;
+}
+
+/** The diagnostic surface (also exposed on `window.__dshNotify`). */
+export interface RuntimeDiag {
+  /** Current state snapshot. */
+  state(): RuntimeState;
+  /** Set / clear the test idle threshold override in ms (null clears it). */
+  setTestIdleMs(ms: number | null): void;
+  /**
+   * Test-only: simulate a session switch through the same invalidation handler the host
+   * subscription calls. `null` removes the override and returns to the host observable.
+   */
+  simulateSessionSwitch(key: string | null): void;
+  /** The host context this runtime was created with. */
+  readonly ctx: HostCtxLike;
+  /** The settings currently in effect. */
+  readonly settings: Settings;
+  /** Whether the runtime finished its initial handshake. */
+  readonly ready: boolean;
+  /** Diagnostics collected so far (non-fatal degradations only). */
+  readonly notes: readonly string[];
+  /** The underlying subsystems (tests / deep diagnostics). */
+  readonly parts: RuntimeParts;
+}
+
+/** Resolve the ambient navigator, or undefined. */
+function ambientNavigator(): NavigatorLike | undefined {
+  try {
+    return (globalThis as unknown as { navigator?: NavigatorLike }).navigator;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolve the ambient crypto object, or undefined. */
+function ambientCrypto(): { randomUUID?: (() => string) | undefined } | undefined {
+  try {
+    return (globalThis as unknown as { crypto?: { randomUUID?: () => string } }).crypto;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolve an ambient storage-like object, or null. */
+function ambientStorage(kind: 'localStorage' | 'sessionStorage'): Storage | null {
+  try {
+    const value = (globalThis as unknown as Record<string, unknown>)[kind];
+    return (value as Storage | undefined) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read a string from storage without throwing.
+ *
+ * @param storage - storage or null.
+ * @param key - key.
+ * @returns string or null.
+ */
+function storageGet(storage: Storage | null, key: string): string | null {
+  if (storage === null) return null;
+  try {
+    const value = storage.getItem(key);
+    return typeof value === 'string' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Write a string to storage without throwing.
+ *
+ * @param storage - storage or null.
+ * @param key - key.
+ * @param value - value.
+ * @returns whether the write succeeded.
+ */
+function storageSet(storage: Storage | null, key: string, value: string): boolean {
+  if (storage === null) return false;
+  try {
+    storage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Generate one window identity per page (stable for the page lifetime).
+ *
+ * @param explicit - explicit id from options.
+ * @returns a window id.
+ */
+function resolveWindowId(explicit: string | undefined): string {
+  if (typeof explicit === 'string' && explicit !== '') return explicit;
+  const storage = ambientStorage('sessionStorage');
+  const cached = storageGet(storage, 'dsh-notify.windowId');
+  if (cached !== null && cached !== '') return cached;
+  let id: string;
+  try {
+    const uuid = ambientCrypto()?.randomUUID?.();
+    id = typeof uuid === 'string' && uuid !== '' ? uuid : `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  } catch {
+    id = `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+  storageSet(storage, 'dsh-notify.windowId', id);
+  return id;
+}
+
+/**
+ * Read the host locale, tolerating any exception or missing service.
+ *
+ * @param ctx - host client context.
+ * @returns active locale tag, or undefined.
+ */
+function hostLocale(ctx: HostCtxLike): string | undefined {
+  try {
+    const snapshot = ctx.locale?.getLocale?.();
+    const active = snapshot?.active;
+    return typeof active === 'string' ? active : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Read the idle-threshold test override from `globalThis`, or undefined.
+ *
+ * @returns positive finite number, or undefined.
+ */
+function globalTestIdleMs(): number | undefined {
+  try {
+    const value = (globalThis as unknown as Record<string, unknown>)[TEST_IDLE_MS_KEY];
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Create the runtime and start it.
+ *
+ * @param options - injectable dependencies.
+ * @returns the runtime handle.
+ */
+export function createAppRuntime(options: RuntimeOptions): AppRuntime {
+  const ctx = options.ctx;
+  const nav = (): NavigatorLike | undefined => options.navigator ?? ambientNavigator();
+  const timers = options.timers;
+  const windowId = resolveWindowId(options.windowId);
+
+  const notes: string[] = [];
+  const note = (message: string): void => {
+    if (notes.length < 200 && !notes.includes(message)) notes.push(message);
+  };
+
+  let disposed = false;
+  let settings: Settings = defaultSettings();
+  let role: LeaderRole | 'stopped' = 'follower';
+  let bootId = '';
+  let seq = 0;
+  let pendingCount = 0;
+  let badgeCount = 0;
+  let showCount = 0;
+  let lastNotification: FormattedNotice | null = null;
+  let lastSuppressed: { seq: number; notice: string; reason: string } | null = null;
+  let lastEventSeq = 0;
+  let ready = false;
+  let testIdleOverride: number | null = options.testIdleMs ?? null;
+  let longPoll: LongPoll | null = null;
+
+  const localeTag = options.locale ?? detectLocale(hostLocale(ctx), navigatorLanguage(nav()));
+  const t = createI18n(localeTag);
+
+  const api = createApi({ fetch: options.fetch, timers });
+
+  const badge = createAppBadge({ getNavigator: nav, onDiagnostic: note });
+
+  const audio = createAudioPlayer({ getAudioContextCtor: options.getAudioContextCtor, onDiagnostic: note });
+
+  const gate = createAttentionGate({
+    target: options.window,
+    document: options.document,
+    now: options.now,
+    idleMsOverride: () => testIdleOverride ?? globalTestIdleMs() ?? null,
+  });
+
+  const clickHandler = createClickHandler({ ctx, window: options.window, onDiagnostic: note });
+
+  const notifier = createNotifier({
+    getNotificationCtor: options.getNotificationCtor,
+    onClick: (sessionId) => {
+      clickHandler.onClick(sessionId);
+    },
+    onDiagnostic: note,
+  });
+
+  const bus = createBus({ Channel: options.Channel, windowId });
+
+  const publishState = (): void => {
+    const message: Omit<StateMessage, 'v' | 'windowId'> = {
+      type: 'state',
+      role: role === 'stopped' ? 'follower' : role,
+      bootId,
+      seq,
+      pendingCount,
+      activeKeys: [...notifier.activeKeys],
+      badgeCount,
+    };
+    bus.post(message);
+  };
+
+  let lastAppliedBadge: number | null = null;
+  const applyBadge = (): void => {
+    const desired = settings.badgeEnabled ? Math.max(0, pendingCount) : 0;
+    badgeCount = desired;
+    if (desired === lastAppliedBadge) return;
+    lastAppliedBadge = desired;
+    if (desired > 0) badge.set(desired);
+    else badge.clear();
+  };
+
+  const setSettings = (next: Settings): void => {
+    settings = cloneSettings(next);
+    applyBadge();
+  };
+
+  const handleShow = (event: Extract<StreamEvent, { kind: 'show' }>, status: PollStatus): void => {
+    // Every notice goes through the same client gate: the Host already filters most
+    // kinds, but the completed policy depends on this window's focus and idle state,
+    // and synthetic /test notices (which bypass host-side filtering) must obey the
+    // same rules so the automated gate observes the real suppression path.
+    const currentSessionKey = watcher.currentKey;
+    const reason: string | null = suppressionReason(gate, settings, event.notice, {
+      sessionId: event.sessionId,
+      key: event.key,
+      subagent: event.subagent,
+      currentSessionKey,
+    });
+    if (reason !== null) {
+      lastSuppressed = { seq: event.seq, notice: event.notice, reason };
+      return;
+    }
+    const formatted = formatNotice(event, settings, t);
+    const instance = notifier.show(formatted);
+    if (instance === null) {
+      lastSuppressed = { seq: event.seq, notice: event.notice, reason: 'notification-unavailable' };
+      return;
+    }
+    showCount += 1;
+    lastNotification = formatted;
+    if (settings.soundMode === 'custom') audio.play(settings.soundMode);
+    bus.post({ type: 'notification-shown', key: formatted.key, sessionId: formatted.sessionId, tag: formatted.tag });
+    pendingCount = status.pendingCount;
+    applyBadge();
+    publishState();
+  };
+
+  const handleEvent = (event: StreamEvent, status: PollStatus): void => {
+    lastEventSeq = Math.max(lastEventSeq, event.seq);
+    if (event.kind === 'show') {
+      handleShow(event, status);
+    } else if (event.kind === 'withdraw') {
+      notifier.close(event.key);
+      pendingCount = status.pendingCount;
+      applyBadge();
+      bus.post({ type: 'notification-withdrawn', key: event.key, reason: event.reason });
+      publishState();
+    } else {
+      const next = normalizeSettings(event.settings);
+      if (next === null) {
+        note('malformed-settings-event');
+        return;
+      }
+      setSettings(next);
+      bus.post({ type: 'settings', settings: cloneSettings(next) });
+      publishState();
+    }
+  };
+
+  const onBaseline = (status: PollStatus): void => {
+    bootId = status.bootId;
+    seq = status.seq;
+    pendingCount = status.pendingCount;
+    applyBadge();
+    publishState();
+  };
+
+  const onEvents = (events: StreamEvent[], status: PollStatus): void => {
+    for (const event of events) handleEvent(event, status);
+    seq = status.seq;
+    pendingCount = status.pendingCount;
+    applyBadge();
+    publishState();
+  };
+
+  const onStatus = (status: PollStatus): void => {
+    seq = status.seq;
+    pendingCount = status.pendingCount;
+    applyBadge();
+  };
+
+  // ---------------------------------------------------------------- session watcher
+  const watcher = createSessionWatcher({
+    ctx,
+    window: options.window,
+    document: options.document,
+    windowId,
+    reportPresence: (report) => {
+      void api.reportPresence(report).then(
+        (response) => {
+          publishState();
+          return response;
+        },
+        (error: unknown) => {
+          if (!disposed) note(`presence-report-failed:${error instanceof ApiError ? error.code : 'network'}`);
+        },
+      );
+    },
+    onSessionChange: (key) => {
+      // Local path first: returning to the session that has an active notice closes it
+      // immediately, without waiting for the Host round trip. The Host's /presence answer
+      // also broadcasts a withdraw event; closing twice is harmless.
+      if (key !== null && settings.keepOnReturn === false && notifier.activeKeys.includes(key)) {
+        notifier.close(key);
+        bus.post({ type: 'notification-withdrawn', key, reason: 'local-return' });
+        publishState();
+      }
+    },
+    onDiagnostic: note,
+  });
+
+  // ---------------------------------------------------------------- bus (Follower side)
+  const unsubscribeBus = bus.subscribe((message) => {
+    if (disposed) return;
+    if (message.type === 'state') {
+      if (role === 'leader') return;
+      pendingCount = message.pendingCount;
+      bootId = message.bootId;
+      seq = message.seq;
+      applyBadge();
+    } else if (message.type === 'notification-withdrawn') {
+      if (role === 'leader') return;
+      if (notifier.activeKeys.includes(message.key)) notifier.close(message.key);
+    } else if (message.type === 'settings') {
+      const next = normalizeSettings(message.settings);
+      if (next !== null && role !== 'leader') setSettings(next);
+    }
+  });
+
+  // ---------------------------------------------------------------- leader election
+  const startPolling = (): void => {
+    if (disposed || longPoll !== null) return;
+    longPoll = createLongPoll({
+      api,
+      onBaseline,
+      onEvents,
+      onStatus,
+      onError: (error) => {
+        if (!disposed) note(`poll-error:${error instanceof ApiError ? error.code : error instanceof Error ? error.message : 'unknown'}`);
+      },
+      timers,
+    });
+    longPoll.start();
+  };
+
+  const leader = createLeaderElector({
+    // An explicitly injected navigator without locks means "no locks" (Follower only);
+    // otherwise fall back to the ambient navigator.locks of the page.
+    locks: options.navigator === undefined ? undefined : (options.navigator.locks ?? null),
+    onRole: (next) => {
+      if (disposed) return;
+      role = next;
+      if (next === 'leader') startPolling();
+      else {
+        longPoll?.dispose();
+        longPoll = null;
+      }
+      publishState();
+    },
+    onError: (error) => {
+      note(`leader-error:${error instanceof Error ? error.message : 'unknown'}`);
+    },
+  });
+
+  // ---------------------------------------------------------------- diagnostics global
+  const stateOf = (): RuntimeState => ({
+    ready,
+    role,
+    bootId,
+    seq,
+    pendingCount,
+    badgeCount,
+    activeKeys: [...notifier.activeKeys],
+    currentSessionKey: watcher.currentKey,
+    settings: cloneSettings(settings),
+    lastNotification,
+    lastSuppressed,
+    showCount,
+    lastEventSeq,
+  });
+
+  const parts: RuntimeParts = {
+    leader,
+    notifier,
+    gate,
+    badge,
+    audio,
+    watcher,
+    bus,
+    get longPoll(): LongPoll | null {
+      return longPoll;
+    },
+  };
+
+  const diag: RuntimeDiag = {
+    state: stateOf,
+    setTestIdleMs(ms: number | null): void {
+      testIdleOverride = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : null;
+    },
+    simulateSessionSwitch(key: string | null): void {
+      try {
+        const scope = globalThis as unknown as Record<string, unknown>;
+        if (key === null) delete scope[TEST_SESSION_KEY];
+        else scope[TEST_SESSION_KEY] = key;
+      } catch {
+        // ignore
+      }
+      watcher.refresh();
+    },
+    ctx,
+    get settings(): Settings {
+      return cloneSettings(settings);
+    },
+    get ready(): boolean {
+      return ready;
+    },
+    get notes(): readonly string[] {
+      return notes;
+    },
+    parts,
+  };
+
+  try {
+    (globalThis as unknown as Record<string, unknown>)[DEBUG_GLOBAL] = diag;
+  } catch {
+    // A frozen global object must not stop delivery.
+  }
+
+  // ---------------------------------------------------------------- startup
+  gate.start();
+  watcher.start();
+
+  const handshake = async (): Promise<void> => {
+    // Health gives the cursor baseline: whatever happened before this moment is history
+    // and is never replayed as banners (only pendingCount syncs the badge).
+    try {
+      const health: HealthResponse = await api.health();
+      if (disposed) return;
+      if (typeof health.bootId === 'string' && typeof health.seq === 'number' && typeof health.pendingCount === 'number') {
+        bootId = health.bootId;
+        seq = health.seq;
+        pendingCount = health.pendingCount;
+        applyBadge();
+        publishState();
+      } else {
+        note('malformed-health');
+      }
+    } catch (error) {
+      if (!disposed) note(`health-failed:${error instanceof ApiError ? error.code : 'network'}`);
+    }
+    try {
+      const loaded = await api.getSettings();
+      if (disposed) return;
+      const normalized = normalizeSettings(loaded);
+      if (normalized !== null) setSettings(normalized);
+      else note('malformed-settings');
+    } catch (error) {
+      if (!disposed) note(`settings-failed:${error instanceof ApiError ? error.code : 'network'}`);
+    }
+    if (disposed) return;
+    ready = true;
+    // The leader elector starts only after the baseline is adopted, so the Long-Poll
+    // loop's own /health read adopts the same (or a newer) baseline without replaying
+    // any history event.
+    leader.start();
+    if (disposed) leader.dispose();
+  };
+  void handshake().catch((error: unknown) => {
+    note(`handshake-failed:${error instanceof Error ? error.message : 'unknown'}`);
+  });
+
+  return {
+    diag,
+    async refreshSettings(): Promise<void> {
+      try {
+        const loaded = await api.getSettings();
+        if (disposed) return;
+        const normalized = normalizeSettings(loaded);
+        if (normalized !== null) setSettings(normalized);
+      } catch (error) {
+        note(`settings-failed:${error instanceof ApiError ? error.code : 'network'}`);
+      }
+    },
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      role = 'stopped';
+      longPoll?.dispose();
+      longPoll = null;
+      leader.dispose();
+      unsubscribeBus();
+      bus.close();
+      watcher.dispose();
+      gate.dispose();
+      notifier.closeAll();
+      audio.dispose();
+      try {
+        const scope = globalThis as unknown as Record<string, unknown>;
+        if (scope[DEBUG_GLOBAL] === diag) delete scope[DEBUG_GLOBAL];
+      } catch {
+        // ignore
+      }
+    },
+  };
+}

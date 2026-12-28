@@ -1,0 +1,279 @@
+/**
+ * Shared types for the dsh-notify browser half (strict TypeScript).
+ *
+ * These mirror the Host wire contract (lib/notices.js, lib/routes.js and
+ * lib/settings-store.js) one-to-one. The client half never relaxes a Host type.
+ */
+
+/** Notification kinds produced by the Host tracker. */
+export type NoticeKind = 'approval' | 'choice' | 'input' | 'completed' | 'failed';
+
+/** What to do when a `completed` notice arrives. */
+export type CompletedPolicy = 'background' | 'other-session' | 'always' | 'never';
+
+/** How the notification sound is produced. */
+export type SoundMode = 'system' | 'off' | 'custom';
+
+/** Supported UI locales. */
+export type Locale = 'zh' | 'en';
+
+/** Per-kind switches inside Settings. */
+export interface EventSwitches {
+  approval: boolean;
+  choice: boolean;
+  input: boolean;
+  failed: boolean;
+  completed: boolean;
+}
+
+/** Settings document (schemaVersion 1), identical to the Host schema. */
+export interface Settings {
+  schemaVersion: 1;
+  enabled: boolean;
+  events: EventSwitches;
+  completedPolicy: CompletedPolicy;
+  idleAwayMinutes: number;
+  keepOnReturn: boolean;
+  privacyMode: boolean;
+  soundMode: SoundMode;
+  badgeEnabled: boolean;
+  muteSubagents: boolean;
+  mutedSessionIds: string[];
+}
+
+/** A `show` stream event. */
+export interface ShowEvent {
+  seq: number;
+  time: number;
+  kind: 'show';
+  key: string;
+  sessionId: string;
+  notice: NoticeKind;
+  tag: string;
+  detail: string;
+  sessionTitle: string;
+  subagent?: boolean;
+  parentSession?: string;
+  source?: string;
+  meta: Record<string, string | number>;
+}
+
+/** A `withdraw` stream event. */
+export interface WithdrawEvent {
+  seq: number;
+  time: number;
+  kind: 'withdraw';
+  key: string;
+  sessionId: string;
+  tag: string;
+  reason: string;
+}
+
+/** A `settings` stream event. */
+export interface SettingsEvent {
+  seq: number;
+  time: number;
+  kind: 'settings';
+  settings: Settings;
+}
+
+/** Every event the Long-Poll stream can carry. */
+export type StreamEvent = ShowEvent | WithdrawEvent | SettingsEvent;
+
+/** Payload of `GET /api/dsh-notify/events`. */
+export interface StreamPayload {
+  bootId: string;
+  seq: number;
+  pendingCount: number;
+  events: StreamEvent[];
+}
+
+/** Payload of `GET /api/dsh-notify/health`. */
+export interface HealthResponse {
+  ok: boolean;
+  version: string;
+  platform: string;
+  desktop: boolean;
+  bootId: string;
+  seq: number;
+  pendingCount: number;
+  faults: string[];
+}
+
+/** Body of `POST /api/dsh-notify/presence`. */
+export interface PresenceReport {
+  windowId: string;
+  focused: boolean;
+  activeSessionId: string | null;
+}
+
+/** Response of `POST /api/dsh-notify/presence`. */
+export interface PresenceResponse {
+  ok: boolean;
+  windowId: string;
+  focused: boolean;
+  activeSessionId: string | null;
+  withdrawn: boolean;
+}
+
+/** Body of `POST /api/dsh-notify/test`. */
+export interface TestTrigger {
+  kind: 'approval' | 'completed' | 'failed';
+  withdrawAfterMs?: number;
+}
+
+/** Response of `POST /api/dsh-notify/test`. */
+export interface TestResponse {
+  ok: boolean;
+  seq: number;
+  key: string;
+  notice: NoticeKind;
+  tag: string;
+  withdrawAfterMs: number | null;
+}
+
+/** Error envelope returned by every failing route. */
+export interface ApiErrorEnvelope {
+  ok: false;
+  error: {
+    code: string;
+    message: string;
+  };
+}
+
+/** A formatted, delivery-ready notice. */
+export interface FormattedNotice {
+  title: string;
+  body: string;
+  tag: string;
+  silent: boolean;
+  sessionId: string;
+  key: string;
+}
+
+/** The four options passed to the Notification constructor (never `icon`). */
+export interface NotificationOptionsLike {
+  body: string;
+  tag: string;
+  renotify: boolean;
+  silent: boolean;
+}
+
+/** Event handler shape we assign on a notification instance. */
+export type NotificationHandler = () => void;
+
+/** The subset of the DOM Notification instance the notifier relies on. */
+export interface NotificationLike {
+  onclick: NotificationHandler | null;
+  onclose: NotificationHandler | null;
+  onerror: NotificationHandler | null;
+  close(): void;
+}
+
+/** Constructor shape of `Notification`, injectable for tests and spies. */
+export interface NotificationCtor {
+  new (title: string, options: NotificationOptionsLike): NotificationLike;
+  readonly permission: string;
+}
+
+/** Minimal fetch contract used by the API client. */
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+/** Minimal timer contract (injectable so tests drive time deterministically). */
+export interface TimerApi {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+/** Minimal lock request options of the Web Locks API. */
+export interface LockRequestOptions {
+  mode: 'exclusive';
+  signal?: AbortSignal;
+}
+
+/** Minimal Web Locks manager contract. */
+export interface LockManagerLike {
+  request(name: string, options: LockRequestOptions, callback: () => Promise<void>): Promise<void>;
+}
+
+/** Leader role inside a same-origin window set. */
+export type LeaderRole = 'follower' | 'leader';
+
+/** Runtime role for diagnostics. */
+export type RuntimeRole = 'follower' | 'leader' | 'stopped';
+
+/** UI session snapshot (StandardSourceBinding subset). */
+export interface UiSessionSnapshot {
+  key?: string | undefined;
+}
+
+/** Source of the currently viewed session (HostObservable subset). */
+export interface UiSessionCurrent {
+  getSnapshot(): UiSessionSnapshot | undefined;
+  subscribe(fn: () => void): () => void;
+}
+
+/** `ctx.uiSession` subset. */
+export interface UiSessionLike {
+  adapter?: {
+    current?: UiSessionCurrent | undefined;
+  } | undefined;
+}
+
+/** `ctx.uiWorkspace` subset. */
+export interface UiWorkspaceLike {
+  openSession(sessionId: string): void;
+}
+
+/** Minimal view of the host client locale service (`ctx.locale`). */
+export interface LocaleServiceLike {
+  getLocale?(): { readonly active?: string | undefined } | undefined;
+  subscribe?(fn: () => void): (() => void) | undefined;
+}
+
+/** The slice of the host client context the runtime reads. */
+export interface HostCtxLike {
+  uiSession?: UiSessionLike | null | undefined;
+  uiWorkspace?: UiWorkspaceLike | null | undefined;
+  locale?: LocaleServiceLike | null | undefined;
+  effect?: ((callback: () => () => void, label?: string) => void) | undefined;
+}
+
+/** Minimal event target for DOM listeners. */
+export interface EventTargetLike {
+  addEventListener(type: string, listener: (event?: unknown) => void, options?: { capture?: boolean; passive?: boolean }): void;
+  removeEventListener(type: string, listener: (event?: unknown) => void, options?: { capture?: boolean } | boolean): void;
+}
+
+/** Minimal document contract. */
+export interface DocumentLike extends EventTargetLike {
+  hasFocus(): boolean;
+  readonly visibilityState?: string | undefined;
+  readonly hidden?: boolean | undefined;
+}
+
+/** Minimal window contract. */
+export interface WindowLike extends EventTargetLike {
+  focus?(): void;
+  readonly document?: DocumentLike | undefined;
+}
+
+/** Minimal Web Storage contract. */
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+/** Minimal navigator contract (locks, badge, language). */
+export interface NavigatorLike {
+  readonly locks?: LockManagerLike | undefined;
+  setAppBadge?: ((contents?: number) => Promise<void> | void) | undefined;
+  clearAppBadge?: (() => Promise<void> | void) | undefined;
+  readonly language?: string | undefined;
+}
+
+/** Minimal crypto contract. */
+export interface CryptoLike {
+  randomUUID?: (() => string) | undefined;
+}
