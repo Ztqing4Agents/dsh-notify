@@ -161,6 +161,7 @@ Host 入口声明 `inject = ['webServer', 'agents', 'sessions']`（`sessionQuery
   ```
 - **防 GC 丢失与防泄漏**：`activeMap.set(event.key, n)` 强引用实例；同时绑定 `n.onclose` 与 `n.onerror` 删除自身引用（仅当 `activeMap.get(key) === n` 时删），防止旧实例的延迟 `onclose` 误删新实例。
 - **按需闲置判定（零后台定时器）**：监听 `pointerdown` / `keydown` / `wheel`（1s 节流写 `lastActiveAt = Date.now()`）；事件到达时即时计算 `const isAway = !document.hasFocus() || (idleMs > 0 && Date.now() - lastActiveAt >= idleMs)`，彻底不受 Electron 后台定时器节流影响。
+- **当前查看会话（宿主 0.4.0-rc.1 实测）**：宿主没有 `activeSessionId`；当前会话取 `ctx.uiSession.adapter.current.getSnapshot().key`（`SessionId | undefined`，即 `StandardSourceBinding.key`），也可用 slot 标准 prop `sessionId`。`adapter.current` 是 `HostObservable<StandardSourceBinding>`（= `ObservableSnapshot<StandardSourceBinding>`），其 `subscribe(fn: () => void): () => void` 的 `fn` 是无参失效回调（回调内重新 `getSnapshot()`），返回退订函数（不是 disposer 对象）。切回当前会话的检测与 `N3` 自动撤回由 `ctx.uiSession.adapter.current.subscribe(...)` 订阅驱动，**不轮询**。
 - **Markdown 清洗与 macOS 两行可读排版**：
   - `lib/snippet.js` 剥离 `# `、`**`、`` ` ``、Markdown 链接语法与多余空白，截断至 80 字符。
   - **需要你**：`title = "审批请求 · <会话名>"`（或 `"需要选择 · <会话名>"` / `"需要输入 · <会话名>"`），`body = privacyMode ? "" : "<工具名> · <理由/问题>"`。
@@ -182,10 +183,11 @@ Host 入口声明 `inject = ['webServer', 'agents', 'sessions']`（`sessionQuery
 ### 4.2 原生 UI 挂载点与视觉规范
 
 - **设置分区**：注册 `settings.section` 与 `settings.section.icon`（`id: 'dsh-notify'`，标题「通知」/「Notifications」），位于 DSH 原生设置弹窗内。
-- **会话右键静音**：注册 `sidebar.workspaces.session.menu.item`，调用 `POST /api/dsh-notify/settings` 切换当前会话 ID 的静音状态。
+- **会话右键静音**：注册 `sidebar.workspaces.session.menu.item`（宿主 0.4.0-rc.1 将其标为 **Legacy** 外部行、无内置注册者；owner props `{ sessionId, displayTitle }`，hookContext `MenuOpenState`），调用 `POST /api/dsh-notify/settings` 切换当前会话 ID 的静音状态。
 - **视觉体系**：完全沿用 `dsh-skill-panel` v2 的 `host-shell/primitives.ts` 与 `sync:host-tokens` 流水线：
   - 所有开关、分段选择、按钮、提示卡均来自 `@deepseek-ai/dsh-client-ui-primitives/client`。
   - 样式前缀统一 `ntf_`，覆盖原语类名经构建期双写为 `.ntf_x.ntf_x`。
+  - **宿主主题 Token（0.4.0-rc.1 实测）**：前缀是 `--dsw-*`（**不是 `--dsh-*`**），来源 `dsh-client-ui-theme/src/styles/design-platform.css`：light 由 `body` 与 `html[data-platform='darwin'] body` 合并为 240 个变量，dark 由 `body[data-ds-dark-theme]` 与 darwin 覆盖合并为 238 个；宿主暗色选择器为 `body[data-ds-dark-theme]`。`sync-host-tokens.mjs` 与 Phase 3 的 `H11` 暗色断言均按此对齐。
   - `lib/**` 与 `src/client/**` 中禁止出现 CJK 硬编码，全部文案收口到 `locale/{zh,en}.json`。
 
 ---
@@ -288,7 +290,7 @@ Host 入口声明 `inject = ['webServer', 'agents', 'sessions']`（`sessionQuery
   2. 隔离 `DSH_HOME` + CDP 端到端脚本（`node scripts/verify-phase2.mjs`），在页面注入 `Notification` spy 并全部通过 **`N1–N6`**：
      - **`N1`（原生图标红线）**：触发测试通知，断言 `options.icon === undefined`；
      - **`N2`（提示音互斥）**：`soundMode='system'` 断言 `silent === false`；切 `'off'` / `'custom'` 断言 `silent === true`；
-     - **`N3`（自动撤回）**：触发 `withdraw` 或切回该会话，断言对应通知实例的 `close()` 被调用；
+     - **`N3`（自动撤回）**：触发 `withdraw` 或切回该会话，断言对应通知实例的 `close()` 被调用；切回检测直接订阅 `ctx.uiSession.adapter.current.subscribe(fn: () => void): () => void`（`fn` 无参失效回调，回调内读 `getSnapshot().key`，返回退订函数），**不轮询**；
      - **`N4`（点击跳会话）**：触发 spied `n.onclick`，断言调用 `uiWorkspace.openSession(sessionId)`；
      - **`N5`（单 Leader 防重）**：同时打开 2 个 CDP 页面，触发 1 次测试事件，断言全局仅触发 **1** 次 `new Notification`，且 2 个页面均同步更新角标；
      - **`N6`（按需闲置判定）**：窗口在前台时将测试闲置阈值设为 `1s`，静置 `1.2s` 后触发 `completed` 事件，断言依然弹出通知；触发一次 `keydown` 后再发事件，断言被正确抑制。
@@ -296,14 +298,15 @@ Host 入口声明 `inject = ['webServer', 'agents', 'sessions']`（`sessionQuery
 ### Phase 3：原生设置页、右键静音与诊断卡片（视觉与交互闭环）
 
 - **目标**：完成宿主原生风格设置页与会话右键静音菜单，确保亮/暗色与窄屏下零视觉违和。
-- **交付物**：`scripts/sync-host-tokens.mjs`、`src/client/host-shell/{primitives.ts,tokens.css}`、`src/client/domains/settings/**`、`locale/{zh,en}.json`、`scripts/check-i18n.mjs`、`scripts/test-compat.mjs`（正式版）。
+- **交付物**：`scripts/sync-host-tokens.mjs`（按 `--dsw-*` 前缀与 `body[data-ds-dark-theme]` 暗色规则对齐）、`src/client/host-shell/{primitives.ts,tokens.css}`、`src/client/domains/settings/**`、`locale/{zh,en}.json`、`scripts/check-i18n.mjs`、`scripts/test-compat.mjs`（正式版）。
 - **本地 Agent 实机验证（Exit Gate）**：
   1. `npm run check && npm test` 全绿（含 `check:i18n`、CSS 原语双写契约、L3 SSR 组件与 ARIA 断言）。
   2. 完整实机兼容套件（`node scripts/test-compat.mjs --host 0.4.0-rc.1`）全部通过 **`H1–H12` + `N1–N6`**：
      - `H1–H8`：宿主版本一致、`health` 200、插件非 `disabled`、零控制台 error、零模块表错误、全路由守卫正确；
      - `H9–H10`：打开「设置 → 通知」渲染完整，切换总开关与隐私模式并刷新页面后状态持久化；
-     - `H11`：CDP 切 `prefers-color-scheme: dark`，断言面板有效背景与文字严格解析为宿主暗色 Token，无硬编码白底溢出；
+     - `H11`：CDP 切 `prefers-color-scheme: dark`（宿主由 `body[data-ds-dark-theme]` 切换暗色 Token），断言面板有效背景与文字严格解析为宿主暗色 `--dsw-*` Token（light 240 / dark 238），无硬编码白底溢出；
      - `H12`：700px 窄视口下无横向溢出、无控件截断。
+     - **会话右键静音（`sidebar.workspaces.session.menu.item`，宿主标为 Legacy 外部行、无内置注册者）**：`test-compat.mjs` 增加真实渲染断言——打开会话右键菜单，确认静音项真实渲染可见、可点击并切换该会话的静音状态，不只做静态存在性判断。
 
 ### Phase 4：跨平台鲁棒性与边界自愈（稳定性闭环）
 
@@ -324,11 +327,11 @@ Host 入口声明 `inject = ['webServer', 'agents', 'sessions']`（`sessionQuery
 - **目标**：收口文档、宿主漂移守卫与 OIDC 自动化发布链。
 - **交付物**：
   - `docs/contracts/{architecture,backend-api,client,data-model,host-support}.md`、`scripts/check-docs-standards.mjs`。
-  - `scripts/host-drift.mjs`、`scripts/check-version.mjs`、`scripts/release-body.mjs`。
+  - `scripts/host-drift.mjs`（重点监控 `sidebar.workspaces.session.menu.item` 这一 Legacy 外部行槽位）、`scripts/check-version.mjs`、`scripts/release-body.mjs`。
   - `README.md`、`README.en.md`、`CHANGELOG.md`、`docs/releases/v0.1.0.md`、`.github/workflows/publish.yml`。
 - **本地 Agent 实机验证（Exit Gate）**：
   1. `npm run prepublishOnly`（串联 `check` + `test` + `check-version`）退出码 `0`。
-  2. `npm run check:host-drift` 退出码 `0`；`node scripts/test-compat.mjs --host 0.4.0-rc.1` 退出码 `0`。
+  2. `npm run check:host-drift` 退出码 `0`（重点覆盖 `sidebar.workspaces.session.menu.item` 的 Legacy 声明与渲染契约漂移）；`node scripts/test-compat.mjs --host 0.4.0-rc.1` 退出码 `0`。
   3. `npm pack --dry-run` 人工与脚本双审产物清单，确认无测试夹具、无临时文件、无外部二进制。
   4. 使用打包出的 `.tgz` 在真实 DSH Desktop 完成一次「冷装 → 重启 → 真实通知 → 点击跳转 → 卸载无残留」闭环验收。
 

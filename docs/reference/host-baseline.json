@@ -353,7 +353,165 @@
               "regex": "/readonly key: string \\| undefined/"
             }
           },
-          "usage": "ctx.uiSession.adapter.current.getSnapshot().key (SessionId | undefined)"
+          "usage": "ctx.uiSession.adapter.current.getSnapshot().key (SessionId | undefined); observe changes with ctx.uiSession.adapter.current.subscribe(fn)",
+          "adapter": {
+            "found": true,
+            "type": "HostObservable<StandardSourceBinding>",
+            "current": {
+              "found": true,
+              "matched": "readonly current: HostObservable<StandardSourceBinding>",
+              "groups": [],
+              "source": {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-slots/src/client/renderer.ts",
+                "regex": "/readonly current: HostObservable<StandardSourceBinding>/"
+              }
+            },
+            "slotScopeAdapter": {
+              "found": true,
+              "matched": "export interface SlotScopeAdapter {",
+              "groups": [],
+              "source": {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-slots/src/client/renderer.ts",
+                "regex": "/export interface SlotScopeAdapter \\{/"
+              }
+            },
+            "hostObservable": {
+              "found": true,
+              "matched": "export type HostObservable<T> = ObservableSnapshot<T>",
+              "groups": [],
+              "source": {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-slots/src/client/renderer.ts",
+                "regex": "/export type HostObservable<T> = ObservableSnapshot<T>/"
+              }
+            },
+            "bindingSource": {
+              "found": true,
+              "matched": "interface BindingSource extends HostObservable<StandardSourceBinding> { value: StandardSourceBinding readonly listeners: Set<() => void> }",
+              "groups": [],
+              "source": {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-session/src/client/index.ts",
+                "regex": "/interface BindingSource extends HostObservable<StandardSourceBinding> \\{[^}]*\\}/"
+              }
+            }
+          },
+          "subscribe": {
+            "found": true,
+            "signature": "subscribe(fn: () => void): () => void",
+            "listener": "fn: () => void — invalidation callback with no arguments; read the current value via getSnapshot()",
+            "returns": "() => void — unsubscribe function (not a disposer object); calling it removes the listener from the BindingSource listener Set",
+            "declaration": {
+              "found": true,
+              "matched": "declaration: 'export interface ObservableSnapshot<T> {\\n getSnapshot(): T;\\n subscribe(fn: () => void): () => void;\\n}'",
+              "groups": [],
+              "source": {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-cordis-client-runner/src/client/api-catalog.ts",
+                "regex": "/declaration: 'export interface ObservableSnapshot<T> \\{[^']*'/"
+              }
+            },
+            "implementation": {
+              "factory": {
+                "found": true,
+                "matched": "function createBindingSource(value: StandardSourceBinding): BindingSource { const source: BindingSource = { value, listeners: new Set(), getSnapshot: () => source.value, subscribe: (listener) => { source.listeners.add(listener) return () => { source.listeners.delete(listener) } }, } return source }",
+                "groups": [],
+                "source": {
+                  "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-session/src/client/index.ts",
+                  "regex": "/function createBindingSource\\(value: StandardSourceBinding\\): BindingSource \\{[\\s\\S]*?\\n\\}/"
+                }
+              },
+              "subscribe": {
+                "found": true,
+                "matched": "subscribe: (listener) => { source.listeners.add(listener) return () => { source.listeners.delete(listener) } },",
+                "groups": [],
+                "source": {
+                  "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-session/src/client/index.ts",
+                  "regex": "/function createBindingSource\\(…\\)/ then /subscribe: \\(listener\\) => \\{[\\s\\S]*?\\},/"
+                }
+              },
+              "notify": {
+                "found": true,
+                "matched": "notifySubscribers(this.current.listeners, '[ui-session] main binding')",
+                "groups": [],
+                "source": {
+                  "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-session/src/client/index.ts",
+                  "regex": "/notifySubscribers\\(this\\.current\\.listeners, '\\[ui-session\\] main binding'\\)/"
+                }
+              },
+              "changeGate": {
+                "found": true,
+                "matched": "if (this.current.value === value) return",
+                "groups": [],
+                "source": {
+                  "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-session/src/client/index.ts",
+                  "regex": "/if \\(this\\.current\\.value === value\\) return/"
+                }
+              },
+              "dispatch": {
+                "found": true,
+                "matched": "export function notifySubscribers(listeners: ReadonlySet<() => void>, label: string): void { for (const listener of [...listeners]) { try { listener() } catch (error) { // The page controller has no owning plugin Context for a scoped logger. console.error(`client-modules: ${label} subscriber failed`, error) } } }",
+                "groups": [],
+                "source": {
+                  "file": "dsh/node_modules/@deepseek-ai/dsh-client-modules/src/client/notify.ts",
+                  "regex": "/export function notifySubscribers\\([\\s\\S]*?\\n\\}/"
+                }
+              }
+            },
+            "source": {
+              "file": "dsh/node_modules/@deepseek-ai/dsh-cordis-client-runner/src/client/api-catalog.ts",
+              "regex": "/subscribe\\(fn: \\(\\) => void\\): \\(\\) => void/"
+            },
+            "sources": [
+              {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-slots/src/client/renderer.ts",
+                "regex": "/readonly current: HostObservable<StandardSourceBinding>/",
+                "matched": "readonly current: HostObservable<StandardSourceBinding>"
+              },
+              {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-slots/src/client/renderer.ts",
+                "regex": "/export type HostObservable<T> = ObservableSnapshot<T>/",
+                "matched": "export type HostObservable<T> = ObservableSnapshot<T>"
+              },
+              {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-cordis-client-runner/src/client/api-catalog.ts",
+                "regex": "/declaration: 'export interface ObservableSnapshot<T> \\{[^']*'/",
+                "matched": "declaration: 'export interface ObservableSnapshot<T> {\\n getSnapshot(): T;\\n subscribe(fn: () => void): () => void;\\n}'"
+              },
+              {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-cordis-client-runner/src/client/api-catalog.ts",
+                "regex": "/subscribe\\(fn: \\(\\) => void\\): \\(\\) => void/",
+                "matched": "subscribe(fn: () => void): () => void"
+              },
+              {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-session/src/client/index.ts",
+                "regex": "/interface BindingSource extends HostObservable<StandardSourceBinding> \\{[^}]*\\}/",
+                "matched": "interface BindingSource extends HostObservable<StandardSourceBinding> { value: StandardSourceBinding readonly listeners: Set<() => void> }"
+              },
+              {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-session/src/client/index.ts",
+                "regex": "/function createBindingSource\\(value: StandardSourceBinding\\): BindingSource \\{[\\s\\S]*?\\n\\}/",
+                "matched": "function createBindingSource(value: StandardSourceBinding): BindingSource { const source: BindingSource = { value, listeners: new Set(), getSnapshot: () => source.value, subscribe: (listener) => { source.listeners.add(listener) return () => { source.listeners.delete(listener) } }, } return source }"
+              },
+              {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-session/src/client/index.ts",
+                "regex": "/function createBindingSource\\(…\\)/ then /subscribe: \\(listener\\) => \\{[\\s\\S]*?\\},/",
+                "matched": "subscribe: (listener) => { source.listeners.add(listener) return () => { source.listeners.delete(listener) } },"
+              },
+              {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-session/src/client/index.ts",
+                "regex": "/notifySubscribers\\(this\\.current\\.listeners, '\\[ui-session\\] main binding'\\)/",
+                "matched": "notifySubscribers(this.current.listeners, '[ui-session] main binding')"
+              },
+              {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-client-ui-session/src/client/index.ts",
+                "regex": "/if \\(this\\.current\\.value === value\\) return/",
+                "matched": "if (this.current.value === value) return"
+              },
+              {
+                "file": "dsh/node_modules/@deepseek-ai/dsh-client-modules/src/client/notify.ts",
+                "regex": "/export function notifySubscribers\\([\\s\\S]*?\\n\\}/",
+                "matched": "export function notifySubscribers(listeners: ReadonlySet<() => void>, label: string): void { for (const listener of [...listeners]) { try { listener() } catch (error) { // The page controller has no owning plugin Context for a scoped logger. console.error(`client-modules: ${label} subscriber failed`, error) } } }"
+              }
+            ]
+          }
         },
         "sessionScopeProp": {
           "found": true,

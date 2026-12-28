@@ -50,6 +50,8 @@ const DSH = 'dsh/node_modules/@deepseek-ai/';
 const SOURCES = Object.freeze({
   hostPackage: `${DSH}dsh/package.json`,
   slotCatalog: `${DSH}dsh-cordis-client-runner/src/client/slot-catalog.ts`,
+  apiCatalog: `${DSH}dsh-cordis-client-runner/src/client/api-catalog.ts`,
+  clientModulesNotify: `${DSH}dsh-client-modules/src/client/notify.ts`,
   settingsSlots: `${DSH}dsh-client-ui-settings/src/client/contract/slots.ts`,
   workspaceSlots: `${DSH}dsh-client-ui-workspace/src/client/contract/slots.ts`,
   workspaceNavigation: `${DSH}dsh-client-ui-workspace/src/client/navigation.ts`,
@@ -453,6 +455,76 @@ function extractTokens(css) {
   };
 }
 
+/* ------------------------------------------------------------------ uiSession.adapter.current */
+
+/**
+ * Inspect `ctx.uiSession.adapter.current` — whether the adapter's current binding
+ * source exposes `subscribe(listener)`, its exact signature, listener shape and
+ * return value (an unsubscribe function, not a disposer object).
+ *
+ * Evidence chain in 0.4.0-rc.1:
+ *   SlotScopeAdapter.current: HostObservable<StandardSourceBinding>   (ui-slots renderer.ts)
+ *   HostObservable<T> = ObservableSnapshot<T>                          (ui-slots renderer.ts)
+ *   ObservableSnapshot<T> { getSnapshot(): T; subscribe(fn: () => void): () => void }  (api-catalog.ts)
+ *   UiSession's adapter.current = createBindingSource(...)             (ui-session index.ts)
+ *     → subscribe: (listener) => { source.listeners.add(listener); return () => { source.listeners.delete(listener) } }
+ *   publishMain() → notifySubscribers(this.current.listeners, '[ui-session] main binding')
+ *
+ * @param {string} asarPath - host asar path.
+ * @returns {{adapter: object, subscribe: object}} adapter type chain and subscribe capability.
+ */
+function extractUiSessionAdapter(asarPath) {
+  const adapterCurrent = find(asarPath, SOURCES.slotsRenderer, /readonly current: HostObservable<StandardSourceBinding>/);
+  const slotScopeAdapter = find(asarPath, SOURCES.slotsRenderer, /export interface SlotScopeAdapter \{/);
+  const hostObservable = find(asarPath, SOURCES.slotsRenderer, /export type HostObservable<T> = ObservableSnapshot<T>/);
+  const observableDecl = find(asarPath, SOURCES.apiCatalog, /declaration: 'export interface ObservableSnapshot<T> \{[^']*'/);
+  const subscribeSignature = find(asarPath, SOURCES.apiCatalog, /subscribe\(fn: \(\) => void\): \(\) => void/);
+  const bindingSource = find(asarPath, SOURCES.sessionClient, /interface BindingSource extends HostObservable<StandardSourceBinding> \{[^}]*\}/);
+  const factory = find(asarPath, SOURCES.sessionClient, /function createBindingSource\(value: StandardSourceBinding\): BindingSource \{[\s\S]*?\n\}/);
+  // Scope the subscribe implementation to createBindingSource(): the same file has other
+  // `subscribe: (listener) => …` occurrences that belong to different classes.
+  let subscribeImpl = {
+    found: false,
+    matched: null,
+    groups: [],
+    source: { file: SOURCES.sessionClient, regex: '/function createBindingSource\\(…\\)/ then /subscribe: \\(listener\\) => \\{[\\s\\S]*?\\},/' },
+  };
+  if (factory.found) {
+    const match = /subscribe: \(listener\) => \{[\s\S]*?\},/.exec(factory.matched);
+    if (match !== null) subscribeImpl = { found: true, matched: match[0], groups: [], source: subscribeImpl.source };
+  }
+  const notify = find(asarPath, SOURCES.sessionClient, /notifySubscribers\(this\.current\.listeners, '\[ui-session\] main binding'\)/);
+  const changeGate = find(asarPath, SOURCES.sessionClient, /if \(this\.current\.value === value\) return/);
+  const dispatch = find(asarPath, SOURCES.clientModulesNotify, /export function notifySubscribers\([\s\S]*?\n\}/);
+
+  const adapter = {
+    found: adapterCurrent.found && hostObservable.found,
+    type: adapterCurrent.found ? 'HostObservable<StandardSourceBinding>' : null,
+    current: adapterCurrent,
+    slotScopeAdapter,
+    hostObservable,
+    bindingSource,
+  };
+  const found = adapter.found && subscribeSignature.found && subscribeImpl.found;
+  const evidence = [adapterCurrent, hostObservable, observableDecl, subscribeSignature, bindingSource, factory, subscribeImpl, notify, changeGate, dispatch];
+  const subscribe = {
+    found,
+    signature: subscribeSignature.found ? subscribeSignature.matched : null,
+    listener: subscribeSignature.found
+      ? 'fn: () => void — invalidation callback with no arguments; read the current value via getSnapshot()'
+      : null,
+    returns: subscribeImpl.found
+      ? '() => void — unsubscribe function (not a disposer object); calling it removes the listener from the BindingSource listener Set'
+      : null,
+    declaration: observableDecl,
+    implementation: { factory, subscribe: subscribeImpl, notify, changeGate, dispatch },
+    source: subscribeSignature.source,
+    sources: evidence.filter((item) => item.found).map((item) => ({ file: item.source.file, regex: item.source.regex, matched: item.matched })),
+  };
+  if (!found) subscribe.note = 'subscribe(listener) was not found on ctx.uiSession.adapter.current in the parsed host sources';
+  return { adapter, subscribe };
+}
+
 /* ------------------------------------------------------------------ baseline */
 
 /**
@@ -569,6 +641,7 @@ export function extractBaseline(asarPath = HOST_ASAR) {
     (path) => /^dsh\/node_modules\/@deepseek-ai\/dsh-(client|api)-[^/]+\/src\/.*\.(ts|tsx)$/.test(path),
     /\bactiveSessionId\b/,
   );
+  const uiSessionAdapter = extractUiSessionAdapter(asarPath);
   const clientContext = {
     uiWorkspace,
     activeSessionId: {
@@ -588,7 +661,9 @@ export function extractBaseline(asarPath = HOST_ASAR) {
         uiSession: {
           ...find(asarPath, SOURCES.sessionClient, /readonly adapter: SlotScopeAdapter/),
           snapshotKey: find(asarPath, SOURCES.slotsRenderer, /readonly key: string \| undefined/),
-          usage: 'ctx.uiSession.adapter.current.getSnapshot().key (SessionId | undefined)',
+          usage: 'ctx.uiSession.adapter.current.getSnapshot().key (SessionId | undefined); observe changes with ctx.uiSession.adapter.current.subscribe(fn)',
+          adapter: uiSessionAdapter.adapter,
+          subscribe: uiSessionAdapter.subscribe,
         },
         sessionScopeProp: {
           ...find(asarPath, SOURCES.sessionClient, /props: \['sessionId'\]/),
