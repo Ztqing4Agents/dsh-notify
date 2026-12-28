@@ -95,7 +95,9 @@ Host 入口声明 `inject = ['webServer', 'agents', 'sessions']`（`sessionQuery
 
 - **单会话单通知（`key = sessionId`）**：同一会话的后续通知携带相同 `tag: dsh-notify:<sessionId>`，由操作系统自动替换旧横幅，不堆叠轰炸。
 - **自动撤回（`settle`）**：当某会话不再处于等待态（审批已决、问题已答、请求超时/取消）或用户切回该会话且未开启「返回后保留」时，队列发射 `{ kind: 'withdraw', key: sessionId }`，前端调用 `notification.close()`。
-- **完成突发合并（Burst Folding）**：`completed` 事件触发后开启 3.5 秒合并窗口——首条立即弹出，窗口内后续连续完成的会话合并为一条摘要（如「另有 2 个后台任务已完成」）；`approval` / `choice` / `input` / `failed` 永不延迟合并。
+- **完成突发合并（Burst Folding）**：`completed` 事件触发后开启 2 秒合并窗口（Phase 1 合同值；`notices.js` 的 `BURST_WINDOW_MS = 2000`，可注入覆盖）——首条立即弹出，窗口内后续连续完成的会话合并为一条摘要（如「另有 2 个后台任务已完成」）；`approval` / `choice` / `input` / `failed` 永不延迟合并。
+- **完成通知的补全时序（Phase 1 契约）**：`completed` 的 `show` 事件发布前，Host 以有界超时（`ENRICH_TIMEOUT_MS = 80`，可注入）等待 `sessionQuery` 读取会话标题与清洗后的 80 字摘要；挂起 Long-Poll 的**首个唤醒事件即携带 `sessionTitle` / `detail`**，不依赖事后重放。`sessionQuery` 挂起或失败时超时降级为空串（仍发布通知，`/health.faults` 不因此报错）；`approval` / `choice` / `input` / `failed` 同步发布、绝不等待补全。补全等待期间（≤80 ms）若同一会话出现更高优的新效果，旧的 `completed` 按代际丢弃（不覆盖新通知）；紧接着的第二次 `completed` 同样按代际只保留后者。
+- **Goal 阶段重启回填（Phase 1 契约）**：启动后异步倒查最近 50,000 条日志（主路径 `session.readEvents(max(0, seq-50000), seq)`；live 读取失败或会话无 live 对象时回退 `sessionQuery.readEvent`，回退受宿主 `readWindowMax`（0.4.0-rc.1 默认 50）限制，**只覆盖尾部约 50 条事件，不是 50,000**）恢复 `goalPhase`；启动批次与 `agent/created` 路径都受 `GOAL_BACKFILL_TIMEOUT_MS = 1500` 有界约束、不阻塞启动，失败/超时记 fault `goal_backfill_unreadable` / `goal_backfill_timeout`。
 - **冷启动防通知风暴**：客户端首次建立连接时采用当前 `currentSeq` 作为游标基线，**历史积压只同步为准确的 `pendingCount` 角标数字，不补弹历史横幅**。
 
 ### 3.3 `settings.json` Schema（Host 侧原子存储）
@@ -133,10 +135,14 @@ Host 入口声明 `inject = ['webServer', 'agents', 'sessions']`（`sessionQuery
 
 ### 3.4 `/api/dsh-notify/*` HTTP 接口契约
 
-所有路由经 `lib/routes/wrapper.js` + `lib/loopback.js` 守卫：
+所有路由经 `lib/routes.js` + `lib/loopback.js` 守卫：
 - 强制本机 loopback socket（`127.0.0.1` / `::1`），拒绝携带 `X-Forwarded-For` / `CF-Connecting-IP` 的代理请求。
-- 写路由校验 `Origin`：放行 loopback 域名与精确字符串 `'dsh-app://app'`，其余返回 `403`。
-- 非声明 HTTP 方法统一返回 `405`。
+- 拒绝非 loopback 的 `Host`（防 DNS rebinding）与 `Sec-Fetch-Site: cross-site`。
+- 写路由校验 `Origin`：放行 loopback 域名与精确字符串 `'dsh-app://app'`，其余返回 `403`；缺省 `Origin` 放行（Desktop 主进程转发 `dsh-app://app` 请求时会剥掉 `Origin`/`Cookie` 并注入私有桌面 cookie；非浏览器本机客户端也不带 `Origin`）。
+- 鉴权模型（0.4.0-rc.1 实测）：宿主 `dsh-host-webserver` 的 `auth` 默认 `'required'`（需启动 URL 的 token 换签名 cookie，否则 401/503）；本插件全部路由注册为 `auth: 'anonymous'`，并 `{ prepend: true }` 注册 `webserver/authorize` 钩子，**仅对 `policy === 'anonymous'` 且路径属于 `/api/dsh-notify/*` 的 HTTP 请求返回 `{ kind: 'allow' }`**；其余路径与非 anonymous 策略一律不干预，交由宿主自身裁决。授权完全由上述 loopback/代理头/Host/Origin 守卫承担。
+- 每个 exact path 只注册一个 handler（宿主对重复 exact path 直接抛错）：`/settings` 的 `GET` 与 `POST` 在同一个 handler 内按方法分派，`Allow` 为 `GET, POST`；其余路径单方法。
+- 非声明 HTTP 方法统一返回 `405`（带 `Allow` 头与失败信封 `{ ok: false, error: { code, message } }`）。
+- `POST /api/dsh-notify/focus`：Phase 1 已在所有平台返回 `501 E_NOT_IMPLEMENTED`（`lib/focus.js` 属 Phase 4 交付物，Windows 真抬窗待 Phase 4 实现）。
 
 | 路由 | 方法 | 写路由 | 用途与响应 |
 | --- | --- | --- | --- |
