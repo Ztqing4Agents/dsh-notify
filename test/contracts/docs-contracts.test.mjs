@@ -1,6 +1,6 @@
 /**
- * Phase 5 contracts: documentation gate, release / publish pipeline, version gate
- * and the GitHub Release body generator.
+ * Documentation gate (official dev-docs-standards single-track checker), release /
+ * publish pipeline, version gate and the GitHub Release body generator.
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -10,15 +10,6 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import {
-  CONTRACT_DOCS,
-  META_FIELDS,
-  REQUIRED_ENTRY,
-  REQUIRED_FACTS,
-  findStaleFocus501,
-  findStaleSettingsSection,
-  runChecks,
-} from '../../scripts/check-docs-standards.mjs';
 import { releaseBodyOf, versionOfTag } from '../../scripts/release-body.mjs';
 import {
   ALLOWED_FILES,
@@ -35,102 +26,102 @@ const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 const EXPECTED_FILES = ['index.js', 'client.js', 'lib', 'locale', 'cordis.patch.yml', 'README.md', 'README.en.md', 'CHANGELOG.md'];
 
 /**
+ * Run the vendored official docs gate against a root and parse its JSON report.
+ * @param {string} root - repository or fixture root.
+ * @returns {{status: number|null, red: object[], warn: object[], skip: object[], stderr: string}} gate result.
+ */
+function runDocsGate(root) {
+  const run = spawnSync(process.execPath, [join(ROOT, 'scripts', 'check-docs.mjs'), '--root', root, '--json'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  });
+  let report;
+  try {
+    report = JSON.parse(run.stdout);
+  } catch {
+    throw new Error(`docs gate did not return JSON (status ${String(run.status)}): ${run.stdout}\n${run.stderr}`);
+  }
+  return { status: run.status, red: report.red, warn: report.warn, skip: report.skip, stderr: run.stderr };
+}
+
+/**
  * Build a temp copy of the documentation surface so the gate can be exercised on
  * mutated inputs without touching the repository.
  * @returns {string} temp root.
  */
 function docsFixture() {
   const tmp = mkdtempSync(join(tmpdir(), 'dsh-notify-docs-'));
-  for (const rel of ['package.json', 'README.md', 'README.en.md', 'CHANGELOG.md', 'docs/contracts', 'docs/releases', 'docs/reference']) {
+  for (const rel of [
+    '.docs-standards.json',
+    'scripts/check-docs.mjs',
+    'package.json',
+    'README.md',
+    'README.en.md',
+    'AGENTS.md',
+    'CHANGELOG.md',
+    'LICENSE',
+    'docs/contracts',
+    'docs/releases',
+    'docs/reference',
+  ]) {
     cpSync(join(ROOT, rel), join(tmp, rel), { recursive: true });
   }
   return tmp;
 }
 
-test('contract docs: five files carry the meta block, scope, enough sections and no stale /focus 501', () => {
-  for (const name of CONTRACT_DOCS) {
-    const file = join(ROOT, 'docs', 'contracts', name);
-    assert.ok(existsSync(file), `missing docs/contracts/${name}`);
-    const text = readFileSync(file, 'utf8');
-    const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n');
-    for (const field of META_FIELDS) {
-      assert.ok(lines.some((line) => field.pattern.test(line.trim())), `${name}: missing meta field ${field.label}`);
-    }
-    assert.ok(/^## 范围$/m.test(text), `${name}: missing "## 范围"`);
-    assert.ok(lines.filter((line) => /^## \S/.test(line)).length >= 4, `${name}: needs at least 4 "##" sections`);
-    assert.ok(lines.length <= 300, `${name}: ${lines.length} lines exceeds 300`);
-    assert.deepEqual(findStaleFocus501(text), [], `${name}: stale /focus 501 claim`);
-  }
-  const combined = CONTRACT_DOCS.map((name) => readFileSync(join(ROOT, 'docs', 'contracts', name), 'utf8')).join('\n');
-  for (const fact of REQUIRED_FACTS) {
-    assert.ok(combined.includes(fact), `contract docs are missing the key fact ${JSON.stringify(fact)}`);
-  }
-  for (const entry of REQUIRED_ENTRY) {
-    assert.ok(combined.includes(entry), `contract docs are missing the entry ${JSON.stringify(entry)}`);
-  }
-  assert.deepEqual(findStaleSettingsSection(combined), [], 'no stale settings.section mount claim in contracts');
-  assert.deepEqual(runChecks(ROOT).problems, []);
+test('docs gate: the repository passes the official gate with zero red and zero warn', () => {
+  const result = runDocsGate(ROOT);
+  assert.equal(result.status, 0, `docs gate failed: ${JSON.stringify([...result.red, ...result.warn], null, 2)}`);
+  assert.deepEqual(result.red, []);
+  assert.deepEqual(result.warn, []);
+  assert.deepEqual(result.skip.map((item) => item.gate), ['G12']);
 });
 
-test('docs gate: stale /focus 501 is detected unless the line carries a negation or history marker', () => {
-  assert.equal(findStaleFocus501('POST /focus 返回 501。').length, 1);
-  assert.equal(findStaleFocus501('`/focus` 路由当前返回 501').length, 1);
-  assert.equal(findStaleFocus501('`/focus` 不再返回 501。').length, 0);
-  assert.equal(findStaleFocus501('Phase 1 时期 /focus 曾返回 501').length, 0);
-  assert.equal(findStaleFocus501('The /focus route no longer answers 501.').length, 0);
-  assert.equal(findStaleFocus501('`/focus` 在 Phase 4 改为 200 响应').length, 0);
-});
-
-test('docs gate: a broken fixture fails on missing header, broken relative link, stale claim and missing facts', () => {
+test('docs gate: clean fixture passes; injected defects hit G1, G2, G8, G11 and G14', () => {
   const tmp = docsFixture();
   try {
-    assert.deepEqual(runChecks(tmp).problems, []);
+    const clean = runDocsGate(tmp);
+    assert.equal(clean.status, 0, `clean fixture failed: ${JSON.stringify([...clean.red, ...clean.warn], null, 2)}`);
+    assert.deepEqual(clean.red, []);
+    assert.deepEqual(clean.warn, []);
+
     const architecture = join(tmp, 'docs', 'contracts', 'architecture.md');
     const original = readFileSync(architecture, 'utf8');
-    const withoutSource = original.split('\n').filter((line) => !line.startsWith('> 真源：')).join('\n');
-    writeFileSync(architecture, `${withoutSource}\n\n[broken](does-not-exist.md)\n\nPOST /focus 返回 501。\n挂载 settings.section 作为设置入口。\n`);
-    const { problems } = runChecks(tmp);
-    assert.ok(problems.some((p) => p.includes('真源')), 'missing meta field reported');
-    assert.ok(problems.some((p) => p.includes('does-not-exist.md')), 'broken relative link reported');
-    assert.ok(problems.some((p) => p.includes('陈旧断言')), 'stale /focus 501 reported');
-    assert.ok(problems.some((p) => p.includes('陈旧入口')), 'stale settings.section mount reported');
+    const withoutReader = original
+      .split('\n')
+      .filter((line) => !line.startsWith('> 读者：'))
+      .join('\n');
+    const longLine = 'x'.repeat(500);
+    writeFileSync(
+      architecture,
+      `${withoutReader}\n\n[broken](does-not-exist.md)\n\n后续版本会支持该能力。\n\n共 3 条用例。\n\n${longLine}\n`,
+    );
+    writeFileSync(join(tmp, 'docs', 'extra.md'), '# Extra\n\nOutside the whitelist.\n');
+
+    const broken = runDocsGate(tmp);
+    assert.equal(broken.status, 1, 'fixture with red findings must exit 1');
+    const redGates = new Set(broken.red.map((item) => item.gate));
+    const warnGates = new Set(broken.warn.map((item) => item.gate));
+    assert.ok(redGates.has('G1'), 'whitelist-external docs/extra.md is reported by G1');
+    assert.ok(redGates.has('G2'), 'missing header field is reported by G2');
+    assert.ok(redGates.has('G8'), 'broken relative link is reported by G8');
+    assert.ok(redGates.has('G14'), 'unattributed future promise is reported red by G14');
+    assert.ok(warnGates.has('G11'), 'overlong single line is reported by G11');
+    assert.ok(warnGates.has('G14'), 'hand-written count is reported by G14');
+    assert.ok(
+      broken.red.some((item) => item.gate === 'G1' && item.file === 'docs/extra.md'),
+      'G1 names the offending extra document',
+    );
+    assert.ok(
+      broken.warn.some((item) => item.gate === 'G14' && /共\s*3\s*条/.test(item.message)),
+      'G14 warns on the hand-written count',
+    );
+    assert.ok(
+      broken.red.some((item) => item.gate === 'G14' && item.message.includes('后续版本')),
+      'G14 rejects the promise phrase',
+    );
   } finally {
     rmSync(tmp, { recursive: true, force: true });
-  }
-  // A fixture whose five contract docs are valid in shape but omit every key fact.
-  const tmp2 = docsFixture();
-  try {
-    const minimal = (title) => [
-      `# ${title}`,
-      '',
-      '> 类型：契约',
-      '> 读者：x',
-      '> 真源：x',
-      '> 更新触发：x',
-      '> 规模上限：300',
-      '',
-      '## 范围',
-      '',
-      'x',
-      '',
-      '## 一',
-      '',
-      'x',
-      '',
-      '## 二',
-      '',
-      'x',
-      '',
-      '## 三',
-      '',
-      'x',
-      '',
-    ].join('\n');
-    for (const name of CONTRACT_DOCS) writeFileSync(join(tmp2, 'docs', 'contracts', name), minimal(name));
-    const { problems } = runChecks(tmp2);
-    assert.ok(problems.some((p) => p.includes('关键事实')), 'missing key facts reported');
-  } finally {
-    rmSync(tmp2, { recursive: true, force: true });
   }
 });
 
@@ -177,7 +168,7 @@ test('publish workflow: tag trigger, OIDC permissions, Node 24, no auth token fi
   }
 });
 
-test('package.json: strict files whitelist, prepublishOnly chain and the Phase 5 scripts', () => {
+test('package.json: strict files whitelist, prepublishOnly chain and the release scripts', () => {
   assert.deepEqual(pkg.files, EXPECTED_FILES);
   assert.deepEqual(checkFilesWhitelist(pkg.files), []);
   assert.deepEqual([...REQUIRED_FILES], ['index.js', 'client.js', 'lib', 'locale', 'cordis.patch.yml']);
@@ -190,16 +181,20 @@ test('package.json: strict files whitelist, prepublishOnly chain and the Phase 5
   assert.ok(checkFilesWhitelist(REQUIRED_FILES.filter((entry) => entry !== 'lib')).some((p) => p.includes('lib')));
 
   assert.equal(pkg.scripts.prepublishOnly, 'npm run build && npm run check && npm test && node scripts/check-version.mjs');
-  assert.equal(pkg.scripts['check:docs:standards'], 'node scripts/check-docs-standards.mjs');
+  assert.equal(pkg.scripts['check:docs:standards'], 'node scripts/check-docs.mjs --root .');
   assert.equal(pkg.scripts['check:host-drift'], 'node scripts/host-drift.mjs');
   assert.equal(pkg.scripts['check:version'], 'node scripts/check-version.mjs');
   assert.equal(pkg.scripts['release:body'], 'node scripts/release-body.mjs');
+  assert.ok(/^[\x00-\x7F]+$/.test(pkg.description), 'package description is pure ASCII');
+  assert.ok(!pkg.description.includes('—'), 'package description uses an ASCII hyphen');
   const chain = pkg.scripts.check.split('&&').map((part) => part.trim());
   const at = (name) => chain.indexOf(`npm run ${name}`);
   assert.ok(at('check:i18n') >= 0 && at('check:docs:standards') > at('check:i18n'), 'docs gate follows check:i18n');
   assert.ok(at('check:tokens') > at('check:docs:standards'), 'docs gate precedes check:tokens');
   assert.equal(chain[chain.length - 1], 'npm run check:types');
   assert.equal(pkg.version, '0.1.0');
+  assert.equal(existsSync(join(ROOT, 'scripts', 'check-docs-standards.mjs')), false, 'legacy docs gate is removed');
+  assert.equal(existsSync(join(ROOT, 'docs', 'blueprint.md')), false, 'blueprint is removed');
 });
 
 test('release-body: strips the leading title, keeps the body, rejects empty bodies and bad tags', () => {
@@ -222,7 +217,7 @@ test('release-body: strips the leading title, keeps the body, rejects empty bodi
   assert.equal(spawnSync(process.execPath, [join(ROOT, 'scripts', 'release-body.mjs'), 'not-a-tag'], { cwd: ROOT, encoding: 'utf8' }).status !== 0, true);
 });
 
-test('check-version: pure assertions for semver, host range, files whitelist and the seven checks', () => {
+test('check-version: pure assertions for semver, host range, files whitelist and the release checks', () => {
   assert.equal(isValidSemver('0.1.0'), true);
   assert.equal(isValidSemver('0.1.0-rc.1'), true);
   assert.equal(isValidSemver('v0.1.0'), false);

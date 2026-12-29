@@ -2,7 +2,7 @@
   "name": "@ztqing4agents/dsh-notify",
   "version": "0.1.0",
   "type": "module",
-  "description": "Native OS desktop notifications for DeepSeek Harness — preserves DSH's native app icon, single-leader multi-window dedupe, and plugin-page settings.",
+  "description": "Native OS desktop notifications for DeepSeek Harness - preserves DSH's native app icon, single-leader multi-window dedupe, and plugin-page settings.",
   "license": "MIT",
   "author": {
     "name": "Ztqing"
@@ -46,7 +46,7 @@
     "check:hosts": "node scripts/sync-hosts.mjs",
     "check:arch": "node scripts/check-arch.mjs",
     "check:i18n": "node scripts/check-i18n.mjs",
-    "check:docs:standards": "node scripts/check-docs-standards.mjs",
+    "check:docs:standards": "node scripts/check-docs.mjs --root .",
     "check:tokens": "node scripts/sync-host-tokens.mjs --check",
     "check:types": "tsc -p tsconfig.lib.json && tsc -p tsconfig.client.json",
     "check:host-drift": "node scripts/host-drift.mjs",

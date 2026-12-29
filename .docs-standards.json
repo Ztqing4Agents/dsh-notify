@@ -1,0 +1,4 @@
+{
+  "whitelist": ["README.md", "README.en.md", "AGENTS.md", "CHANGELOG.md", "docs/contracts/*.md", "docs/reference/*.md", "docs/releases/*.md"],
+  "workDir": null
+}

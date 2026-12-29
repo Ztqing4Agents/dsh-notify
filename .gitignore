@@ -3,3 +3,4 @@ node_modules/
 *.tmp
 test/.build-ssr/
 *.tgz
+!.docs-standards.json
