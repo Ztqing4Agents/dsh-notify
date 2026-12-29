@@ -6,6 +6,8 @@
 
 为 DeepSeek Harness（DSH）提供原生桌面通知的插件：当对话需要审批工具调用、回答问题，或后台回合结束时，通过操作系统通知提醒，并在点击后回到对应会话。
 
+![macOS 通知横幅：带原生 DSH 图标的审批请求通知](https://raw.githubusercontent.com/Ztqing4Agents/dsh-notify/main/docs/assets/notification-banner.png)
+
 ## 核心特性
 
 - **五类提醒**：审批请求、需要选择、需要输入、回复完成、任务中断，覆盖工具审批、提问、回合结束与 Goal 阻塞等场景。
@@ -55,6 +57,8 @@ DSH Desktop 的桌面配置由 Electron 客户端管理，不要用命令行工�
 ### 插件 → `@ztqing4agents/dsh-notify` → 设置
 
 配置界面位于插件详情页的「设置」标签，包含五个分组：
+
+![插件详情页「设置」标签：通知行为、事件类型、免打扰与静音、一键测试与运行诊断](https://raw.githubusercontent.com/Ztqing4Agents/dsh-notify/main/docs/assets/settings-page.png)
 
 - **通知行为**：总开关；提示音三选（系统 / 静音 / 轻音）；前台闲置阈值 0–60 分钟（默认 3 分钟，填 0 关闭闲置判定，失焦仍视为离开）。
 - **事件类型**：审批请求、提问、回复完成、任务中断、突发合并；「提问」同时控制需要选择与需要输入。

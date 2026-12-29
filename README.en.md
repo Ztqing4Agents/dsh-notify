@@ -6,6 +6,8 @@
 
 Native OS desktop notifications for DeepSeek Harness - preserves DSH's native app icon, single-leader multi-window dedupe, and plugin-page settings.
 
+![macOS notification banner: an approval request notice with the native DSH app icon](https://raw.githubusercontent.com/Ztqing4Agents/dsh-notify/main/docs/assets/notification-banner.png)
+
 ## Features
 
 - **Five notice kinds**: approval requests, choice prompts, free-form input prompts, completed replies and failed tasks, covering tool approvals, questions, turn endings and blocked Goals.
@@ -55,6 +57,8 @@ Burst folding: the first completed reply is shown immediately and opens a 2-seco
 ### Plugins → `@ztqing4agents/dsh-notify` → Settings
 
 The configuration view lives in the plugin detail page's Settings tab and has five groups:
+
+![Plugin detail page Settings tab: notification behavior, event types, quiet mode and mute, quick tests and diagnostics](https://raw.githubusercontent.com/Ztqing4Agents/dsh-notify/main/docs/assets/settings-page.png)
 
 - **Notification behavior**: master switch; sound mode (System, Off or Soft chime); foreground idle threshold 0–60 minutes (default 3; 0 disables the idle rule while blur still counts as away).
 - **Event types**: approval, questions, completed, failed and burst folding; "questions" controls both choice and input notices.
