@@ -88,6 +88,10 @@ DeepSeek Harness plugins and engineering skills maintained by the same author:
 - **[dsh-skill-panel](https://github.com/Ztqing4Agents/dsh-skill-panel)** (`@ztqing4agents/dsh-skill-panel`) — a DSH skill manager matching the native Plugins panel for built-in, local, and SkillHub skills.
 - **[dev-docs-standards](https://skillhub.cn/skills/indiv-ztqing/dev-docs-standards)** ([GitHub source](https://github.com/Ztqing4Agents/Skills/tree/skill/dev-docs-standards)) — a standardized writing and gate guide for development docs, used to build and check this repository's documentation; searchable and installable from **Discover** in `dsh-skill-panel`.
 
+## Acknowledgements
+
+Thanks to [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness), [chromoany/dsh-notify-me](https://github.com/chromoany/dsh-notify-me), and [ROYLeXJ/dsh-notify-tray](https://github.com/ROYLeXJ/dsh-notify-tray) for the reference and inspiration across the host framework, plugin extension mechanisms, and desktop notification practices.
+
 ## License
 
 Released under the [MIT](LICENSE) license.

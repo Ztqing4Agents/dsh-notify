@@ -88,6 +88,10 @@ DSH Desktop 的桌面配置由 Electron 客户端管理，不要用命令行工�
 - **[dsh-skill-panel](https://github.com/Ztqing4Agents/dsh-skill-panel)**（`@ztqing4agents/dsh-skill-panel`）—— 与原生「插件」面板体验一致的 DSH 技能管理插件，统一管理内置、本地与 SkillHub 市场技能。
 - **[dev-docs-standards](https://skillhub.cn/skills/indiv-ztqing/dev-docs-standards)**（[GitHub 源码](https://github.com/Ztqing4Agents/Skills/tree/skill/dev-docs-standards)）—— 面向开发文档的标准化编写与门禁规范技能，本项目自身的文档体系即基于该规范构建；安装 `dsh-skill-panel` 后可在「发现」中直接检索安装。
 
+## 致谢
+
+感谢 [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)、[chromoany/dsh-notify-me](https://github.com/chromoany/dsh-notify-me) 与 [ROYLeXJ/dsh-notify-tray](https://github.com/ROYLeXJ/dsh-notify-tray) 在宿主框架、插件扩展机制与桌面通知实践上提供的参考与启发。
+
 ## 开源协议
 
 本项目基于 [MIT](LICENSE) 协议开源。
