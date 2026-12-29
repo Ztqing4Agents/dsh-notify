@@ -38,7 +38,7 @@ npm run prepublishOnly                           # build + check + test + check-
 | 客户端传输、投递与设置页 | `docs/contracts/client.md` | 改 `src/client/**` 时同步 |
 | 设置、事件流与状态机 | `docs/contracts/data-model.md` | 改 schema / 队列 / tracker 时同步 |
 | 宿主支持与发布门禁 | `docs/contracts/host-support.md` | 升级宿主或改发布流程时同步 |
-| 宿主实测与选型依据 | `docs/reference/phase0-decision.md` | 有采集日期，过期重采 |
+| 宿主实测与选型依据 | `docs/reference/host-baseline-notes.md` | 有采集日期，过期重采 |
 | 本版发布说明 | `docs/releases/v0.1.0.md` | 发版时新增对应版本 |
 | 版本演进 | `CHANGELOG.md` | 完整变更档案 |
 | 过去是什么 | `git log` | 没有 archive 目录 |

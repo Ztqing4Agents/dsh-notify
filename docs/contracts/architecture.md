@@ -8,43 +8,38 @@
 
 ## 范围
 
-两半拆分与包形态、模块边界与依赖方向、构建流水线、数据流、宿主槽位接线与样式注入、测试分层与架构红线。类型与字段见 [data-model.md](data-model.md)，接口与守卫见 [backend-api.md](backend-api.md)，前端行为见 [client.md](client.md)，宿主版本与发布门禁见 [host-support.md](host-support.md)。
+两半拆分与包形态、模块边界、构建流水线、数据流、宿主槽位接线与样式注入、测试分层与架构红线。类型与字段见 [data-model.md](data-model.md)，接口与守卫见 [backend-api.md](backend-api.md)，前端行为见 [client.md](client.md)，宿主版本与发布门禁见 [host-support.md](host-support.md)。
 
 ## 两半拆分与包形态
 
-一个包、两半、五个导出点。Host 半部是纯数据面：Node ESM（`"type": "module"`），`index.js` 加 `lib/**`，零运行时 npm 依赖，只允许 import `node:*` 与包内相对路径（`check:arch` R12）。Client 半部是纯展示面：严格 TypeScript（`src/client/**`，`allowJs: false`、无 `any`），由 esbuild 打成单文件 `client.js` 并入库。两半之间没有共享模块，只通过 `/api/dsh-notify/*` 的 JSON 契约耦合；Host 从不构造 `Notification`（R8），投递只发生在渲染层。
+一个包、两半、五个导出点。Host 半部是纯数据面：Node ESM（`"type": "module"`），`index.js` 与 `lib/**` 零运行时依赖，只允许 import `node:*` 与包内相对路径（`check:arch` R12）。Client 半部是纯展示面：严格 TypeScript（`src/client/**`，`allowJs: false`、无 `any`），由 esbuild 打成单文件 `client.js` 并入库。两半没有共享模块，只通过 `/api/dsh-notify/*` 的 JSON 契约耦合；Host 从不构造 `Notification`（R8），投递只发生在渲染层。
 
 导出点、`dsh.bundle.patch`、`dsh.client` 的 `platform: 'web'`、`immediately: true` 与四个宿主客户端 `inject` 包名都以 `package.json` 为真源。`cordis.patch.yml` 只有一条 `insert`：`id: dsh-notify`（内部短名，同时是路由前缀与 `$DSH_HOME` 下的状态目录名）、`name: '@ztqing4agents/dsh-notify'`。
 
-Host 入口导出 `name = 'dsh-notify'`、`inject = ['webServer', 'agents', 'sessions']`、`apply(ctx, config, options)` 与默认导出。`WeakSet<ctx>` 防止同一上下文重入；`apply` 第三参 `options` 是测试缝（`enrichTimeoutMs`、`goalBackfillLimit`、`goalBackfillTimeoutMs`、`bodyTimeoutMs`、`focus`），宿主只传 `(ctx, config)`。全部订阅、路由与定时器挂在一次 `ctx.effect` 内，释放时逐一撤销并调用 `runtime.dispose()` 与 `queue.dispose()`。
+Host 入口导出 `name = 'dsh-notify'`、`inject = ['webServer', 'agents', 'sessions']`、`apply(ctx, config, options)` 与默认导出。`WeakSet<ctx>` 防止同一上下文重入；`options` 是测试缝（`enrichTimeoutMs`、`goalBackfillLimit`、`goalBackfillTimeoutMs`、`bodyTimeoutMs`、`focus`），宿主只传 `(ctx, config)`。订阅、路由与定时器挂在一次 `ctx.effect` 内，释放时逐一撤销并调用 `runtime.dispose()` 与 `queue.dispose()`。
 
 ## 模块边界与依赖方向
 
 | 模块 | 职责 | 依赖方向 |
 | --- | --- | --- |
 | `index.js` | 组合根：订阅宿主事件、装配 `SessionTracker` 与 `NoticeQueue`、`completed` 有界补全、Goal 重启回填、注入路由 | 只依赖 `lib/**` 与 `node:*` |
-| `lib/**` | `tracker` 纯状态机；`notices` 队列与环形缓冲；`snippet` 摘要清洗；`settings-store` 校验与原子写；`focus` 抬窗；`loopback` / `http` 请求围栏；`routes` 路由装配；`shared/*` 常量、错误码与写锁 | 只依赖 `node:*` 与彼此 |
+| `lib/**` | `tracker` 状态机、`notices` 队列与环形缓冲、`snippet` 摘要清洗、`settings-store` 校验与原子写、`focus` 抬窗、`loopback` / `http` 请求围栏、`routes` 装配、`shared/*` 常量与写锁 | 只依赖 `node:*` 与彼此 |
 | `src/client/app/**` | 组合根 `apply`、`createAppRuntime()`、`dispose()`、槽位注册、诊断全局 | 依赖 `domains/**`、`shared/**`、`host-shell/**` |
-| `src/client/domains/{transport,delivery,settings}/**` | 传输（leader、bus、long-poll）、投递（notifier、gate、audio、badge、click、formatter、watcher）、设置页与右键静音 | 三组领域互不 import 对方内部模块 |
+| `src/client/domains/{transport,delivery,settings}/**` | 传输（leader、bus、long-poll）、投递（notifier、gate、audio、badge、click、formatter、watcher）、设置页与右键静音 | 三组领域互不 import 内部模块 |
 | `src/client/shared/**` | `api`、`validate`、`types`、`i18n`、`timeout`、`storage` | 无 domain 依赖 |
 | `src/client/host-shell/**` | `primitives.ts` 宿主原语唯一出口；`styles.ts` 样式唯一注入器；`tokens.css` 静态参考表 | 只有 `primitives.ts` import 宿主原语包 |
 | `locale/{zh,en}.json` | 文案唯一真源，单层扁平点号键 | 构建期内联进 `client.js` |
 
-`src/client/host-shell/primitives.ts` 白名单只导出 `Button`、`Input`、`SegmentedControl`、`Switch` 四个宿主原语；业务文件一律从它 import（`check:client` C11）。`host-shell/styles.ts` 是唯一允许调用 `document.createElement('style')`、`setAttribute`、`head.appendChild` 的模块（C8 白名单），其余模块不得查询或改写宿主 DOM。`tokens.css` 不被任何模块 import，只是 `.ntf_tokens` 作用域下的静态参考表（`check:client` C14 校验其与 `scripts/sync-host-tokens.mjs` 的输出一致）。
+`host-shell/primitives.ts` 白名单只导出 `Button`、`Input`、`SegmentedControl`、`Switch`，业务文件一律从它 import（`check:client` C11）。`host-shell/styles.ts` 是唯一允许创建与挂载 `<style>` 的模块（C8 白名单），其余模块不得查询或改写宿主 DOM。`tokens.css` 不被 import，只是 `.ntf_tokens` 作用域下的静态参考表（C14 校验其与 `scripts/sync-host-tokens.mjs` 输出一致）。
 
 ## 构建流水线
 
-`npm run build` 调用 `scripts/build-client.mjs`：入口 `src/client/app/index.tsx`，`bundle`、`format: 'cjs'`、`platform: 'browser'`、`target: 'es2022'`、`jsx: 'automatic'`；
-`external` 恰为 `react`、`react/jsx-runtime`、`@deepseek-ai/dsh-client-ui-primitives/client`；`loader` 把 `.json` 与 `.css` 当文本内联；
-`minifyWhitespace` 与 `minifySyntax` 打开，但标识符不重命名（栈追踪可读）；输出套上 `window.__ModuleLoader__.load({ id: 包名, factory: (require) => … })` 外壳。
-`require` 只出现上述三个 external，绝不内嵌 React 实现。
+`npm run build` 调用 `scripts/build-client.mjs`：入口 `src/client/app/index.tsx`，`bundle`、`format: 'cjs'`、`platform: 'browser'`、`target: 'es2022'`、`jsx: 'automatic'`；`external` 恰为 `react`、`react/jsx-runtime`、`@deepseek-ai/dsh-client-ui-primitives/client`；`.json` 与 `.css` 当文本内联；`minifyWhitespace` 与 `minifySyntax` 打开但标识符不重命名。
+输出套 `window.__ModuleLoader__.load({ id: 包名, factory })` 外壳，`require` 只出现三个 external，不内嵌 React。
 
-构建脚本连续构建两次并逐字节比对，不一致即退出 1（时钟、绝对路径等非确定性输入会在这里暴露）。`scripts/check-client.mjs` 再把已提交的 `client.js` 与重新构建的结果逐字节比对，并读取 esbuild metafile 守卫输入集合：只允许 `src/client/**` 与 `locale/*.json`，出现 `node_modules` 输入即失败。
-bundle 文本另有黑名单：`node:` 内建、`eval`、`new Function`、`innerHTML`、`dangerouslySetInnerHTML`、`MutationObserver`、`setInterval`、DOM 查询、直接 `new Notification`、`icon:` 键。
-改 `src/client/**` 或 `locale/*.json` 后必须重跑 `npm run build`。
+脚本连续构建两次并逐字节比对；`check-client.mjs` 再把入库 `client.js` 与重建结果逐字节比对，并守卫 esbuild 输入集合（只允许 `src/client/**` 与 `locale/*.json`）。bundle 文本另有黑名单：`node:` 内建、`eval`、`new Function`、`innerHTML`、`dangerouslySetInnerHTML`、`MutationObserver`、`setInterval`、DOM 查询、直接 `new Notification`、`icon:` 键。改 `src/client/**` 或 `locale/*.json` 后必须重跑 `npm run build`。
 
-`npm run check` 的串联顺序以 `package.json` 的 `scripts.check` 为准（`check:syntax` → `check:hosts` → `check:arch` → `check:client` → `check:i18n` → `check:docs:standards` → `check:tokens` → `check:types`）。
-`check:syntax` 对 `index.js`、`lib/**`、`scripts/*.mjs`、`test/**` 跑 `node --check`；`check:hosts` 校验 `engines.dsh` 与 `scripts/hosts.mjs` 的 `peerRange` / `supportedHosts` 一致；`check:tokens` 校验 `tokens.css` 与基线一致；`check:types` 跑 `tsc -p tsconfig.lib.json` 与 `tsc -p tsconfig.client.json`。
+`npm run check` 的串联顺序以 `package.json` 的 `scripts.check` 为准（`check:syntax` → `check:hosts` → `check:arch` → `check:client` → `check:i18n` → `check:docs:standards` → `check:tokens` → `check:types`）；`check:syntax` 跑 `node --check`，`check:hosts` 校验 `engines.dsh` 与 `scripts/hosts.mjs` 的 `peerRange` / `supportedHosts` 一致，`check:tokens` 校验 `tokens.css` 与基线一致，`check:types` 跑两份 tsconfig。
 
 ## 数据流
 
@@ -66,12 +61,8 @@ NoticeQueue：设置过滤 → 单会话 tag dsh-notify:<sessionId> → 突发�
 GET /api/dsh-notify/events（Long-Poll）或 GET /health（基线 bootId + seq）
         │
         ▼
-Client longpoll.ts（仅 Leader 窗口）──► runtime.ts handleEvent()
-        │                                   ├─ AttentionGate：suppressionReason
-        │                                   ├─ Formatter：i18n 标题 + 正文（privacyMode 置空）
-        │                                   ├─ Notifier：new Notification(title, { body, tag, renotify: true, silent })
-        │                                   ├─ Audio：soundMode = custom 时合成一次轻音
-        │                                   └─ AppBadge：pendingCount → setAppBadge（try/catch）
+Client longpoll.ts（仅 Leader）──► runtime.ts handleEvent()
+        ├─ AttentionGate / Formatter / Notifier / Audio / AppBadge
         ▼
 BroadcastChannel('dsh-notify-bus')：state / notification-shown / notification-withdrawn / settings 扇出
 ```
@@ -80,16 +71,9 @@ BroadcastChannel('dsh-notify-bus')：state / notification-shown / notification-w
 
 ## 宿主槽位接线与样式注入
 
-Client 的 `apply(ctx)` 创建运行时、注入样式，再通过 `ctx.slots.inject(name, () => ctx.slots.register(...))` 注册两个原生槽位；每个注册都包在 `try/catch` 中，宿主没有声明某个槽位时该座位缺席，不影响其余功能。
+Client 的 `apply(ctx)` 创建运行时、注入样式，再通过 `ctx.slots.inject(name, () => ctx.slots.register(...))` 注册两个槽位：`plugins.bundle.config` 用于设置页、Legacy `sidebar.workspaces.session.menu.item` 用于会话右键静音；每个注册都包在 `try/catch` 中，宿主未声明槽位时该座位缺席，不影响其余功能。运行时 Cordis 注入声明为 `inject = ['uiSession', 'uiWorkspace', 'locale', 'slots']`。两个槽位的宿主声明、注册键与约束见 [host-support.md](host-support.md)。
 
-| 槽位 | 注册键 / id | order | 组件 |
-| --- | --- | --- | --- |
-| `plugins.bundle.config` | `key: '@ztqing4agents/dsh-notify'`，`locale: 'pluginManager'` | — | `SettingsConfigView`（插件 → `@ztqing4agents/dsh-notify` → 设置；`view: 'summary' \| 'page'`） |
-| `sidebar.workspaces.session.menu.item`（Legacy 外部行） | `dsh-notify:session-mute` | 500 | `SessionMenuMuteItem`（会话右键静音 / 取消静音） |
-
-运行时 Cordis 注入声明为 `inject = ['uiSession', 'uiWorkspace', 'locale', 'slots']`。两个槽位的宿主声明与约束见 [host-support.md](host-support.md)；Legacy 槽位在宿主侧没有内置注册者。
-
-样式只有一条注入路径：`settings.css` 在构建期以文本内联，`host-shell/styles.ts` 用 `document.createElement('style')` 创建 `<style data-plugin-css="dsh-notify/client.css">` 并 `head.appendChild`，模块级标志保证幂等，不调用 `querySelector` 去重，也不触碰任何宿主节点。所有类名以 `ntf_` 开头，颜色只引用宿主 `--dsw-*` token，暗色选择器为 `body[data-ds-dark-theme]`，不写颜色字面量、不用 `!important`、不定义同名 token。`tokens.css` 只作静态参考，不参与样式级联。
+样式只有一条注入路径：`settings.css` 在构建期以文本内联，`host-shell/styles.ts` 用 `document.createElement('style')` 创建 `<style data-plugin-css="dsh-notify/client.css">` 并 `head.appendChild`，模块级标志保证幂等，不调用 `querySelector` 去重，也不触碰任何宿主节点。所有类名以 `ntf_` 开头，颜色只引用宿主 token、暗色由宿主切换，不写颜色字面量、不用 `!important`、不定义同名 token；`tokens.css` 只作静态参考，不参与样式级联，token 前缀与暗色选择器见 [host-support.md](host-support.md)。
 
 ## 测试分层与门禁
 
@@ -105,20 +89,19 @@ Client 的 `apply(ctx)` 创建运行时、注入样式，再通过 `ctx.slots.in
 
 ## 架构红线与执行面
 
-红线正文以 [AGENTS.md](../../AGENTS.md) 的「硬约束（不可协商）」为准，这里只列守护面：
+红线正文以 [AGENTS.md](../../AGENTS.md) 的「硬约束」为准，这里只列守护面：
 
 - `AGENTS.md 硬约束 1`（不传 `icon`）：`check:client` C6 静态检查源码，bundle 黑名单扫描 `icon:`，自动化断言 N1 在实机核对 `options.icon === undefined`。
 - `AGENTS.md 硬约束 2`（不引入外部二进制助手）：`check:arch` R11 拦截；`lib/focus.js` 只 spawn 宿主自身 `process.execPath`。
 - `AGENTS.md 硬约束 3`（不碰宿主 DOM）：`check:arch` R7、`check:client` C4 / C8 拦截；UI 只走宿主标准槽位并复用宿主原语。
 - `AGENTS.md 硬约束 4`（源码无硬编码）：`check:arch` R1–R5、`check:client` C1–C5、`check:i18n` 共同拦截。
 - `AGENTS.md 硬约束 5`（存储与角标容错）：`check:client` C9 检查 `try { … }`，Promise 另有 `.catch`，降级不影响核心提醒。
-- 不出现 `setInterval`（`check:client` C7 与 bundle 黑名单）；闲置判定在事件到达时按需计算，没有后台轮询定时器。
-- `lib/shared/*` 只依赖 `node:*` 与彼此；`src/client/**` 不出现 `react-dom`、不直接 import 宿主原语包；`locale/zh.json` 与 `locale/en.json` 键集与占位符一致。
+- 不出现 `setInterval`（`check:client` C7 与 bundle 黑名单）；闲置判定在事件到达时按需计算，没有后台轮询定时器；`lib/shared/*` 只依赖 `node:*` 与彼此；`src/client/**` 不出现 `react-dom`、不直接 import 宿主原语包。
 
 ## 验收
 
 - `npm run build` 退出 0，且连续两次构建逐字节一致。
-- `npm run check` 退出 0（语法、宿主区间、架构、客户端、i18n、文档门禁、token、类型全部通过）。
+- `npm run check` 退出 0（全部静态门禁通过）。
 - `npm test` 退出 0。
 - `node scripts/test-compat.mjs --host 0.4.0-rc.1` 退出 0；`node scripts/verify-phase4.mjs` 退出 0。
 - 构建后 `git diff --exit-code -- client.js` 为空，说明入库产物与源码一致。
