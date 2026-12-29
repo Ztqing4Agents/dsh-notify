@@ -12,7 +12,7 @@
  *      至少校验 `docs/releases/v<version>.md` 存在；`CHANGELOG.md` 含 `## [<version>]`；
  *   5. `package.json` `files` 严格白名单：必含 `index.js`、`client.js`、`lib`、`locale`、
  *      `cordis.patch.yml`；不得含 `test`、`scripts`、`docs`、`node_modules`、`*.tgz`
- *      或任何白名单之外的条目（README / CHANGELOG / LICENSE 允许）；
+ *      或任何白名单之外的条目（README / CHANGELOG / LICENSE / assets 允许）；
  *   6. 版本号带预发布后缀时，发布通道 `npm_config_tag` 必须是 `beta`；
  *   7. `package.json` 的 `name` 为 `@ztqing4agents/dsh-notify`。
  *
@@ -38,6 +38,7 @@ export const REQUIRED_FILES = Object.freeze(['index.js', 'client.js', 'lib', 'lo
 /** `files` 白名单允许出现的全部条目（README / CHANGELOG / LICENSE 可随包发布）。 */
 export const ALLOWED_FILES = Object.freeze([
   ...REQUIRED_FILES,
+  'assets',
   'README.md',
   'README.en.md',
   'CHANGELOG.md',

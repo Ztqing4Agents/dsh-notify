@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "description": "Native OS desktop notifications for DeepSeek Harness - preserves DSH's native app icon, single-leader multi-window dedupe, and plugin-page settings.",
+  "icon": "assets/icon.svg",
   "license": "MIT",
   "author": {
     "name": "Ztqing"
@@ -29,6 +30,7 @@
     "client.js",
     "lib",
     "locale",
+    "assets",
     "cordis.patch.yml",
     "README.md",
     "README.en.md",

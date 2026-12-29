@@ -23,7 +23,7 @@ import {
 
 const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-const EXPECTED_FILES = ['index.js', 'client.js', 'lib', 'locale', 'cordis.patch.yml', 'README.md', 'README.en.md', 'CHANGELOG.md'];
+const EXPECTED_FILES = ['index.js', 'client.js', 'lib', 'locale', 'assets', 'cordis.patch.yml', 'README.md', 'README.en.md', 'CHANGELOG.md'];
 
 /**
  * Run the vendored official docs gate against a root and parse its JSON report.
@@ -172,7 +172,8 @@ test('package.json: strict files whitelist, prepublishOnly chain and the release
   assert.deepEqual(pkg.files, EXPECTED_FILES);
   assert.deepEqual(checkFilesWhitelist(pkg.files), []);
   assert.deepEqual([...REQUIRED_FILES], ['index.js', 'client.js', 'lib', 'locale', 'cordis.patch.yml']);
-  for (const allowed of ['README.md', 'README.en.md', 'CHANGELOG.md']) assert.ok(ALLOWED_FILES.includes(allowed));
+  for (const allowed of ['assets', 'README.md', 'README.en.md', 'CHANGELOG.md']) assert.ok(ALLOWED_FILES.includes(allowed));
+  assert.deepEqual(checkFilesWhitelist([...REQUIRED_FILES, 'assets']), [], 'assets is optional and whitelisted');
   for (const bad of ['test', 'scripts', 'docs', 'node_modules', '.github', '*.tgz', 'secret.txt']) {
     assert.ok(!pkg.files.includes(bad), `files must not contain ${bad}`);
   }

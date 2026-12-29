@@ -59,7 +59,7 @@
 ## 版本与发布门禁
 
 **`scripts/check-version.mjs`**（`prepublishOnly` 最后一关）断言：`version` 合法 semver；HEAD 有 `v*` tag 时须含 `v<version>`；`engines.dsh` 与 `peerRange` 一致、`supportedHosts` 在区间内且含 `developmentHost`；每个 `vX.Y.Z` tag 有 `docs/releases/<tag>.md` 与 `CHANGELOG.md` 的 `## [<version>]`；
-`files` 严格白名单（`index.js`、`client.js`、`lib`、`locale`、`cordis.patch.yml` 必选，可加 README / CHANGELOG / LICENSE，无开发目录 / 通配 / `*.tgz`）；预发布要求 `npm_config_tag=beta`；包名 `@ztqing4agents/dsh-notify`。
+`files` 严格白名单（`index.js`、`client.js`、`lib`、`locale`、`cordis.patch.yml` 必选，可加 `assets`（插件图标，`package.json` 的 `icon` 指向其中 SVG，宿主读成 data URI 渲染，因此图标须自着色、不得依赖 `currentColor`）、README / CHANGELOG / LICENSE，无开发目录 / 通配 / `*.tgz`）；预发布要求 `npm_config_tag=beta`；包名 `@ztqing4agents/dsh-notify`。
 
 **`scripts/release-body.mjs`**（`npm run release:body`）：`releaseBodyOf(docText)` 去掉 `docs/releases/<tag>.md` 首行 `# vX.Y.Z` 与紧随空行，保留正文、清理末尾空行并以单个换行结束；`versionOfTag(tag)` 只接受 `vX.Y.Z`（可带预发布后缀）；CLI 在非法 tag、缺文件或空正文时非零退出。
 
