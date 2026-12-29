@@ -2,7 +2,7 @@
   "name": "@ztqing4agents/dsh-notify",
   "version": "0.1.0",
   "type": "module",
-  "description": "Native desktop notifications for DeepSeek Harness — Host half (long-poll event stream, pessimistic state tracker, atomic settings store) and native Client half (single-leader delivery, attention gate, settings page, session context-menu mute, diagnostics).",
+  "description": "Native OS desktop notifications for DeepSeek Harness — preserves DSH's native app icon, single-leader multi-window dedupe, and plugin-page settings.",
   "license": "MIT",
   "author": {
     "name": "Ztqing"
@@ -72,8 +72,7 @@
         "@deepseek-ai/dsh-client-ui-session",
         "@deepseek-ai/dsh-client-ui-workspace",
         "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-renderer",
-        "@deepseek-ai/dsh-client-ui-settings"
+        "@deepseek-ai/dsh-client-ui-renderer"
       ]
     }
   },
