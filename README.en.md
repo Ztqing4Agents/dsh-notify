@@ -27,10 +27,10 @@ Native OS desktop notifications for DeepSeek Harness - preserves DSH's native ap
 ### From npm (DSH Desktop)
 
 1. Open DSH Desktop → **Plugins** → **Add plugin**, enter `@ztqing4agents/dsh-notify` and follow the prompt.
-2. Fully quit and reopen DSH Desktop so the plugin loads with the profile.
+2. Fully quit and reopen DSH Desktop so the plugin loads with the desktop configuration.
 3. Open **Plugins → `@ztqing4agents/dsh-notify` → Settings**, make sure the master switch is on, send a test notification from **Quick tests** and allow notifications for DeepSeek Harness when the OS asks.
 
-The DSH Desktop profile is managed by the Electron client; do not operate it with command-line tools.
+The DSH Desktop configuration is managed by the Electron client; do not operate it with command-line tools.
 
 ### From a local directory or tarball
 
@@ -42,13 +42,13 @@ Run `npm install`, `npm run build` and `npm pack` in the repository root, then p
 
 | Kind | Trigger | Content |
 | --- | --- | --- |
-| Approval `approval` | A tool call awaits approval, or a question request not folded into a tool call | Tool name and reason (cleaned single-line text) |
-| Choice `choice` | A question with options, or a request mentioning `plan-review` | Text of the first question |
-| Input `input` | A question that needs free-form input | Text of the first question |
-| Completed `completed` | A turn ends with completion, or a Goal becomes complete | Session title and a snippet of the last reply (when available) |
-| Failed `failed` | A turn ends with an error, max tokens or blocked, or a Goal becomes blocked | Error message or blocking reason |
+| Approval | A tool call awaits approval, or a question request not folded into a tool call | Tool name and reason (cleaned single-line text) |
+| Choice | A question with options, or a request mentioning `plan-review` | Text of the first question |
+| Input | A question that needs free-form input | Text of the first question |
+| Completed | A turn ends with completion, or a Goal becomes complete | Session title and a snippet of the last reply (when available) |
+| Failed | A turn ends with an error, max tokens or blocked, or a Goal becomes blocked | Error message or blocking reason |
 
-Burst folding: the first `completed` is shown immediately and opens a 2-second window; later completions inside the window are folded into one "N sessions completed" summary. With burst folding off every completion is shown individually. Approval, choice, input and failed notices are never delayed or folded.
+Burst folding: the first completed reply is shown immediately and opens a 2-second window; later completions inside the window are folded into one "N sessions completed" summary. With burst folding off every completion is shown individually. Approval, choice, input and failed notices are never delayed or folded.
 
 ### Plugins → `@ztqing4agents/dsh-notify` → Settings
 
