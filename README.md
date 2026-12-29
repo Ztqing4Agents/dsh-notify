@@ -2,6 +2,8 @@
 
 **简体中文** | [English](README.en.md) | [Changelog](CHANGELOG.md)
 
+[![npm package](https://img.shields.io/npm/v/%40ztqing4agents%2Fdsh-notify?label=npm%20package)](https://www.npmjs.com/package/@ztqing4agents/dsh-notify) [![npm downloads](https://img.shields.io/npm/dt/%40ztqing4agents%2Fdsh-notify?label=npm%20downloads)](https://www.npmjs.com/package/@ztqing4agents/dsh-notify) [![DSH](https://img.shields.io/badge/DSH-0.4.x-4B6EF5)](#兼容性) ![Node](https://img.shields.io/badge/Node-%3E%3D20-339933) [![license](https://img.shields.io/github/license/Ztqing4Agents/dsh-notify)](LICENSE)
+
 为 DeepSeek Harness（DSH）提供原生桌面通知的插件：当对话需要审批工具调用、回答问题，或后台回合结束时，通过操作系统通知提醒，并在点击后回到对应会话。
 
 ## 核心特性
@@ -79,6 +81,13 @@ DSH Desktop 的桌面配置由 Electron 客户端管理，不要用命令行工�
 
 本地开发执行 `npm install`、`npm run build`、`npm test`；完整命令与门禁见 [AGENTS.md](AGENTS.md)，契约文档见 [architecture.md](docs/contracts/architecture.md)，宿主实测依据见 [host-baseline-notes.md](docs/reference/host-baseline-notes.md)。
 
-## 许可证
+## 相关推荐
+
+同作者维护的 DeepSeek Harness 生态插件与工程技能：
+
+- **[dsh-skill-panel](https://github.com/Ztqing4Agents/dsh-skill-panel)**（`@ztqing4agents/dsh-skill-panel`）—— 与原生「插件」面板体验一致的 DSH 技能管理插件，统一管理内置、本地与 SkillHub 市场技能。
+- **[dev-docs-standards](https://skillhub.cn/skills/indiv-ztqing/dev-docs-standards)**（[GitHub 源码](https://github.com/Ztqing4Agents/Skills/tree/skill/dev-docs-standards)）—— 面向开发文档的标准化编写与门禁规范技能，本项目自身的文档体系即基于该规范构建；安装 `dsh-skill-panel` 后可在「发现」中直接检索安装。
+
+## 开源协议
 
 本项目基于 [MIT](LICENSE) 协议开源。

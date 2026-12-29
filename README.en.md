@@ -2,6 +2,8 @@
 
 **English** | [简体中文](README.md) | [Changelog](CHANGELOG.md)
 
+[![npm package](https://img.shields.io/npm/v/%40ztqing4agents%2Fdsh-notify?label=npm%20package)](https://www.npmjs.com/package/@ztqing4agents/dsh-notify) [![npm downloads](https://img.shields.io/npm/dt/%40ztqing4agents%2Fdsh-notify?label=npm%20downloads)](https://www.npmjs.com/package/@ztqing4agents/dsh-notify) [![DSH](https://img.shields.io/badge/DSH-0.4.x-4B6EF5)](#compatibility) ![Node](https://img.shields.io/badge/Node-%3E%3D20-339933) [![license](https://img.shields.io/github/license/Ztqing4Agents/dsh-notify)](LICENSE)
+
 Native OS desktop notifications for DeepSeek Harness - preserves DSH's native app icon, single-leader multi-window dedupe, and plugin-page settings.
 
 ## Features
@@ -78,6 +80,13 @@ By default completed notices are shown only when the window is blurred or idle. 
 ## Local development
 
 For local development run `npm install`, `npm run build` and `npm test`; see [AGENTS.md](AGENTS.md) for the full command list and gates, [architecture.md](docs/contracts/architecture.md) for the contracts, and [host-baseline-notes.md](docs/reference/host-baseline-notes.md) for host findings.
+
+## Related projects
+
+DeepSeek Harness plugins and engineering skills maintained by the same author:
+
+- **[dsh-skill-panel](https://github.com/Ztqing4Agents/dsh-skill-panel)** (`@ztqing4agents/dsh-skill-panel`) — a DSH skill manager matching the native Plugins panel for built-in, local, and SkillHub skills.
+- **[dev-docs-standards](https://skillhub.cn/skills/indiv-ztqing/dev-docs-standards)** ([GitHub source](https://github.com/Ztqing4Agents/Skills/tree/skill/dev-docs-standards)) — a standardized writing and gate guide for development docs, used to build and check this repository's documentation; searchable and installable from **Discover** in `dsh-skill-panel`.
 
 ## License
 
