@@ -91,10 +91,10 @@ Promise 结算时以 `answered` 结算 token，`signal` 中止或 `next()` 拒�
 - **`completed` 补全**：非合成 `completed` 发布前用 `sessionQuery.readTitle` 与 `readSurface` 读取标题与最后一条助手文本，预算 `ENRICH_TIMEOUT_MS`；超时按已有 `detail` 发布（通常为空）。等待期间同会话有更新效果（代际号变化）则丢弃迟到的 `completed`；高优先级不等待。
 - **摘要清洗**：`cleanMarkdown` 去掉标题 / 强调 / 行内代码 / 代码围栏 / 链接 / 引用与列表标记，折叠空白并截断到 `SNIPPET_MAX_CHARS`；会话标题再经 `cleanMarkdown(…, 120)`。
 
-## 菜单栏视图与动作文件（`$DSH_HOME/dsh-notify/`）
+## 菜单栏视图（`$DSH_HOME/dsh-notify/`）
 
 - `menubar-view.json`（Host 原子写）：`{ ts, count, statusKey: 'none'|'some'|'many', countText, items: [{ sessionId, title, kind }], paused, canMarkAll, i18n: { none, some, many, unknownSession, item, itemAria, markAll, openApp, pause, resume, quit, kinds: { approval, choice, input, completed, failed } } }`；`countText` 为 `''` / `' N'` / `' 99+'`；`privacyMode` 时 `items[].title` 为空串；写入节流 200 ms、原子替换。
-- `menubar-action.json`（助手原子写）：`{ id, action }`，`action` 为 `show-app` / `open:<sessionId>` / `mark-all-read` / `toggle-enabled`；退出前再写 `{ id, quit: true }`。Host 按 `id` 去重，只处理一次；未知动作或畸形 JSON 被忽略。
+- 助手 → Host 没有动作文件：点击与菜单动作以 stdout 单行 JSON 上报（`{"action":"<key>"}`，`action` 为 `show-app` / `open:<sessionId>` / `mark-all-read` / `toggle-enabled`），Host 按行解析、未知动作或畸形行忽略。
 
 ## Presence / Test / Health 契约
 

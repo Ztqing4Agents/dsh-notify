@@ -233,7 +233,7 @@ async function readTrailingLog(sources, sessionId, limit) {
  *
  * @param {HostContext} ctx - host plugin context carrying webServer / agents / sessions / logger / effect / on.
  * @param {{dshHome?: string}} [config] - plugin config.
- * @param {{enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number, focus?: import('./lib/focus.js').FocusService, platform?: string, menubar?: {spawnImpl?: import('./lib/menubar.js').SpawnImpl, helperPath?: string, osascriptPath?: string, openPath?: string, throttleMs?: number, stopGraceMs?: number, maxRetries?: number, retryBackoffMs?: number, actionPollMs?: number}}} [options] - internal test seam (timings, focus service, platform, menubar spawn overrides); the host never passes it.
+ * @param {{enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number, focus?: import('./lib/focus.js').FocusService, platform?: string, menubar?: {spawnImpl?: import('./lib/menubar.js').SpawnImpl, helperPath?: string, osascriptPath?: string, openPath?: string, throttleMs?: number, maxRetries?: number, retryBackoffMs?: number}}} [options] - internal test seam (timings, focus service, platform, menubar spawn overrides); the host never passes it.
  * @returns {void}
  */
 export function apply(ctx, config, options) {
@@ -648,10 +648,8 @@ export function apply(ctx, config, options) {
     ...(menubarOptions.osascriptPath !== undefined ? { osascriptPath: menubarOptions.osascriptPath } : {}),
     ...(menubarOptions.openPath !== undefined ? { openPath: menubarOptions.openPath } : {}),
     ...(menubarOptions.throttleMs !== undefined ? { throttleMs: menubarOptions.throttleMs } : {}),
-    ...(menubarOptions.stopGraceMs !== undefined ? { stopGraceMs: menubarOptions.stopGraceMs } : {}),
     ...(menubarOptions.maxRetries !== undefined ? { maxRetries: menubarOptions.maxRetries } : {}),
     ...(menubarOptions.retryBackoffMs !== undefined ? { retryBackoffMs: menubarOptions.retryBackoffMs } : {}),
-    ...(menubarOptions.actionPollMs !== undefined ? { actionPollMs: menubarOptions.actionPollMs } : {}),
     unreadLedger,
     queue,
     toggleEnabled: async () => {

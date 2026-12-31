@@ -73,11 +73,12 @@ BroadcastChannel('dsh-notify-bus')：state / notification-shown / notification-w
 
 ## macOS 菜单栏助手生命周期
 
-`index.js` 在 `createRoutes` 之后创建 `lib/menubar.js` 的控制器：仅 `platform === 'darwin'` 且 `settings.menubarEnabled === true` 时拉起子进程，其余情况完全不 spawn。子进程命令为 `/usr/bin/osascript -l JavaScript <assets/menubar-darwin.js> <view.json> <hostPid>`，view 文件在 `$DSH_HOME/dsh-notify/menubar-view.json`，动作回传文件为同目录 `menubar-action.json`。
+`index.js` 在 `createRoutes` 之后创建 `lib/menubar.js` 的控制器：仅 `platform === 'darwin'` 且 `settings.menubarEnabled === true` 时拉起子进程，其余情况完全不 spawn。子进程命令为 `/usr/bin/osascript -l JavaScript <assets/menubar-darwin.js> <view.json> <hostPid>`（`stdio: ['ignore','pipe','pipe']`），view 文件在 `$DSH_HOME/dsh-notify/menubar-view.json`。
 
-- Host → 助手：`view.json` 以 `writeFileAtomic` 原子替换（临时文件 + `rename`），`rename` 遇 `EPERM` / `EBUSY` 时短线性退避重试最多 3 次（`VIEW_WRITE_RETRIES`），仍失败则记 warn 等下次刷新；写入按 200 ms 节流合并，只落最新快照；全部文案（状态行、菜单项、类型标签）由 `lib/menubar.js` 从 `locale/{zh,en}.json` 生成并随 `privacyMode` 置空标题。
-- 助手 → Host：助手把 `{ id, action }` 写入 `menubar-action.json`（临时文件 + 移动）；Host 用 `fs.watchFile`（150 ms）读取并按 `id` 去重，分发四个动作：`show-app`（`/usr/bin/open dsh://open`）、`open:<sessionId>`（`dsh://open` + `queue.focusSession()` 下发 `focus` 事件 + 清除该会话未读）、`mark-all-read`（清空账本）、`toggle-enabled`（经 settings store 翻转 `settings.enabled` 并广播 `settings` 事件）。
-- 防孤儿：助手每 500 ms 用 `$.kill(hostPid, 0)` 检查宿主存活，宿主消失即 `terminate`；`stop()` 先写 `{"quit": true}` 等待 1500 ms 优雅退出，超时再 `kill()`；`ctx.effect` 清理时 `dispose()` 立即 `kill()`。
+- Host → 助手：`view.json` 以 `writeFileAtomic` 原子替换（临时文件 + `rename`），写入按 200 ms 节流合并，只落最新快照；失败记 warn 等下次刷新。全部文案（状态行、菜单项、类型标签）由 `lib/menubar.js` 从 `locale/{zh,en}.json` 生成并随 `privacyMode` 置空标题。
+- 助手 → Host：助手每完成一个点击/菜单动作就向 stdout 写一行 JSON（`{"action":"<key>"}` 后跟换行）；Host 用 readline 逐行解析并分发四个动作：`show-app`（`/usr/bin/open dsh://open`）、`open:<sessionId>`（`dsh://open` + `queue.focusSession()` 下发 `focus` 事件 + 清除该会话未读）、`mark-all-read`（清空账本）、`toggle-enabled`（经 settings store 翻转 `settings.enabled` 并广播 `settings` 事件）。stderr 按块截断记入 warn，不静默吞掉 JXA 报错。
+- 交互：状态栏按钮不常驻菜单——左键直接 `show-app`，右键（或 Control + 左键）用 `popUpStatusItemMenu` 弹菜单；菜单项通过 `representedObject` 携带动作键；状态项使用内联的官方鲸鱼轮廓（`NSBezierPath` 渲染 1x/2x template `NSImage`），浅/深色菜单栏自动反色。
+- 防孤儿：助手用 `app.run()` 原生事件循环，NSTimer 每 500 ms 用 `$.kill(hostPid, 0)` 检查宿主存活，宿主消失即 `terminate`；`stop()` / `dispose()` 直接 `kill('SIGTERM')`。
 - 异常退出：线性退避重启，最多 5 次后熔断降级（记录 `menubar_crashed` 故障意图），此后不再 spawn；`code 0` 的正常退出不算崩溃。
 
 ## 宿主槽位接线与样式注入
@@ -90,7 +91,7 @@ Client 的 `apply(ctx)` 创建运行时、注入样式，再通过 `ctx.slots.in
 
 | 层 | 位置 | 说明 |
 | --- | --- | --- |
-| 纯函数 | `test/unit/*` | tracker、notices、unread、menubar、snippet、settings-store、focus、loopback、http；时钟 / 定时器与 spawn / fs / watcher 注入 |
+| 纯函数 | `test/unit/*` | tracker、notices、unread、menubar、snippet、settings-store、focus、loopback、http；时钟 / 定时器与 spawn / fs 注入 |
 | 路由 | `test/routes/*` | 临时 `DSH_HOME` + 假请求：守卫顺序、405、Long-Poll 挂起与唤醒、settings 原子写、补全与回填 |
 | 客户端 | `test/client/*` | `renderToStaticMarkup` SSR 组件树；runtime / transport / delivery 单测直接 import `.ts` |
 | 契约 | `test/contracts/*` | bundle 与 CSS 契约、文档与发布门禁、`host-drift` 分级、`check-version` 与 `release-body` |

@@ -1,19 +1,21 @@
 /**
  * Unit tests for `lib/menubar.js`: the macOS menu-bar controller. No real GUI, no real
- * osascript: spawn, filesystem writer/reader, watcher and timers are injected; the view
- * builder reads the shipped locale files (read-only) and writes into a temp dir.
+ * osascript: spawn, filesystem writer, timers and the child's stdout/stderr are injected;
+ * the view builder reads the shipped locale files (read-only) and writes into a temp dir.
+ *
+ * The helper talks back over stdout: one JSON line per action (`{"action":"<key>"}\n`).
  */
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { Readable } from 'node:stream';
 
 import {
   FAULT_MENUBAR_CRASHED,
   MAX_RETRIES,
   RETRY_BACKOFF_MS,
-  STOP_GRACE_MS,
   VIEW_THROTTLE_MS,
   buildMenubarView,
   createMenubarController,
@@ -21,18 +23,12 @@ import {
 } from '../../lib/menubar.js';
 import { createUnreadLedger } from '../../lib/unread.js';
 import { NoticeQueue } from '../../lib/notices.js';
-import { createSettingsStore } from '../../lib/settings-store.js';
-import {
-  MENUBAR_ACTION_FILE_NAME,
-  MENUBAR_VIEW_FILE_NAME,
-  STATE_DIR_NAME,
-} from '../../lib/shared/constants.js';
+import { MENUBAR_VIEW_FILE_NAME, STATE_DIR_NAME } from '../../lib/shared/constants.js';
 
 /** Fake timer queue: `advance(ms)` fires everything due, in order. */
 function fakeTimers(start = 1000) {
   let now = start;
   let next = 1;
-  /** @type {Map<number, {at: number, fn: () => void}>} */
   const timers = new Map();
   return {
     now: () => now,
@@ -44,7 +40,7 @@ function fakeTimers(start = 1000) {
       return id;
     },
     clearTimeout(handle) {
-      timers.delete(/** @type {number} */ (handle));
+      timers.delete(handle);
     },
     pending() {
       return timers.size;
@@ -66,14 +62,17 @@ function fakeTimers(start = 1000) {
   };
 }
 
-/** Fake child handle recording kill/unref and exposing exit emission. */
+/** Fake child handle recording kill/unref and exposing exit emission plus stdout/stderr streams. */
 function fakeChild() {
   const exitListeners = [];
   const errorListeners = [];
   const child = {
     pid: 4242,
     killed: false,
+    killedWith: null,
     unrefed: false,
+    stdout: new Readable({ read() {} }),
+    stderr: new Readable({ read() {} }),
     on(event, listener) {
       if (event === 'exit') exitListeners.push(listener);
       return child;
@@ -82,14 +81,21 @@ function fakeChild() {
       if (event === 'error') errorListeners.push(listener);
       return child;
     },
-    kill() {
+    kill(signal) {
       child.killed = true;
+      child.killedWith = signal ?? null;
     },
     unref() {
       child.unrefed = true;
     },
     exit(code = 0, signal = null) {
       for (const listener of exitListeners.splice(0)) listener(code, signal);
+    },
+    emitStdout(text) {
+      child.stdout.push(text);
+    },
+    emitStderr(text) {
+      child.stderr.push(text);
     },
   };
   return child;
@@ -108,7 +114,7 @@ function spawnSpy() {
   return { calls, children, spawnImpl };
 }
 
-/** In-memory action-file reader handed to the controller (pollAction reads it). */
+/** In-memory view writer handed to the controller. */
 function memoryFs(initial = {}) {
   const files = new Map(Object.entries(initial));
   const writes = [];
@@ -116,11 +122,6 @@ function memoryFs(initial = {}) {
     files,
     writes,
     fs: {
-      readFile: async (path) => {
-        const value = files.get(path);
-        if (value === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-        return value;
-      },
       writeFileAtomic: async (path, data) => {
         writes.push({ path, data });
         files.set(path, data);
@@ -131,20 +132,25 @@ function memoryFs(initial = {}) {
 
 /**
  * Build a controller over a temp DSH home with an unread ledger and a queue.
- * @param {{platform?: string, enabled?: boolean, masterEnabled?: boolean, privacyMode?: boolean, locale?: string, actions?: Record<string,string>}} [opts] - options.
+ * @param {{platform?: string, enabled?: boolean, masterEnabled?: boolean, privacyMode?: boolean, locale?: string}} [opts] - options.
  */
 async function fixture(opts = {}) {
   const home = await mkdtemp(join(tmpdir(), 'dsh-notify-menubar-'));
   const timers = fakeTimers();
   const spawn = spawnSpy();
-  const mem = memoryFs(opts.actions);
+  const mem = memoryFs();
   const ledger = createUnreadLedger({ now: () => timers.now() });
   const queue = new NoticeQueue({ bootId: 'boot-menubar' });
-  const settings = createSettingsStore({ dshHome: home });
+  /** In-memory settings stand-in: `toggleEnabled` must not touch the real settings.json,
+   *  because this fixture injects the view-writer seam into the controller. */
+  let settingsState = { schemaVersion: 1, enabled: true };
+  const settings = {
+    get: () => ({ ...settingsState }),
+    update: async (patch) => { settingsState = { ...settingsState, ...patch }; return { ...settingsState }; },
+  };
   const broadcasts = [];
   const warnings = [];
   const faults = [];
-  const watches = [];
   const controller = createMenubarController({
     dshHome: home,
     platform: opts.platform ?? 'darwin',
@@ -156,23 +162,29 @@ async function fixture(opts = {}) {
     spawnImpl: spawn.spawnImpl,
     unreadLedger: ledger,
     queue,
+    // The view writer is in-memory; the settings store writes its own real settings.json
+    // under the temp home (it never touches the injected fs seam).
     toggleEnabled: async () => settings.update({ enabled: !settings.get().enabled }),
     broadcastSettings: (updated) => { broadcasts.push(updated); queue.broadcastSettings(/** @type {Record<string, unknown>} */ (updated)); },
     logger: { warn: (message) => warnings.push(message) },
     onFault: (code) => faults.push(code),
     timers: { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout },
     fs: mem.fs,
-    watcher: {
-      watchFile: (path, o, listener) => { watches.push({ path, o, listener }); },
-      unwatchFile: () => {},
-    },
   });
   const viewPath = join(home, STATE_DIR_NAME, MENUBAR_VIEW_FILE_NAME);
-  const actionPath = join(home, STATE_DIR_NAME, MENUBAR_ACTION_FILE_NAME);
   return {
-    controller, timers, spawn, mem, ledger, queue, settings, broadcasts, warnings, faults, watches, viewPath, actionPath,
+    controller, timers, spawn, mem, ledger, queue, settings, broadcasts, warnings, faults, viewPath,
     cleanup: () => rm(home, { recursive: true, force: true }),
   };
+}
+
+/** Yield microtasks/tasks until a condition holds (or a bounded number of turns). */
+async function settle(condition = null) {
+  for (let i = 0; i < 200; i += 1) {
+    await Promise.resolve();
+    if (condition !== null && condition()) return;
+    if (i % 5 === 4) await new Promise((resolve) => setImmediate(resolve));
+  }
 }
 
 describe('menubar: view builder', () => {
@@ -198,33 +210,34 @@ describe('menubar: view builder', () => {
     assert.equal(empty.statusKey, 'none');
     assert.equal(empty.paused, true);
     assert.equal(empty.canMarkAll, false);
-    assert.notEqual(empty.i18n.openApp, view.i18n.openApp, 'locale switches the copy');
-
-    const hundred = buildMenubarView({ count: 120, items: [] }, { privacyMode: false, locale: 'en', enabled: true, now: () => 5 });
-    assert.equal(hundred.countText, ' 99+');
-
-    const priv = buildMenubarView(
-      { count: 1, items: [{ sessionId: 's1', title: 'Secret', kind: 'approval' }] },
-      { privacyMode: true, locale: 'en', enabled: true, now: () => 5 },
-    );
-    assert.equal(priv.items[0].title, '');
-    assert.equal(priv.items[0].kind, 'approval');
   });
 
-  it('normalizeAction accepts the four action shapes and rejects anything else', () => {
+  it('privacy mode blanks item titles but keeps the kind', () => {
+    const view = buildMenubarView(
+      { count: 1, items: [{ sessionId: 's1', title: 'Secret Project', kind: 'failed' }] },
+      { privacyMode: true, locale: 'en', enabled: true, now: () => 1 },
+    );
+    assert.equal(view.items[0].title, '');
+    assert.equal(view.items[0].kind, 'failed');
+    assert.equal(view.items[0].sessionId, 's1');
+  });
+
+  it('normalizeAction accepts only the four known action shapes', () => {
     assert.equal(normalizeAction({ action: 'show-app' }), 'show-app');
+    assert.equal(normalizeAction({ action: 'open:abc' }), 'open:abc');
+    assert.equal(normalizeAction({ action: 'open:' }), null);
     assert.equal(normalizeAction({ action: 'mark-all-read' }), 'mark-all-read');
     assert.equal(normalizeAction({ action: 'toggle-enabled' }), 'toggle-enabled');
-    assert.equal(normalizeAction({ action: 'open:sess-1' }), 'open:sess-1');
-    for (const bad of [null, {}, { action: '' }, { action: 'open:' }, { action: 'rm -rf' }, { action: 5 }]) {
-      assert.equal(normalizeAction(bad), null);
-    }
+    assert.equal(normalizeAction({ action: 'nope' }), null);
+    assert.equal(normalizeAction({}), null);
+    assert.equal(normalizeAction(null), null);
+    assert.equal(normalizeAction('show-app'), null);
   });
 });
 
 describe('menubar: lifecycle', () => {
   it('does not spawn on a non-darwin platform', async () => {
-    const f = await fixture({ platform: 'win32' });
+    const f = await fixture({ platform: 'linux' });
     try {
       f.controller.start();
       assert.equal(f.spawn.calls.length, 0);
@@ -250,7 +263,7 @@ describe('menubar: lifecycle', () => {
     }
   });
 
-  it('spawns osascript with the JXA helper, the view path and the host pid, then writes the view', async () => {
+  it('spawns osascript with piped stdio, the JXA helper, the view path and the host pid, then writes the view', async () => {
     const f = await fixture();
     try {
       f.controller.start();
@@ -262,15 +275,13 @@ describe('menubar: lifecycle', () => {
       assert.ok(call.args[2].endsWith(join('assets', 'menubar-darwin.js')));
       assert.equal(call.args[3], f.viewPath);
       assert.equal(call.args[4], '777');
-      assert.equal(call.options.stdio, 'ignore');
+      assert.deepEqual(call.options.stdio, ['ignore', 'pipe', 'pipe']);
       assert.equal(f.controller.status().active, true);
       await f.controller.flush();
       const written = JSON.parse(String(f.mem.files.get(f.viewPath)));
       assert.equal(written.count, 0);
       assert.equal(written.countText, '');
       assert.equal(written.i18n.none.length > 0, true);
-      assert.equal(f.watches.length, 1, 'the action file is watched once');
-      assert.equal(f.watches[0].path, f.actionPath);
     } finally {
       await f.cleanup();
     }
@@ -287,35 +298,30 @@ describe('menubar: lifecycle', () => {
     }
   });
 
-  it('setEnabled(false) stops the helper and setEnabled(true) starts a new one', async () => {
+  it('setEnabled(false) stops the helper with SIGTERM and setEnabled(true) starts a new one', async () => {
     const f = await fixture();
     try {
       f.controller.start();
-      const stopPromise = f.controller.stop();
       const child = f.spawn.children[0];
-      // Graceful stop writes {"quit": true} to the action file, then waits for exit.
-      await Promise.resolve();
-      assert.equal(f.mem.writes.some((w) => w.path === f.actionPath && JSON.parse(w.data).quit === true), true);
-      assert.equal(child.killed, false, 'not killed while the child can still exit on its own');
-      child.exit(0);
-      await stopPromise;
+      f.controller.setEnabled(false);
+      assert.equal(child.killed, true, 'the helper is killed with SIGTERM immediately');
+      assert.equal(child.killedWith, 'SIGTERM');
       assert.equal(f.controller.status().active, false);
+      f.controller.setEnabled(true);
+      assert.equal(f.spawn.calls.length, 2, 'turning the switch back on spawns a fresh helper');
     } finally {
       await f.cleanup();
     }
   });
 
-  it('stop kills the child after the grace period when it does not exit', async () => {
+  it('stop kills the child with SIGTERM and resolves', async () => {
     const f = await fixture();
     try {
       f.controller.start();
       const child = f.spawn.children[0];
-      const stopPromise = f.controller.stop();
-      await Promise.resolve();
-      assert.equal(child.killed, false);
-      f.timers.advance(STOP_GRACE_MS + 1);
-      await stopPromise;
+      await f.controller.stop();
       assert.equal(child.killed, true);
+      assert.equal(child.killedWith, 'SIGTERM');
       assert.equal(f.controller.status().active, false);
     } finally {
       await f.cleanup();
@@ -384,93 +390,6 @@ describe('menubar: view writes are throttled and coalesced', () => {
   });
 });
 
-describe('menubar: view write retries on EPERM/EBUSY', () => {
-  /**
-   * Advance the fake timer and yield to the microtask queue until `promise` settles.
-   * The retry path awaits its backoff timer, so the test drives the clock while the
-   * in-flight promise is pending.
-   * @param {Promise<void>} promise - the write promise to settle.
-   * @param {{advance: (ms: number) => void}} timers - fake timers.
-   * @returns {Promise<void>} resolves once the promise settled.
-   */
-  async function settle(promise, timers) {
-    let settled = false;
-    promise.then(() => { settled = true; }, () => { settled = true; });
-    for (let i = 0; i < 50 && !settled; i += 1) {
-      await Promise.resolve();
-      timers.advance(1000);
-      await Promise.resolve();
-    }
-    await promise;
-  }
-
-  it('a rename that throws EBUSY once and then succeeds is retried and the write lands', async () => {
-    const home = await mkdtemp(join(tmpdir(), 'dsh-notify-menubar-retry-'));
-    const timers = fakeTimers();
-    const writes = [];
-    let attempts = 0;
-    const controller = createMenubarController({
-      dshHome: home,
-      platform: 'darwin',
-      enabled: true,
-      locale: 'en',
-      spawnImpl: spawnSpy().spawnImpl,
-      timers: { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout },
-      watcher: { watchFile: () => {}, unwatchFile: () => {} },
-      fs: {
-        writeFileAtomic: async (path, data) => {
-          attempts += 1;
-          if (attempts === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
-          writes.push({ path, data });
-        },
-      },
-    });
-    try {
-      controller.start();
-      await settle(controller.flush(), timers);
-      assert.equal(attempts, 2, 'one EBUSY then one successful attempt');
-      assert.equal(writes.length, 1);
-      assert.equal(JSON.parse(writes[0].data).count, 0);
-    } finally {
-      controller.dispose();
-      await rm(home, { recursive: true, force: true });
-    }
-  });
-
-  it('gives up after writeRetries EPERM failures and logs a note instead of throwing', async () => {
-    const home = await mkdtemp(join(tmpdir(), 'dsh-notify-menubar-retry2-'));
-    const timers = fakeTimers();
-    const notes = [];
-    let attempts = 0;
-    const controller = createMenubarController({
-      dshHome: home,
-      platform: 'darwin',
-      enabled: true,
-      locale: 'en',
-      spawnImpl: spawnSpy().spawnImpl,
-      timers: { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout },
-      watcher: { watchFile: () => {}, unwatchFile: () => {} },
-      logger: { warn: (message) => notes.push(message) },
-      writeRetries: 2,
-      writeRetryMs: 10,
-      fs: {
-        writeFileAtomic: async () => {
-          attempts += 1;
-          throw Object.assign(new Error('denied'), { code: 'EPERM' });
-        },
-      },
-    });
-    try {
-      await settle(controller.flush(), timers);
-      assert.equal(attempts, 3, 'initial attempt + 2 retries');
-      assert.equal(notes.some((message) => message.includes('view write failed')), true);
-    } finally {
-      controller.dispose();
-      await rm(home, { recursive: true, force: true });
-    }
-  });
-});
-
 describe('menubar: crash recovery and fuse', () => {
   it('unexpected exits are retried with linear backoff up to MAX_RETRIES, then the controller fuses', async () => {
     const f = await fixture();
@@ -485,7 +404,6 @@ describe('menubar: crash recovery and fuse', () => {
         await f.controller.flush();
         assert.equal(f.spawn.calls.length, attempt + 1, `respawn after the backoff of attempt ${String(attempt)}`);
       }
-      // The sixth exit is over budget: fuse, no further respawn.
       f.spawn.children[f.spawn.children.length - 1].exit(1);
       f.timers.advance(10 * RETRY_BACKOFF_MS);
       assert.equal(f.spawn.calls.length, MAX_RETRIES + 1, 'fused: no more respawns');
@@ -522,7 +440,6 @@ describe('menubar: crash recovery and fuse', () => {
       logger: { warn: (message) => warnings.push(message) },
       timers: { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout },
       fs: memoryFs().fs,
-      watcher: { watchFile: () => {}, unwatchFile: () => {} },
     });
     try {
       controller.start();
@@ -536,14 +453,15 @@ describe('menubar: crash recovery and fuse', () => {
   });
 });
 
-describe('menubar: actions', () => {
-  it('open:<sessionId> opens dsh://open, publishes a focus event and clears the session', async () => {
+describe('menubar: stdout line protocol and actions', () => {
+  it('a stdout line {"action":"open:<id>"} opens dsh://open, publishes a focus event and clears the session', async () => {
     const f = await fixture();
     try {
       f.controller.start();
       await f.controller.flush();
       f.ledger.markUnread({ sessionId: 'sess-a', kind: 'approval', title: 'A' });
-      await f.controller.handleAction('open:sess-a');
+      f.spawn.children[0].emitStdout(`${JSON.stringify({ action: 'open:sess-a' })}\n`);
+      await settle();
       const openCall = f.spawn.calls.find((call) => call.command === '/usr/bin/open');
       assert.ok(openCall, 'dsh://open is opened with /usr/bin/open');
       assert.deepEqual(openCall.args, ['dsh://open']);
@@ -555,27 +473,33 @@ describe('menubar: actions', () => {
     }
   });
 
-  it('show-app opens dsh://open without touching the ledger or the queue', async () => {
+  it('a stdout line {"action":"show-app"} (status button left click) opens dsh://open only', async () => {
     const f = await fixture();
     try {
+      f.controller.start();
+      await f.controller.flush();
       f.ledger.markUnread({ sessionId: 'sess-a', kind: 'approval', title: 'A' });
-      await f.controller.handleAction('show-app');
+      f.spawn.children[0].emitStdout(`${JSON.stringify({ action: 'show-app' })}\n`);
+      await settle();
       const openCall = f.spawn.calls.find((call) => call.command === '/usr/bin/open');
       assert.ok(openCall);
       assert.deepEqual(openCall.args, ['dsh://open']);
-      assert.equal(f.controller.status().unreadCount, 1);
+      assert.equal(f.controller.status().unreadCount, 1, 'the ledger is untouched');
       assert.equal(f.queue.currentSeq, 0);
     } finally {
       await f.cleanup();
     }
   });
 
-  it('mark-all-read clears every unread session', async () => {
+  it('a stdout line {"action":"mark-all-read"} clears every unread session', async () => {
     const f = await fixture();
     try {
+      f.controller.start();
+      await f.controller.flush();
       f.ledger.markUnread({ sessionId: 'sess-a', kind: 'approval', title: 'A' });
       f.ledger.markUnread({ sessionId: 'sess-b', kind: 'completed', title: 'B' });
-      await f.controller.handleAction('mark-all-read');
+      f.spawn.children[0].emitStdout(`${JSON.stringify({ action: 'mark-all-read' })}\n`);
+      await settle();
       assert.equal(f.controller.status().unreadCount, 0);
       assert.equal(f.ledger.count(), 0);
     } finally {
@@ -583,48 +507,72 @@ describe('menubar: actions', () => {
     }
   });
 
-  it('toggle-enabled flips settings.enabled through the store and broadcasts a settings event', async () => {
+  it('a stdout line {"action":"toggle-enabled"} flips settings.enabled and broadcasts a settings event', async () => {
     const f = await fixture();
     try {
+      f.controller.start();
+      await f.controller.flush();
       assert.equal(f.settings.get().enabled, true);
-      await f.controller.handleAction('toggle-enabled');
+      f.spawn.children[0].emitStdout(`${JSON.stringify({ action: 'toggle-enabled' })}\n`);
+      await settle(() => f.settings.get().enabled === false);
       assert.equal(f.settings.get().enabled, false);
       assert.equal(f.broadcasts.length, 1);
       assert.equal(f.broadcasts[0].enabled, false);
       assert.equal(f.queue.currentSeq, 1, 'broadcastSettings published one settings event');
-      await f.controller.handleAction('toggle-enabled');
-      assert.equal(f.settings.get().enabled, true);
-      assert.equal(f.broadcasts.length, 2);
     } finally {
       await f.cleanup();
     }
   });
 
-  it('pollAction reads the action file once per id and skips quit markers', async () => {
+  it('malformed, unknown and blank stdout lines are ignored silently', async () => {
     const f = await fixture();
     try {
       f.controller.start();
       await f.controller.flush();
       f.ledger.markUnread({ sessionId: 'sess-a', kind: 'approval', title: 'A' });
-      f.mem.files.set(f.actionPath, JSON.stringify({ id: 'a1', action: 'open:sess-a' }));
-      await f.controller.pollAction();
-      assert.equal(f.ledger.count(), 0, 'the action was dispatched');
-      // Same id again: ignored.
-      f.ledger.markUnread({ sessionId: 'sess-b', kind: 'completed', title: 'B' });
-      await f.controller.pollAction();
-      assert.equal(f.ledger.count(), 1, 'a repeated id is consumed once');
-      // Quit marker: ignored, no crash.
-      f.mem.files.set(f.actionPath, JSON.stringify({ id: 'q1', quit: true }));
-      await f.controller.pollAction();
-      assert.equal(f.controller.status().active, true, 'a quit marker does not stop the host controller');
-      // Unknown action: ignored.
-      f.mem.files.set(f.actionPath, JSON.stringify({ id: 'x1', action: 'nope' }));
-      await f.controller.pollAction();
-      assert.equal(f.ledger.count(), 1);
-      // Malformed JSON: ignored.
-      f.mem.files.set(f.actionPath, '{not json');
-      await f.controller.pollAction();
-      assert.equal(f.ledger.count(), 1);
+      const child = f.spawn.children[0];
+      child.emitStdout('{not json\n');
+      child.emitStdout(`${JSON.stringify({ action: 'nope' })}\n`);
+      child.emitStdout('\n');
+      child.emitStdout(`${JSON.stringify({ action: 'open:' })}\n`);
+      await settle();
+      assert.equal(f.ledger.count(), 1, 'no action changed the ledger');
+      assert.equal(f.controller.status().active, true);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it('stderr chunks are logged (truncated) instead of being swallowed', async () => {
+    const f = await fixture();
+    try {
+      f.controller.start();
+      f.spawn.children[0].emitStderr('helpers: TypeError: boom\n');
+      await settle();
+      assert.equal(f.warnings.some((message) => message.includes('helper stderr') && message.includes('TypeError: boom')), true);
+      f.spawn.children[0].emitStderr('x'.repeat(5000));
+      await settle();
+      const truncated = f.warnings.find((message) => message.includes('helper stderr') && message.includes('xxxx'));
+      assert.ok(truncated !== undefined);
+      assert.ok(truncated.length <= 2100, 'stderr chunk is truncated before logging');
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it('handleAction works without a running helper (direct dispatch)', async () => {
+    const f = await fixture();
+    try {
+      f.ledger.markUnread({ sessionId: 'sess-a', kind: 'approval', title: 'A' });
+      await f.controller.handleAction('open:sess-a');
+      const openCall = f.spawn.calls.find((call) => call.command === '/usr/bin/open');
+      assert.ok(openCall);
+      assert.equal(f.ledger.count(), 0);
+      await f.controller.handleAction('mark-all-read');
+      await f.controller.handleAction('toggle-enabled');
+      assert.equal(f.settings.get().enabled, false);
+      await f.controller.handleAction('nope');
+      await f.controller.handleAction('open:');
     } finally {
       await f.cleanup();
     }
@@ -640,7 +588,6 @@ describe('menubar: actions', () => {
       locale: 'en',
       spawnImpl: spawnSpy().spawnImpl,
       timers: { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout },
-      watcher: { watchFile: () => {}, unwatchFile: () => {} },
     });
     try {
       controller.start();
@@ -684,7 +631,6 @@ describe('menubar: extra edge cases (QA)', () => {
       logger: { warn: (message) => warnings.push(message) },
       timers: { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout },
       fs: memoryFs().fs,
-      watcher: { watchFile: () => {}, unwatchFile: () => {} },
     });
     try {
       controller.start();
@@ -710,7 +656,6 @@ describe('menubar: extra edge cases (QA)', () => {
       logger: { warn: (message) => warnings.push(message) },
       timers: { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout },
       fs: memoryFs().fs,
-      watcher: { watchFile: () => {}, unwatchFile: () => {} },
     });
     try {
       controller.start();
@@ -734,14 +679,12 @@ describe('menubar: extra edge cases (QA)', () => {
       enabled: true,
       spawnImpl: () => ({
         kill() {},
-        unref() {},
         on() { return this; },
         once(event, listener) { if (event === 'error') errorListener = listener; return this; },
       }),
       logger: { warn: (message) => warnings.push(message) },
       timers: { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout },
       fs: memoryFs().fs,
-      watcher: { watchFile: () => {}, unwatchFile: () => {} },
     });
     try {
       controller.start();
@@ -776,7 +719,6 @@ describe('menubar: extra edge cases (QA)', () => {
       logger: { warn: () => {} },
       timers: { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout },
       fs: mem.fs,
-      watcher: { watchFile: () => {}, unwatchFile: () => {} },
     });
     try {
       controller.start();

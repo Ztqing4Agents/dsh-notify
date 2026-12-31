@@ -99,18 +99,14 @@ describe('unread ledger: recording', () => {
 });
 
 describe('unread ledger: clearing rules', () => {
-  it('clearPending settles a blocking entry and keeps it as a finished outcome until focus', () => {
+  it('clearPending drops a blocking entry with no attached outcome (no ghost unread)', () => {
     const { ledger } = clocked();
     ledger.markUnread({ sessionId: 's1', kind: 'approval', title: 'Build' });
     assert.equal(ledger.clearPending('s1'), true);
-    const entry = ledger.get('s1');
-    assert.equal(entry?.hasPending, false);
-    assert.equal(entry?.finished, true);
-    assert.equal(entry?.kind, 'completed');
-    assert.equal(ledger.count(), 1);
-    assert.equal(ledger.clearPending('s1'), false, 'a finished entry is not a pending one');
-    assert.equal(ledger.clearOnFocus('s1'), 0);
+    assert.equal(ledger.get('s1'), undefined, 'the entry is deleted, not retagged to completed');
     assert.equal(ledger.count(), 0);
+    assert.equal(ledger.clearPending('s1'), false, 'a removed entry is a no-op');
+    assert.equal(ledger.clearOnFocus('s1'), 0);
   });
 
   it('a completed outcome already attached to a blocking session stays unread after the pending item settles', () => {
@@ -137,12 +133,17 @@ describe('unread ledger: clearing rules', () => {
     assert.equal(ledger.count(), 1);
   });
 
-  it('clearOnReturn settles the pending part (keepOnReturn off) but retains finished outcomes', () => {
+  it('clearOnReturn drops a blocking entry with no attached outcome and keeps an attached one', () => {
     const { ledger } = clocked();
     ledger.markUnread({ sessionId: 's1', kind: 'choice', title: '' });
     assert.equal(ledger.clearOnReturn('s1'), true);
-    assert.equal(ledger.get('s1')?.hasPending, false);
-    assert.equal(ledger.get('s1')?.kind, 'completed');
+    assert.equal(ledger.get('s1'), undefined, 'no attached outcome: the entry is deleted');
+    assert.equal(ledger.count(), 0);
+    ledger.markUnread({ sessionId: 's2', kind: 'input', title: '' });
+    ledger.markUnread({ sessionId: 's2', kind: 'completed', title: '' });
+    assert.equal(ledger.clearOnReturn('s2'), true);
+    assert.equal(ledger.get('s2')?.kind, 'completed');
+    assert.equal(ledger.get('s2')?.hasPending, false);
     assert.equal(ledger.count(), 1);
   });
 
@@ -160,7 +161,9 @@ describe('unread ledger: clearing rules', () => {
     ledger.markUnread({ sessionId: 's1', kind: 'approval', title: '' });
     assert.equal(ledger.clearFinished('s1'), false, 'a pending entry is not a finished outcome');
     assert.equal(ledger.count(), 1);
-    ledger.clearPending('s1');
+    ledger.markUnread({ sessionId: 's1', kind: 'completed', title: '' });
+    assert.equal(ledger.clearPending('s1'), true, 'the attached outcome becomes the unread kind');
+    assert.equal(ledger.get('s1')?.kind, 'completed');
     assert.equal(ledger.clearFinished('s1'), true);
     assert.equal(ledger.count(), 0);
   });

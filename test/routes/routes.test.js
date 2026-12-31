@@ -932,7 +932,7 @@ describe('routes: unread ledger and the menu-bar health field', () => {
       children.push(child);
       return child;
     };
-    const h = await startRoutes({ menubar: { spawnImpl, throttleMs: 0, stopGraceMs: 5 } });
+    const h = await startRoutes({ menubar: { spawnImpl, throttleMs: 0 } });
     try {
       if (process.platform === 'darwin') {
         assert.equal(spawnCalls.length, 1, 'menubarEnabled defaults to true on darwin: the helper starts once');
@@ -941,7 +941,7 @@ describe('routes: unread ledger and the menu-bar health field', () => {
         assert.equal(off.status, 200);
         assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.enabled, false);
         await new Promise((resolve) => setTimeout(resolve, 30));
-        assert.equal(children[0].killed, true, 'turning the switch off stops the helper (quit grace expires, then kill)');
+        assert.equal(children[0].killed, true, 'turning the switch off kills the helper with SIGTERM');
         const on = await call(h.base, 'POST', ROUTES.settings, { body: { menubarEnabled: true } });
         assert.equal(on.status, 200);
         assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.enabled, true);
@@ -980,7 +980,7 @@ describe('routes: unread ledger and the menu-bar health field', () => {
     }
   });
 
-  it('user-questions/request and agent/disposed settle the pending part; completed outcomes survive until focus', async () => {
+  it('agent/disposed drops a pending-only entry; an attached completed outcome survives until focus', async () => {
     const h = await isolated();
     try {
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
@@ -989,8 +989,16 @@ describe('routes: unread ledger and the menu-bar health field', () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
       disposed?.({ agent: { id: 'sess-x', session: { header: { id: 'sess-x' } } } });
       await new Promise((resolve) => setTimeout(resolve, 30));
-      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 'disposed settles the pending kind into a finished outcome');
-      await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w4', focused: true, activeSessionId: 'sess-x' } });
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0, 'no attached completed/failed: the settled pending entry is removed');
+      // A completed notice attached while an approval is pending survives the settle.
+      sessionEvent?.({ id: 'sess-y', header: { id: 'sess-y' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap7', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      sessionEvent?.({ id: 'sess-y', header: { id: 'sess-y' } }, { type: 'turn/end', seq: 2, time: 1, data: { turn: 1, reason: { kind: 'completed' } } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      disposed?.({ agent: { id: 'sess-y', session: { header: { id: 'sess-y' } } } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 'the attached completed outcome keeps the session unread');
+      await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w4', focused: true, activeSessionId: 'sess-y' } });
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0);
     } finally {
       await h.dispose();
@@ -1004,7 +1012,7 @@ describe('routes: unread ledger clearing edge cases', () => {
    * @returns {Promise<Awaited<ReturnType<typeof startRoutes>>>} isolated harness.
    */
   async function isolated() {
-    return startRoutes({ menubar: { spawnImpl: () => ({ kill() {}, unref() {}, on() { return this; }, once() { return this; } }), throttleMs: 0, stopGraceMs: 5 } });
+    return startRoutes({ menubar: { spawnImpl: () => ({ kill() {}, unref() {}, on() { return this; }, once() { return this; } }), throttleMs: 0 } });
   }
 
   it('POST /presence focused + keepOnReturn=true keeps a pending blocking entry unread, but clears a finished outcome', async () => {

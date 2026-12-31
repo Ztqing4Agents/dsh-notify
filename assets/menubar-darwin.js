@@ -5,32 +5,171 @@
  *   /usr/bin/osascript -l JavaScript assets/menubar-darwin.js <view.json> <hostPid>
  *
  * Copy is NEVER hardcoded here: every label and status text comes from view.json, which
- * the Host rewrites atomically (temp file + rename) from locale/{zh,en}.json. The helper
- * polls the view file's mtime+size every 500 ms, redraws only when it changed, checks
- * that the Host process is still alive, and quits when the Host writes {"quit": true}
- * to the action file or disappears.
+ * the Host rewrites atomically (temp file + rename) from locale/{zh,en}.json. A repeating
+ * NSTimer (0.5 s, common run-loop modes) checks the view file's mtime+size and redraws
+ * only when it changed, and checks that the Host process is still alive.
  *
- * Menu actions are handed back to the Host by writing `menubar-action.json` next to the
- * view file: the Host polls that file with fs.watchFile and dispatches each new `id`
- * once. A quit marker ({id, quit: true}) is also written just before exit so a stale
- * action never replays after a restart.
+ * Interaction: the status item button has no persistent menu. A left click raises the
+ * DSH window (`show-app`); a right click (or Control + left click) pops the menu with
+ * `popUpStatusItemMenu`. Menu actions are reported back to the Host as one JSON line
+ * on stdout: `{"action":"<action>"}\n`.
  *
  * Bridge notes (verified on macOS 26 / JavaScriptCore on this machine):
  *   - `ObjC.import('AppKit')` and `ObjC.import('objc')` are required before `$.NS…`.
  *   - one-argument initialisers cannot be reached through `.method(...)`; JXA exposes
  *     `NSMenuItem.alloc.initWithTitleActionKeyEquivalent(...)` instead.
  *   - the bridge does not surface void zero-argument selectors (`removeAllItems`), so
- *     the menu is emptied with `removeItemAtIndex(0)` and the run loop is stopped with a
- *     flag + explicit `NSApplication.terminate`.
- *   - menu items get a target through `objc_allocateClassPair` + `class_addMethod` with
- *     `imp_implementationWithBlock`; a selector string created with `.js` is mangled and
- *     the dispatch throws, so selectors are built with `NSSelectorFromString($('…'))`.
+ *     the menu is emptied with `removeItemAtIndex(0)`.
+ *   - menu items get a target through `ObjC.registerSubclass` (`superclass: 'NSObject'`,
+ *     `methods: { '<selector>': { types, implementation } }`) or class_addMethod; the
+ *     callback signature is `(self, cmd, sender)`.
+ *   - selectors are built with `NSSelectorFromString($('…'))`; a `.js` string is mangled
+ *     and the dispatch throws.
  *   - passing `null` to an ObjC reference parameter bridges to NSNull and throws; pass
  *     `$()` instead.
  *   - `$.kill` is not bridged; bind the C function first (`ObjC.bindFunction`).
  *
  * This file is an automation script, not an ES module: no import/export.
  */
+
+/**
+ * Official DSH whale mark silhouette (the client's `FISH_LOGO_PATH`, native viewBox
+ * 23.16 × 17.04), inlined as static numbers: the helper never reads the DSH install or
+ * app.asar at runtime.
+ */
+var WHALE_VIEWBOX = { width: 23.16, height: 17.04 };
+var WHALE_PATH = 'M22.9168 1.43018C22.6713 1.31018 22.5658 1.53918 22.4223 1.65519C22.3733 1.69269 22.3318 1.74169 22.2903 1.78669C21.9317 2.1697 21.5127 2.42121 20.9657 2.39121C20.1657 2.34621 19.4827 2.59771 18.8787 3.20973C18.7502 2.45521 18.3236 2.0047 17.6746 1.71569C17.3351 1.56568 16.9916 1.41518 16.7536 1.08867C16.5876 0.856163 16.5421 0.597155 16.4591 0.341647C16.4061 0.187643 16.3536 0.0301382 16.1761 0.00363739C15.9836 -0.0263635 15.9081 0.135141 15.8326 0.270145C15.5306 0.822162 15.4136 1.43018 15.4251 2.0462C15.4516 3.43174 16.0366 4.53527 17.1991 5.3203C17.3311 5.4103 17.3651 5.5003 17.3236 5.63181C17.2441 5.90231 17.1501 6.16482 17.0671 6.43533C17.0141 6.60784 16.9351 6.64584 16.7501 6.57033C16.1121 6.30383 15.5611 5.90931 15.074 5.4328C14.2475 4.63328 13.5 3.75075 12.568 3.05973C12.349 2.89822 12.13 2.74822 11.9034 2.60522C10.9524 1.68169 12.028 0.923165 12.277 0.833162C12.5375 0.739159 12.3675 0.41615 11.5259 0.42015C10.6844 0.42365 9.91439 0.705658 8.93286 1.08117C8.78935 1.13767 8.63835 1.17867 8.48384 1.21267C7.59332 1.04367 6.66829 1.00617 5.70226 1.11517C3.88321 1.31768 2.43016 2.1777 1.36213 3.64575C0.0790928 5.4103 -0.222916 7.41536 0.146595 9.50642C0.535106 11.7105 1.66014 13.535 3.38869 14.9616C5.18125 16.4406 7.24581 17.1657 9.60138 17.0266C11.0319 16.9441 12.6245 16.7526 14.421 15.2321C14.874 15.4576 15.3496 15.5476 16.1381 15.6151C16.7456 15.6716 17.3306 15.5851 17.7836 15.4911C18.4931 15.3411 18.4441 14.6841 18.1876 14.5636C16.1081 13.595 16.5646 13.9891 16.1496 13.67C17.2061 12.42 18.8202 10.1979 19.3182 7.17235C19.3672 6.83834 19.4297 6.36783 19.4222 6.09732C19.4182 5.93231 19.4562 5.86831 19.6447 5.84931C20.1657 5.78931 20.6712 5.64681 21.1357 5.3913C22.4833 4.65528 23.0268 3.44624 23.1548 1.9972C23.1738 1.77569 23.1508 1.54668 22.9168 1.43018ZM11.1749 14.4736C9.15936 12.889 8.18184 12.3675 7.77832 12.39C7.40081 12.4125 7.46881 12.8445 7.55182 13.126C7.63882 13.404 7.75182 13.5955 7.91033 13.8396C8.01983 14.0011 8.09533 14.2411 7.80083 14.4216C7.15181 14.8231 6.02327 14.2866 5.97027 14.2601C4.65673 13.4865 3.5587 12.4655 2.78467 11.069C2.03715 9.72493 1.60314 8.28289 1.53164 6.74384C1.51264 6.37233 1.62214 6.24082 1.99215 6.17332C2.47916 6.08332 2.98118 6.06432 3.46769 6.13582C5.52476 6.43633 7.27581 7.35586 8.74385 8.8129C9.58188 9.64243 10.2159 10.634 10.8689 11.6025C11.5634 12.631 12.3105 13.611 13.262 14.4146C13.598 14.6961 13.866 14.9101 14.1225 15.0681C13.349 15.1546 12.058 15.1731 11.1749 14.4746L11.1749 14.4736ZM12.141 8.25988C12.141 8.09488 12.273 7.96338 12.439 7.96338C12.4765 7.96338 12.5105 7.97088 12.541 7.98188C12.5825 7.99688 12.6205 8.01938 12.6505 8.05338C12.7035 8.10588 12.7335 8.18088 12.7335 8.25988C12.7335 8.42489 12.6015 8.55639 12.4355 8.55639C12.2695 8.55639 12.141 8.42489 12.141 8.25988ZM15.1415 9.79893C14.949 9.87793 14.7565 9.94544 14.5715 9.95294C14.2845 9.96794 13.9715 9.85143 13.8015 9.70893C13.5375 9.48742 13.3485 9.36342 13.2695 8.97691C13.2355 8.8119 13.2545 8.55639 13.2845 8.40989C13.3525 8.09438 13.277 7.89187 13.0545 7.70787C12.8735 7.55786 12.643 7.51636 12.39 7.51636C12.2955 7.51636 12.209 7.47486 12.1445 7.44136C12.039 7.38886 11.9519 7.25735 12.035 7.09585C12.0615 7.04335 12.19 6.91584 12.22 6.89334C12.5635 6.69784 12.9595 6.76184 13.326 6.90834C13.6655 7.04735 13.9225 7.30236 14.292 7.66287C14.6695 8.09838 14.7375 8.21838 14.9525 8.54539C15.1225 8.8009 15.277 9.06341 15.3831 9.36392C15.4471 9.55142 15.3641 9.70493 15.1415 9.79893Z';
+
+/**
+ * Parse SVG path data into `[x0,y0,c1x,c1y,c2x,c2y,x,y]` cubic segments. The official
+ * whale mark uses only absolute M/C/L/Z commands.
+ * @param {string} data - SVG path data.
+ * @returns {number[][]} cubic segments in path order.
+ */
+function parseWhalePath(data) {
+  var tokens = data.match(/[A-Za-z]|-?\d*\.?\d+(?:e[-+]?\d+)?/g) || [];
+  var segments = [];
+  var x = 0;
+  var y = 0;
+  var startX = 0;
+  var startY = 0;
+  var cmd = '';
+  var i = 0;
+  function num() {
+    return parseFloat(tokens[i++]);
+  }
+  while (i < tokens.length) {
+    if (/[A-Za-z]/.test(tokens[i])) cmd = tokens[i++];
+    if (cmd === 'M') {
+      x = num();
+      y = num();
+      startX = x;
+      startY = y;
+      cmd = 'L';
+    } else if (cmd === 'L') {
+      var lx = num();
+      var ly = num();
+      segments.push([x, y, x, y, lx, ly, lx, ly]);
+      x = lx;
+      y = ly;
+    } else if (cmd === 'C') {
+      var c1x = num();
+      var c1y = num();
+      var c2x = num();
+      var c2y = num();
+      var ex = num();
+      var ey = num();
+      segments.push([x, y, c1x, c1y, c2x, c2y, ex, ey]);
+      x = ex;
+      y = ey;
+    } else if (cmd === 'Z' || cmd === 'z') {
+      if (x !== startX || y !== startY) {
+        segments.push([x, y, x, y, startX, startY, startX, startY]);
+        x = startX;
+        y = startY;
+      }
+    } else {
+      break;
+    }
+  }
+  return segments;
+}
+
+/**
+ * Render the whale mark into one transparent NSBitmapImageRep of `px × px` pixels with a
+ * CoreGraphics bitmap context: `CGContextSetRGBFillColor` + `CGPath` are callable from
+ * JXA, while `NSColor.set` / `NSBezierPath.fill` are not surfaced by the bridge.
+ * @param {number[][]} segments - parsed cubic segments.
+ * @param {number} px - bitmap side in pixels.
+ * @returns {object|null} the bitmap image rep, or null when unavailable.
+ */
+function renderWhaleBitmap(segments, px) {
+  var cs = null;
+  var ctx = null;
+  var path = null;
+  var cgimg = null;
+  try {
+    cs = $.CGColorSpaceCreateDeviceRGB();
+    ctx = $.CGBitmapContextCreate(null, px, px, 8, px * 4, cs, $.kCGImageAlphaPremultipliedLast);
+    if (!ctx) return null;
+    $.CGContextSetRGBFillColor(ctx, 0, 0, 0, 1);
+    path = $.CGPathCreateMutable();
+    var scale = Math.min(px / WHALE_VIEWBOX.width, px / WHALE_VIEWBOX.height);
+    // CGContext has a bottom-left origin like NSBezierPath; flip Y so the SVG (top-left)
+    // silhouette reads upright in the template image.
+    var offsetY = (px - WHALE_VIEWBOX.height * scale) / 2;
+    var offsetX = (px - WHALE_VIEWBOX.width * scale) / 2;
+    var X = function (v) { return offsetX + v * scale; };
+    var Y = function (v) { return px - (offsetY + v * scale); };
+    for (var i = 0; i < segments.length; i += 1) {
+      var s = segments[i];
+      $.CGPathMoveToPoint(path, null, X(s[0]), Y(s[1]));
+      $.CGPathAddCurveToPoint(path, null, X(s[2]), Y(s[3]), X(s[4]), Y(s[5]), X(s[6]), Y(s[7]));
+    }
+    $.CGPathCloseSubpath(path);
+    $.CGContextAddPath(ctx, path);
+    $.CGContextFillPath(ctx);
+    cgimg = $.CGBitmapContextCreateImage(ctx);
+    if (!cgimg) return null;
+    var rep = $.NSBitmapImageRep.alloc.initWithCGImage(cgimg);
+    if (!rep || rep.isNil()) return null;
+    return rep;
+  } catch (e) {
+    return null;
+  } finally {
+    if (cgimg) $.CGImageRelease(cgimg);
+    if (path) $.CGPathRelease(path);
+    if (ctx) $.CGContextRelease(ctx);
+    if (cs) $.CGColorSpaceRelease(cs);
+  }
+}
+
+/**
+ * Build the 18 pt template image from one 1x and one 2x bitmap.
+ * @returns {object|null} the NSImage, or null when unavailable.
+ */
+function buildWhaleIcon() {
+  try {
+    var segments = parseWhalePath(WHALE_PATH);
+    var image = $.NSImage.alloc.initWithSize($.NSMakeSize(18, 18));
+    var oneX = renderWhaleBitmap(segments, 18);
+    var twoX = renderWhaleBitmap(segments, 36);
+    if (oneX !== null) {
+      oneX.size = $.NSMakeSize(18, 18);
+      image.addRepresentation(oneX);
+    }
+    if (twoX !== null) {
+      twoX.size = $.NSMakeSize(18, 18);
+      image.addRepresentation(twoX);
+    }
+    if (image.representations.count === 0) return null;
+    image.setTemplate(true);
+    return image;
+  } catch (e) {
+    return null;
+  }
+}
+
 /**
  * osascript entry point: JXA calls the top-level `run(args)` function with the script
  * arguments (not the `argv` global, which does not exist in osascript).
@@ -46,15 +185,10 @@ function run(args) {
   ObjC.import('AppKit');
   ObjC.import('objc');
 
-  var pathLib = $.NSString.stringWithString(viewPath).stringByDeletingLastPathComponent.js;
-  var actionPath = pathLib + '/menubar-action.json';
   var POLL_SECONDS = 0.5;
   var MAX_TITLE_CHARS = 60;
-  var actionCounter = 0;
-  var lastActionSeen = '';
   var lastKey = '';
   var signature = '';
-  var quitting = false;
   var menu = null;
 
   /** Bound C kill(pid, 0): 0 while the Host process exists. */
@@ -105,85 +239,69 @@ function run(args) {
     }
   }
 
-  /** Write one JSON payload into the action file atomically (temp + move). */
-  function writeActionFile(payload) {
+  /** Report one action back to the Host as a single JSON line on stdout. */
+  function report(action) {
     try {
-      var fm = $.NSFileManager.defaultManager;
-      var tmp = pathLib + '/.menubar-action.' + String($.NSProcessInfo.processInfo.processIdentifier.js) + '.tmp';
-      var text = JSON.stringify(payload);
-      var ok = $(text).writeToFileAtomicallyEncodingError($(tmp), false, $.NSUTF8StringEncoding, $());
-      if (!ok) return false;
-      fm.removeItemAtPathError($(actionPath), $());
-      fm.moveItemAtPathToPathError($(tmp), $(actionPath), $());
-      return true;
+      var line = JSON.stringify({ action: action }) + '\n';
+      var data = $(line).dataUsingEncoding($.NSUTF8StringEncoding);
+      $.NSFileHandle.fileHandleWithStandardOutput.writeData(data);
     } catch (e) {
-      return false;
+      // stdout is best-effort; the Host still owns the child lifetime
     }
-  }
-
-  function writeAction(action) {
-    actionCounter += 1;
-    return writeActionFile({ id: 'a' + Date.now() + '-' + actionCounter, action: action });
-  }
-
-  // ---- icon: the DSH Desktop app icon when installed, otherwise the system bell symbol
-  function resolveIcon() {
-    try {
-      var appUrl = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier($('com.deepseek.dsh'));
-      if (appUrl && !appUrl.isNil()) {
-        var fileIcon = $.NSWorkspace.sharedWorkspace.iconForFile(appUrl.path);
-        if (fileIcon && !fileIcon.isNil()) {
-          fileIcon.setSize($.NSMakeSize(18, 18));
-          fileIcon.setTemplate(false);
-          return fileIcon;
-        }
-      }
-    } catch (e) {
-      // fall through to the system symbol
-    }
-    try {
-      var symbol = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription($('bell.fill'), $(''));
-      if (symbol && !symbol.isNil()) {
-        symbol.setSize($.NSMakeSize(18, 18));
-        symbol.setTemplate(true);
-        return symbol;
-      }
-    } catch (e2) {
-      // no icon at all: the title-only item still works
-    }
-    return null;
   }
 
   var app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   var statusItem = $.NSStatusBar.systemStatusBar.statusItemWithLength($.NSVariableStatusItemLength);
   var button = statusItem.button;
-  var icon = resolveIcon();
+  var icon = buildWhaleIcon();
   if (icon !== null) {
     button.setImage(icon);
     button.setImagePosition($.NSImageLeft);
   }
 
-  /** One dispatch target class shared by every menu item (the item's tag names the action key). */
-  var targetClass = null;
-  function dispatchTarget() {
-    if (targetClass !== null) return targetClass;
-    var cls = $.objc_allocateClassPair($.objc_getClass('NSObject'), 'DshNotifyMenuTarget', 0);
-    $.class_addMethod(cls, $.NSSelectorFromString($('openAction:')), $.imp_implementationWithBlock(function (self, cmd, sender) {
-      try {
-        var key = String(sender.tag.js);
-        if (key !== '') writeAction(key);
-      } catch (e) {
-        // ignore
-      }
-    }), 'v@:@');
-    $.objc_registerClassPair(cls);
-    targetClass = $.class_createInstance(cls, 0);
-    return targetClass;
+  /** One shared dispatch target for the status button and every menu item. */
+  function createTarget() {
+    var targetClass = null;
+    return function () {
+      if (targetClass !== null) return targetClass;
+      var clickBlock = ObjC.block('v@@@', function (self, cmd, sender) {
+        try {
+          var ev = app.currentEvent;
+          var right = ev.type === $.NSEventTypeRightMouseUp || (ev.type === $.NSEventTypeLeftMouseUp && ev.modifierFlags & $.NSEventModifierFlagControl);
+          if (right) {
+            if (menu !== null) statusItem.popUpStatusItemMenu(menu);
+            return;
+          }
+          report('show-app');
+        } catch (e) {
+          // ignore
+        }
+      });
+      var menuBlock = ObjC.block('v@@@', function (self, cmd, sender) {
+        try {
+          var obj = sender.representedObject;
+          var key = obj && !obj.isNil() ? String(ObjC.unwrap(obj)) : '';
+          if (key !== '') report(key);
+        } catch (e) {
+          // ignore
+        }
+      });
+      var cls = $.objc_allocateClassPair($.objc_getClass('NSObject'), 'DshNotifyTarget', 0);
+      $.class_addMethod(cls, $.NSSelectorFromString($('statusItemClicked:')), $.imp_implementationWithBlock(clickBlock), 'v@:@');
+      $.class_addMethod(cls, $.NSSelectorFromString($('menuItemClicked:')), $.imp_implementationWithBlock(menuBlock), 'v@:@');
+      $.objc_registerClassPair(cls);
+      targetClass = $.class_createInstance(cls, 0);
+      return targetClass;
+    };
   }
 
-  var ACTION_TAGS = ['show-app', 'mark-all-read', 'toggle-enabled'];
-  var sessionTags = {};
+  var target = createTarget()();
+  var clickSelector = $.NSSelectorFromString($('statusItemClicked:'));
+  var menuSelector = $.NSSelectorFromString($('menuItemClicked:'));
+  button.setTarget(target);
+  button.setAction(clickSelector);
+  button.sendActionOn($.NSEventMaskLeftMouseUp | $.NSEventMaskRightMouseUp);
 
   function clearMenu() {
     if (menu === null) return;
@@ -194,14 +312,12 @@ function run(args) {
     }
   }
 
-  function addRow(title, actionKey, tag, enabled) {
-    var cell = $.NSMenuItem.alloc;
-    var item = cell.initWithTitleActionKeyEquivalent($(title), $.NSSelectorFromString($('openAction:')), $(''));
-    item.setTarget(dispatchTarget());
-    item.setTag(tag);
+  function addRow(title, actionKey, enabled) {
+    var item = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($(title), menuSelector, $(''));
+    item.setTarget(target);
+    item.setRepresentedObject($(actionKey));
     item.setEnabled(enabled);
     menu.addItem(item);
-    if (actionKey !== '') sessionTags[actionKey] = true;
     return item;
   }
 
@@ -220,27 +336,24 @@ function run(args) {
     if (menu === null) {
       menu = $.NSMenu.alloc.initWithTitle($(''));
       menu.setAutoenablesItems(false);
-      button.setMenu(menu);
     }
     clearMenu();
 
-    // 1) top read-only status line
+    // 1) top read-only status line: a disabled regular NSMenuItem (attributed title dims
+    //    to the system secondary colour on light and dark menu bars alike).
     var headerText = count <= 0 ? (i18n.none || '') : count === 1 ? (i18n.some || '') : (i18n.many || '').replace('{count}', String(count));
-    var headerCell = $.NSMenuItem.alloc;
-    var header = headerCell.initWithTitleActionKeyEquivalent($(headerText), null, $(''));
-    var field = $.NSTextField.alloc.initWithFrame($.NSMakeRect(0, 0, 260, 24));
-    field.setStringValue($(headerText));
-    field.setEditable(false);
-    field.setSelectable(false);
-    field.setBezeled(false);
-    field.setDrawsBackground(false);
-    field.setTextColor($.NSColor.labelColor);
-    field.setLineBreakMode($.NSLineBreakByTruncatingTail);
-    header.setView(field);
+    var header = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($(headerText), $(), $(''));
+    header.setEnabled(false);
+    try {
+      var attrs = $.NSMutableDictionary.alloc.init;
+      attrs.setObjectForKey($.NSFont.systemFontOfSize(13), $.NSFontAttributeName);
+      header.setAttributedTitle($.NSAttributedString.alloc.initWithStringAttributes($(headerText), attrs));
+    } catch (e) {
+      // plain title already set
+    }
     menu.addItem(header);
 
     // 2) unread sessions (at most 8, newest first)
-    sessionTags = {};
     for (var i = 0; i < items.length && i < 8; i += 1) {
       var entry = items[i] || {};
       var id = String(entry.sessionId || '');
@@ -249,27 +362,22 @@ function run(args) {
       if (title.length > MAX_TITLE_CHARS) title = title.slice(0, MAX_TITLE_CHARS - 1) + '\u2026';
       var kindLabel = kinds[entry.kind] || '';
       var label = (i18n.item || '{title}').replace('{title}', title).replace('{kind}', kindLabel);
-      sessionTags['open:' + id] = true;
-      addRow(label, 'open:' + id, 'open:' + id, true);
+      addRow(label, 'open:' + id, true);
     }
 
     // 3) separator
     menu.addItem($.NSMenuItem.separatorItem);
 
     // 4) actions
-    addRow(i18n.openApp || '', 'show-app', 'show-app', true);
-    addRow(i18n.markAll || '', 'mark-all-read', 'mark-all-read', count > 0);
-    addRow(v.paused === true ? (i18n.resume || '') : (i18n.pause || ''), 'toggle-enabled', 'toggle-enabled', true);
-
-    // Re-install the menu so the status button shows the rebuilt items.
-    button.setMenu(menu);
+    addRow(i18n.openApp || '', 'show-app', true);
+    addRow(i18n.markAll || '', 'mark-all-read', count > 0);
+    addRow(v.paused === true ? (i18n.resume || '') : (i18n.pause || ''), 'toggle-enabled', true);
   }
 
-  /** Hand over any action the menu item tagged with a session key. */
+  /** Timer tick: Host liveness + view change. */
   function pollOnce() {
-    if (quitting) return;
     if (!processAlive(hostPid)) {
-      quitting = true;
+      app.terminate($());
       return;
     }
     var key = statKey(viewPath);
@@ -278,18 +386,10 @@ function run(args) {
       var parsed = parseJson(readText(viewPath));
       if (parsed !== null) applyView(parsed);
     }
-    var action = parseJson(readText(actionPath));
-    if (action !== null) {
-      var aid = typeof action.id === 'string' ? action.id : '';
-      if (aid !== '' && aid !== lastActionSeen) {
-        lastActionSeen = aid;
-        if (action.quit === true) quitting = true;
-      }
-    }
   }
 
-  // First paint: wait for the Host's initial view (it writes it right after spawn), then
-  // fall back to an empty bar so the item always appears.
+  // First paint: the Host writes the view right after spawn; fall back to an empty bar
+  // so the item always appears (the timer picks the real view up on its first tick).
   var initial = parseJson(readText(viewPath));
   if (initial !== null) {
     applyView(initial);
@@ -297,37 +397,12 @@ function run(args) {
   } else {
     applyView({ count: 0, items: [], i18n: {}, countText: '' });
   }
-  // Wait asynchronously for the first view if it was not there yet.
-  var bootDeadline = Date.now() + 10000;
-  if (initial === null) {
-    for (var w = 0; w < 20 && Date.now() < bootDeadline; w += 1) {
-      var early = parseJson(readText(viewPath));
-      if (early !== null) {
-        applyView(early);
-        lastKey = statKey(viewPath);
-        break;
-      }
-      $.NSRunLoop.mainRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.25));
-      var pending = parseJson(readText(actionPath));
-      if (pending !== null && pending.quit === true) {
-        quitting = true;
-        break;
-      }
-    }
-  }
 
-  // The tick is driven by a repeating timer on the main run loop: it only updates the
-  // loop (mtime check + liveness), never calls terminate; the loop below owns exiting.
   var timer = $.NSTimer.timerWithTimeIntervalRepeatsBlock(POLL_SECONDS, true, function () {
     pollOnce();
   });
-  $.NSRunLoop.mainRunLoop.addTimerForMode(timer, $.NSDefaultRunLoopMode);
+  $.NSRunLoop.mainRunLoop.addTimerForMode(timer, $.NSRunLoopCommonModes);
 
-  while (!quitting) {
-    $.NSRunLoop.mainRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(POLL_SECONDS));
-  }
-
-  writeActionFile({ id: 'q' + Date.now(), quit: true });
-  app.terminate($());
+  app.run();
   return '';
 }
