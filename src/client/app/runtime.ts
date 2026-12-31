@@ -35,6 +35,7 @@ import type {
   HostCtxLike,
   LeaderRole,
   Locale,
+  MenubarStatus,
   NavigatorLike,
   NotificationCtor,
   PermissionState,
@@ -127,6 +128,8 @@ export interface RuntimeState {
   compatHint: string | null;
   /** Consecutive structural anomalies observed on the wire (reset by a valid event). */
   malformedEvents: number;
+  /** macOS menu-bar badge status reported by /health, or null when the Host has none. */
+  menubar: MenubarStatus | null;
 }
 
 /** Injectable dependencies of the runtime (all optional except `ctx`). */
@@ -380,6 +383,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   let supportedHosts: readonly string[] = [];
   let compatHint: string | null = null;
   let malformedEvents = 0;
+  let menubar: MenubarStatus | null = null;
   const listeners = new Set<() => void>();
 
   let localeTag = options.locale ?? detectLocale(hostLocale(ctx), navigatorLanguage(nav()));
@@ -535,6 +539,12 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       applyBadge();
       bus.post({ type: 'notification-withdrawn', key: event.key, reason: event.reason });
       publishState();
+    } else if (event.kind === 'focus') {
+      // The menu bar's "open a session" action: the Host raised the window; this window
+      // switches to the requested session through the same handler a notification click
+      // uses (focus, openSession, focus assist).
+      resetMalformed();
+      clickHandler.onClick(event.sessionId);
     } else {
       const next = normalizeSettings(event.settings);
       if (next === null) {
@@ -725,6 +735,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     supportedHosts: [...supportedHosts],
     compatHint,
     malformedEvents,
+    menubar,
   });
 
   const getSnapshot = (): RuntimeState => {
@@ -818,6 +829,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
         pendingCount = health.pendingCount;
         hostVersion = health.hostVersion ?? null;
         supportedHosts = [...(health.supportedHosts ?? [])];
+        menubar = health.menubar ?? null;
         refreshCompatHint();
         applyBadge();
         publishState();

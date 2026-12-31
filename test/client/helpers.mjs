@@ -26,6 +26,7 @@ export function makeSettings(patch = {}) {
     badgeEnabled: true,
     muteSubagents: true,
     mutedSessionIds: [],
+    menubarEnabled: true,
     ...patch,
     events: { approval: true, choice: true, input: true, failed: true, completed: true, burst: true, ...(patch.events ?? {}) },
   };

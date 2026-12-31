@@ -157,8 +157,50 @@ describe('focus: Windows without the Desktop shell does nothing', () => {
   });
 });
 
+describe('focus: macOS opens dsh://open with /usr/bin/open', () => {
+  it('spawns /usr/bin/open dsh://open detached and unrefs it (desktop or not)', () => {
+    for (const desktop of [true, false]) {
+      const spy = spawnSpy();
+      const service = createFocusService({ platform: 'darwin', desktop, env: WIN_ENV, spawnImpl: spy.spawnImpl });
+      assert.deepEqual(service.raise(), { ok: true, platform: 'darwin', desktop, raised: true, method: 'dsh-url' });
+      assert.equal(spy.calls.length, 1);
+      const call = spy.calls[0];
+      assert.equal(call.command, '/usr/bin/open');
+      assert.deepEqual(call.args, ['dsh://open']);
+      assert.equal(call.options.detached, true);
+      assert.equal(call.options.stdio, 'ignore');
+      assert.equal(call.options.env, WIN_ENV, 'the environment is passed through untouched');
+      assert.equal(spy.unrefs(), 1);
+    }
+  });
+
+  it('a spawn failure is reported as spawn-failed with method dsh-url and logged', () => {
+    const warnings = [];
+    const service = createFocusService({
+      platform: 'darwin',
+      desktop: true,
+      spawnImpl: () => { throw new Error('ENOENT'); },
+      logger: { warn: (message) => warnings.push(message) },
+    });
+    assert.deepEqual(service.raise(), { ok: true, platform: 'darwin', desktop: true, raised: false, method: 'dsh-url', reason: 'spawn-failed' });
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /open dsh:\/\/ spawn failed/);
+    for (const child of [null, undefined, {}]) {
+      const s = createFocusService({ platform: 'darwin', desktop: true, spawnImpl: () => child });
+      assert.deepEqual(s.raise(), { ok: true, platform: 'darwin', desktop: true, raised: false, method: 'dsh-url', reason: 'spawn-failed' });
+    }
+  });
+
+  it('injects the open tool path for tests', () => {
+    const spy = spawnSpy();
+    const service = createFocusService({ platform: 'darwin', desktop: true, openBin: '/opt/fake/open', spawnImpl: spy.spawnImpl });
+    assert.equal(service.raise().raised, true);
+    assert.equal(spy.calls[0].command, '/opt/fake/open');
+  });
+});
+
 describe('focus: every other platform is a renderer-only no-op', () => {
-  for (const platform of ['darwin', 'linux', 'freebsd']) {
+  for (const platform of ['linux', 'freebsd']) {
     for (const desktop of [true, false]) {
       it(`${platform} (desktop=${String(desktop)}) returns renderer-only and never spawns`, () => {
         const spy = spawnSpy();
@@ -183,6 +225,10 @@ describe('focus: defaults', () => {
     if (process.platform === 'win32') {
       assert.equal(result.method, 'none');
       assert.equal(result.reason, 'not-desktop');
+    } else if (process.platform === 'darwin') {
+      assert.equal(result.raised, false, 'the default spawnImpl would start /usr/bin/open; an empty openBin fails to spawn');
+      assert.equal(result.method, 'dsh-url');
+      assert.equal(result.reason, 'spawn-failed');
     } else {
       assert.equal(result.method, 'renderer');
       assert.equal(result.reason, 'renderer-only');

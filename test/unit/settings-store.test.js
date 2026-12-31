@@ -45,6 +45,7 @@ describe('settings defaults and schema', () => {
       badgeEnabled: true,
       muteSubagents: true,
       mutedSessionIds: [],
+      menubarEnabled: true,
     });
     assert.equal(SCHEMA_VERSION, 1);
     assert.equal(DEFAULT_SETTINGS.schemaVersion, 1);
@@ -421,6 +422,59 @@ describe('write lock and atomic writer', () => {
       await writeFileAtomic(target, 'new');
       assert.equal(readFileSync(target, 'utf8'), 'new');
       assert.deepEqual(readdirSync(home), ['data.json']);
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
+describe('settings: menubarEnabled (backward-compatible addition)', () => {
+  it('defaults to true and accepts true/false', () => {
+    assert.equal(defaultSettings().menubarEnabled, true);
+    assert.equal(DEFAULT_SETTINGS.menubarEnabled, true);
+    assert.equal(validateSettings({ ...defaultSettings(), menubarEnabled: false }).ok, true);
+    assert.equal(validateSettings({ ...defaultSettings(), menubarEnabled: true }).ok, true);
+  });
+
+  it('rejects non-boolean menubarEnabled', () => {
+    for (const bad of ['yes', 1, null, 0]) {
+      const res = validateSettings({ ...defaultSettings(), menubarEnabled: bad });
+      assert.equal(res.ok, false, String(bad));
+      assert.equal(res.path, 'menubarEnabled');
+      assert.match(res.message, /menubarEnabled: must be a boolean/);
+    }
+  });
+
+  it('a file written before menubarEnabled existed loads with the default true', async () => {
+    const { home, cleanup } = await tempHome();
+    try {
+      const store = createSettingsStore({ dshHome: home });
+      const legacy = { ...defaultSettings() };
+      delete legacy.menubarEnabled;
+      // Write through the store's own update then strip the key from disk to simulate an old build.
+      await store.update({ privacyMode: true });
+      const raw = JSON.parse(readFileSync(store.settingsPath, 'utf8'));
+      delete raw.menubarEnabled;
+      writeFileSync(store.settingsPath, `${JSON.stringify(raw, null, 2)}\n`);
+      const reloaded = createSettingsStore({ dshHome: home });
+      assert.equal(reloaded.get().menubarEnabled, true);
+      assert.equal(reloaded.get().privacyMode, true);
+      assert.deepEqual(reloaded.faults(), []);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('mergeSettings accepts a menubarEnabled patch and persists it atomically', async () => {
+    const { home, cleanup } = await tempHome();
+    try {
+      const store = createSettingsStore({ dshHome: home });
+      const updated = await store.update({ menubarEnabled: false });
+      assert.equal(updated.menubarEnabled, false);
+      assert.equal(JSON.parse(readFileSync(store.settingsPath, 'utf8')).menubarEnabled, false);
+      const back = await store.update({ menubarEnabled: true });
+      assert.equal(back.menubarEnabled, true);
+      await assert.rejects(() => store.update({ menubarEnabled: 'off' }), (error) => error.code === 'E_INVALID_SETTINGS');
     } finally {
       await cleanup();
     }

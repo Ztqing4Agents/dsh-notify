@@ -16,14 +16,16 @@
 
 导出点、`dsh.bundle.patch`、`dsh.client` 的 `platform: 'web'`、`immediately: true` 与四个宿主客户端 `inject` 包名都以 `package.json` 为真源。`cordis.patch.yml` 只有一条 `insert`：`id: dsh-notify`（内部短名，同时是路由前缀与 `$DSH_HOME` 下的状态目录名）、`name: '@ztqing4agents/dsh-notify'`。
 
-Host 入口导出 `name = 'dsh-notify'`、`inject = ['webServer', 'agents', 'sessions']`、`apply(ctx, config, options)` 与默认导出。`WeakSet<ctx>` 防止同一上下文重入；`options` 是测试缝（`enrichTimeoutMs`、`goalBackfillLimit`、`goalBackfillTimeoutMs`、`bodyTimeoutMs`、`focus`），宿主只传 `(ctx, config)`。订阅、路由与定时器挂在一次 `ctx.effect` 内，释放时逐一撤销并调用 `runtime.dispose()` 与 `queue.dispose()`。
+Host 入口导出 `name = 'dsh-notify'`、`inject = ['webServer', 'agents', 'sessions']`、`apply(ctx, config, options)` 与默认导出。`WeakSet<ctx>` 防止同一上下文重入；`options` 是测试缝（`enrichTimeoutMs`、`goalBackfillLimit`、`goalBackfillTimeoutMs`、`bodyTimeoutMs`、`focus`、`platform`、`menubar`），宿主只传 `(ctx, config)`。
+订阅、路由与定时器挂在一次 `ctx.effect` 内，释放时逐一撤销并调用 `menubar.dispose()`、`runtime.dispose()`、`queue.dispose()` 与 `unreadLedger.dispose()`。
 
 ## 模块边界与依赖方向
 
 | 模块 | 职责 | 依赖方向 |
 | --- | --- | --- |
 | `index.js` | 组合根：订阅宿主事件、装配 `SessionTracker` 与 `NoticeQueue`、`completed` 有界补全、Goal 重启回填、注入路由 | 只依赖 `lib/**` 与 `node:*` |
-| `lib/**` | `tracker` 状态机、`notices` 队列与环形缓冲、`snippet` 摘要清洗、`settings-store` 校验与原子写、`focus` 抬窗、`loopback` / `http` 请求围栏、`routes` 装配、`shared/*` 常量与写锁 | 只依赖 `node:*` 与彼此 |
+| `lib/**` | `tracker` 状态机、`notices` 队列与环形缓冲、`unread` 未读会话账本、`menubar` macOS 菜单栏控制器、`snippet` 摘要清洗、`settings-store` 校验与原子写、`focus` 抬窗、`loopback` / `http` 请求围栏、`routes` 装配、`shared/*` 常量与写锁 | 只依赖 `node:*` 与彼此 |
+| `assets/menubar-darwin.js` | macOS 菜单栏 JXA 助手（`osascript -l JavaScript` 解释执行，非 ES module，无编译产物）；文案全部来自 Host 写入的 `menubar-view.json` | 只经 `lib/menubar.js` 拉起 |
 | `src/client/app/**` | 组合根 `apply`、`createAppRuntime()`、`dispose()`、槽位注册、诊断全局 | 依赖 `domains/**`、`shared/**`、`host-shell/**` |
 | `src/client/domains/{transport,delivery,settings}/**` | 传输（leader、bus、long-poll）、投递（notifier、gate、audio、badge、click、formatter、watcher）、设置页与右键静音 | 三组领域互不 import 内部模块 |
 | `src/client/shared/**` | `api`、`validate`、`types`、`i18n`、`timeout`、`storage` | 无 domain 依赖 |
@@ -67,7 +69,16 @@ Client longpoll.ts（仅 Leader）──► runtime.ts handleEvent()
 BroadcastChannel('dsh-notify-bus')：state / notification-shown / notification-withdrawn / settings 扇出
 ```
 
-反向链路有两条：`POST /presence`（窗口焦点或当前会话变化时上报；`focused && activeSessionId && keepOnReturn === false` 时 Host 对对应会话执行 `withdraw('return')`）与 `POST /settings`（校验通过后写盘并 `broadcastSettings`，Long-Poll 立即把 `settings` 事件推给所有窗口）。Client 侧切回会话时还会先在本地 `notifier.close(key)`，Host 的 `withdraw` 到达后再关一次，幂等。
+反向链路有两条：`POST /presence`（窗口焦点或当前会话变化时上报；`focused && activeSessionId && keepOnReturn === false` 时 Host 对对应会话执行 `withdraw('return')`，并同步触发未读账本的聚焦清零）与 `POST /settings`（校验通过后写盘并 `broadcastSettings`，Long-Poll 立即把 `settings` 事件推给所有窗口；同时同步未读账本与菜单栏）。Client 侧切回会话时还会先在本地 `notifier.close(key)`，Host 的 `withdraw` 到达后再关一次，幂等。
+
+## macOS 菜单栏助手生命周期
+
+`index.js` 在 `createRoutes` 之后创建 `lib/menubar.js` 的控制器：仅 `platform === 'darwin'` 且 `settings.menubarEnabled === true` 时拉起子进程，其余情况完全不 spawn。子进程命令为 `/usr/bin/osascript -l JavaScript <assets/menubar-darwin.js> <view.json> <hostPid>`，view 文件在 `$DSH_HOME/dsh-notify/menubar-view.json`，动作回传文件为同目录 `menubar-action.json`。
+
+- Host → 助手：`view.json` 以 `writeFileAtomic` 原子替换（临时文件 + `rename`），`rename` 遇 `EPERM` / `EBUSY` 时短线性退避重试最多 3 次（`VIEW_WRITE_RETRIES`），仍失败则记 warn 等下次刷新；写入按 200 ms 节流合并，只落最新快照；全部文案（状态行、菜单项、类型标签）由 `lib/menubar.js` 从 `locale/{zh,en}.json` 生成并随 `privacyMode` 置空标题。
+- 助手 → Host：助手把 `{ id, action }` 写入 `menubar-action.json`（临时文件 + 移动）；Host 用 `fs.watchFile`（150 ms）读取并按 `id` 去重，分发四个动作：`show-app`（`/usr/bin/open dsh://open`）、`open:<sessionId>`（`dsh://open` + `queue.focusSession()` 下发 `focus` 事件 + 清除该会话未读）、`mark-all-read`（清空账本）、`toggle-enabled`（经 settings store 翻转 `settings.enabled` 并广播 `settings` 事件）。
+- 防孤儿：助手每 500 ms 用 `$.kill(hostPid, 0)` 检查宿主存活，宿主消失即 `terminate`；`stop()` 先写 `{"quit": true}` 等待 1500 ms 优雅退出，超时再 `kill()`；`ctx.effect` 清理时 `dispose()` 立即 `kill()`。
+- 异常退出：线性退避重启，最多 5 次后熔断降级（记录 `menubar_crashed` 故障意图），此后不再 spawn；`code 0` 的正常退出不算崩溃。
 
 ## 宿主槽位接线与样式注入
 
@@ -79,7 +90,7 @@ Client 的 `apply(ctx)` 创建运行时、注入样式，再通过 `ctx.slots.in
 
 | 层 | 位置 | 说明 |
 | --- | --- | --- |
-| 纯函数 | `test/unit/*` | tracker、notices、snippet、settings-store、focus、loopback、http；时钟 / 定时器注入 |
+| 纯函数 | `test/unit/*` | tracker、notices、unread、menubar、snippet、settings-store、focus、loopback、http；时钟 / 定时器与 spawn / fs / watcher 注入 |
 | 路由 | `test/routes/*` | 临时 `DSH_HOME` + 假请求：守卫顺序、405、Long-Poll 挂起与唤醒、settings 原子写、补全与回填 |
 | 客户端 | `test/client/*` | `renderToStaticMarkup` SSR 组件树；runtime / transport / delivery 单测直接 import `.ts` |
 | 契约 | `test/contracts/*` | bundle 与 CSS 契约、文档与发布门禁、`host-drift` 分级、`check-version` 与 `release-body` |
@@ -92,7 +103,7 @@ Client 的 `apply(ctx)` 创建运行时、注入样式，再通过 `ctx.slots.in
 红线正文以 [AGENTS.md](../../AGENTS.md) 的「硬约束」为准，这里只列守护面：
 
 - `AGENTS.md 硬约束 1`（不传 `icon`）：`check:client` C6 静态检查源码，bundle 黑名单扫描 `icon:`，自动化断言 N1 在实机核对 `options.icon === undefined`。
-- `AGENTS.md 硬约束 2`（不引入外部二进制助手）：`check:arch` R11 拦截；`lib/focus.js` 只 spawn 宿主自身 `process.execPath`。
+- `AGENTS.md 硬约束 2`（不引入外部二进制助手）：`check:arch` R11 拦截外部助手名（`swift`、`powershell`、`pwsh`、`osascript`、`dbus-next`、`terminal-notifier`）；唯一豁免是 `lib/menubar.js` 对 `osascript` 字面量的使用（macOS 系统自带解释器运行随包的 JXA 脚本，无编译产物、无第三方二进制），其余文件仍严格禁用。`lib/focus.js` 在 Windows 只 spawn 宿主自身 `process.execPath`，在 macOS 只 spawn 系统 `/usr/bin/open`。
 - `AGENTS.md 硬约束 3`（不碰宿主 DOM）：`check:arch` R7、`check:client` C4 / C8 拦截；UI 只走宿主标准槽位并复用宿主原语。
 - `AGENTS.md 硬约束 4`（源码无硬编码）：`check:arch` R1–R5、`check:client` C1–C5、`check:i18n` 共同拦截。
 - `AGENTS.md 硬约束 5`（存储与角标容错）：`check:client` C9 检查 `try { … }`，Promise 另有 `.catch`，降级不影响核心提醒。

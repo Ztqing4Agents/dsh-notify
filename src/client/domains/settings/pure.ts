@@ -3,7 +3,7 @@
  * without React or a DOM lives here (locale lookup, mute-list toggles, settings-patch
  * construction, diagnostics formatting).
  */
-import type { EventSwitches, Settings, SettingsPatch } from '../../shared/types.ts';
+import type { EventSwitches, MenubarStatus, Settings, SettingsPatch } from '../../shared/types.ts';
 
 /** Locale key lookup with an English fallback table injected by the caller. */
 export type Lookup = (key: string, params?: Record<string, string | number>) => string;
@@ -135,6 +135,8 @@ export interface DiagnosticsView {
   error: string;
   /** Gentle unknown-host compatibility hint ('' when the host looks supported). */
   compat: string;
+  /** Menu-bar badge status ('' when the Host reports no menubar block / older Host). */
+  menubar: string;
 }
 
 /** The subset of the runtime state the diagnostics card reads. */
@@ -149,6 +151,8 @@ export interface DiagnosticsInput {
   settingsError: string | null;
   /** Runtime `compatHint` (`unknown-host` only after a newer host + repeated anomalies). */
   compatHint?: string | null | undefined;
+  /** Menu-bar status from /health (undefined / null when the Host has no menubar block). */
+  menubar?: MenubarStatus | null | undefined;
 }
 
 /**
@@ -186,5 +190,19 @@ export function describeDiagnostics(state: DiagnosticsInput, t: Lookup): Diagnos
     test,
     error: state.settingsError === null ? '' : t('settings.diag.settingsError', { code: state.settingsError }),
     compat: state.compatHint === 'unknown-host' ? t('settings.diag.compat.unknownHost') : '',
+    menubar: menubarLabel(state.menubar, t),
   };
+}
+
+/**
+ * Localized menu-bar status line for the diagnostics card: '' when the Host reports no
+ * menubar block (older Host), the unsupported / disabled labels, or the running state
+ * with the unread session count.
+ */
+function menubarLabel(menubar: MenubarStatus | null | undefined, t: Lookup): string {
+  if (menubar === undefined || menubar === null) return '';
+  if (!menubar.supported) return t('settings.diag.menubar.unsupported');
+  if (!menubar.enabled) return t('settings.diag.menubar.disabled');
+  const key = menubar.active ? 'settings.diag.menubar.unread' : 'settings.diag.menubar.idle';
+  return t(key, { count: menubar.unreadCount });
 }

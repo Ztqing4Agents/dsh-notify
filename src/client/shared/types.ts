@@ -60,6 +60,8 @@ export interface Settings {
   badgeEnabled: boolean;
   muteSubagents: boolean;
   mutedSessionIds: string[];
+  /** Whether the macOS menu-bar unread badge is on (default true; other platforms ignore it). */
+  menubarEnabled: boolean;
 }
 
 /** A `show` stream event. */
@@ -98,8 +100,16 @@ export interface SettingsEvent {
   settings: Settings;
 }
 
+/** A `focus` stream event asking every window to switch to one session. */
+export interface FocusEvent {
+  seq: number;
+  time: number;
+  kind: 'focus';
+  sessionId: string;
+}
+
 /** Every event the Long-Poll stream can carry. */
-export type StreamEvent = ShowEvent | WithdrawEvent | SettingsEvent;
+export type StreamEvent = ShowEvent | WithdrawEvent | SettingsEvent | FocusEvent;
 
 /** Payload of `GET /api/dsh-notify/events`. */
 export interface StreamPayload {
@@ -123,6 +133,16 @@ export interface HealthResponse {
   hostVersion?: string | null | undefined;
   /** Host versions this plugin is verified against, ascending. */
   supportedHosts?: readonly string[] | undefined;
+  /** macOS menu-bar badge status; optional so an older Host without the field still parses. */
+  menubar?: MenubarStatus | undefined;
+}
+
+/** Menu-bar badge status reported by `GET /health`. */
+export interface MenubarStatus {
+  supported: boolean;
+  enabled: boolean;
+  active: boolean;
+  unreadCount: number;
 }
 
 /** Body of `POST /api/dsh-notify/presence`. */

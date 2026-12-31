@@ -25,8 +25,12 @@
  *      a tab whose /health is fulfilled with hostVersion 0.5.0 and whose first three
  *      /events responses carry malformed events flips compatHint to 'unknown-host' and
  *      the diagnostics card renders the gentle hint.
- *   E  /focus: POST /api/dsh-notify/focus answers 200 { ok, raised:false,
- *      method:'renderer', reason:'renderer-only' } idempotently on macOS; a spied
+ *   E  /focus: POST /api/dsh-notify/focus answers 200 { ok, raised:true,
+ *      method:'dsh-url' } idempotently on macOS (lib/focus.js spawns
+ *      /usr/bin/open dsh://open; a spawn failure reports raised:false,
+ *      method:'dsh-url', reason:'spawn-failed'); on win32 it answers
+ *      raised:false, method:'none', reason:'not-desktop' and on other platforms
+ *      raised:false, method:'renderer', reason:'renderer-only'. A spied
  *      notification onclick calls uiWorkspace.openSession(sessionId) and (with a
  *      Windows-like navigator) POSTs /focus, whose simulated 501 is swallowed silently.
  *
@@ -794,9 +798,22 @@ try {
     const focusFacts = JSON.parse(focusText);
     const fa = focusFacts.a;
     const fb = focusFacts.b;
-    const focusOk = fa.status === 200 && fa.body?.ok === true && fa.body?.platform === process.platform && fa.body?.desktop === false && fa.body?.raised === false && fa.body?.method === 'renderer' && fa.body?.reason === 'renderer-only';
+    // Platform contract of lib/focus.js: darwin raises through `open dsh://open`
+    // (method:'dsh-url'; raised:true unless the spawn failed), linux/freebsd stay
+    // renderer-only, and win32 without the Desktop shell answers not-desktop.
+    const focusExpect = process.platform === 'darwin'
+      ? (fa.body?.method === 'dsh-url' && (fa.body?.raised === true || (fa.body?.raised === false && fa.body?.reason === 'spawn-failed')))
+      : process.platform === 'win32'
+        ? (fa.body?.raised === false && fa.body?.method === 'none' && fa.body?.reason === 'not-desktop')
+        : (fa.body?.raised === false && fa.body?.method === 'renderer' && fa.body?.reason === 'renderer-only');
+    const focusOk = fa.status === 200 && fa.body?.ok === true && fa.body?.platform === process.platform && fa.body?.desktop === false && focusExpect;
+    const focusExpectLabel = process.platform === 'darwin'
+      ? "method:'dsh-url' (raised:true, or raised:false with reason:'spawn-failed')"
+      : process.platform === 'win32'
+        ? '{ ok, raised:false, method:none, reason:not-desktop }'
+        : "{ ok, raised:false, method:'renderer', reason:'renderer-only' }";
     check('E1', focusOk && JSON.stringify(fb.body) === JSON.stringify(fa.body),
-      'POST /focus answers 200 { ok, raised:false, method:renderer, reason:renderer-only } idempotently on macOS', `status=${String(fa.status)} body=${JSON.stringify(fa.body)} again=${JSON.stringify(fb.body)}`);
+      `POST /focus answers 200 ${focusExpectLabel} idempotently on this platform`, `status=${String(fa.status)} body=${JSON.stringify(fa.body)} again=${JSON.stringify(fb.body)}`);
 
     // ClickHandler: simulate a Windows renderer and a legacy Host answering 501 to /focus.
     focusMode = true;

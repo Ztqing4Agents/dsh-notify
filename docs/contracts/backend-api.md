@@ -48,11 +48,13 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 
 `hostVersion` 取自 `ctx.get('profileContext')?.runtimeVersion`，异常时 `null`，客户端此时不做未知宿主判断；`supportedHosts` 来自 `lib/shared/constants.js` 的 `SUPPORTED_HOSTS`，`scripts/hosts.mjs` 再导出同一数组。
 
+`menubar` 是 macOS 菜单栏角标状态对象 `{ supported, enabled, active, unreadCount }`：`supported` 恒为 `platform === 'darwin'`，`enabled` 取 `settings.menubarEnabled`，`active` 表示助手子进程正在运行，`unreadCount` 为未读会话数。未注入 `menubar` getter 时回退为 `{ supported: platform==='darwin', enabled: false, active: false, unreadCount: 账本计数 }`。
+
 ## GET / POST /settings
 
 `GET` 返回内存中的当前设置克隆（每次新对象，调用方改不到内部状态）。`POST` 接受 Settings 的任意子集作为补丁：顶层键逐个替换，`events` 只做键级合并；空对象是合法 no-op，返回当前设置。未知顶层键、未知 `events` 键、类型不符、枚举越界、数值或列表越界都回 `422 E_INVALID_SETTINGS`，`message` 形如 `events.burst: must be a boolean`；校验边界以 `lib/settings-store.js` 的 schema 为准，字段含义见 [data-model.md](data-model.md)。
 
-持久化、写锁与原子写语义见 [data-model.md](data-model.md) 的 Settings 节；写失败回 `500 E_SETTINGS_IO` 且内存状态不变。写成功后返回更新后的设置，并调用 `queue.broadcastSettings(updated)` 追加一条 `settings` 流事件（唤醒挂起的 Long-Poll）。
+持久化、写锁与原子写语义见 [data-model.md](data-model.md) 的 Settings 节；写失败回 `500 E_SETTINGS_IO` 且内存状态不变。写成功后返回更新后的设置，并调用 `queue.broadcastSettings(updated)` 追加一条 `settings` 流事件（唤醒挂起的 Long-Poll）。写成功还会先调用注入的 `onSettingsUpdated(updated)` 钩子：`index.js` 用它清空 `mutedSessionIds` 对应未读、总开关关闭时清空全部未读，并把 `menubarEnabled` / `privacyMode` / `enabled` 同步到菜单栏控制器（含 start/stop）。
 
 ## GET /events（Long-Poll 主链）
 
@@ -74,7 +76,9 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 
 窗口上报自身焦点与当前会话，用于「回到会话自动撤回通知」。`windowId` 缺省 `'default'`（非空字符串，≤ 128 字符）；`focused` 缺省 `false`（布尔）；`activeSessionId` 缺省 `null`（`string | null`，≤ 256 字符）；任一非法回 `400 E_BAD_REQUEST`。服务端最多保留 `MAX_PRESENCE_WINDOWS` 个窗口，超出淘汰最早插入的窗口。
 
-`focused === true`、`activeSessionId !== null` 且 `keepOnReturn === false` 时，对 `activeSessionId` 执行 `queue.withdraw(activeSessionId, 'return')`，有活跃通知被撤下时 `withdrawn: true`，否则 `false`；响应以 `PresenceResponse` 为准。`presence` 表只用于诊断与淘汰，不参与投递；`dispose()` 清空。
+`focused === true`、`activeSessionId !== null` 且 `keepOnReturn === false` 时，对 `activeSessionId` 执行 `queue.withdraw(activeSessionId, 'return')`，有活跃通知被撤下时 `withdrawn: true`，否则 `false`；响应以 `PresenceResponse` 为准。`presence` 表只用于诊断、淘汰与「是否正在查看该会话」判断；`dispose()` 清空。
+
+未读账本清零：`focused === true` 且 `activeSessionId !== null` 时（注入 `unreadLedger` 才执行）——`withdrawn` 或 `keepOnReturn !== true` 时整条会话从未读账本清除（`clearOnFocus`）；`keepOnReturn === true` 且该会话仍有待处理（`hasPending`）时只清已完成/失败的那部分（`clearFinished`），无待处理时同样整条清除。未聚焦的上报不清零。`isViewingSession(sessionId)` 由同一 `presence` 表得出：存在 `focused === true && activeSessionId === sessionId` 的窗口即为正在查看。
 
 ## POST /focus
 
@@ -85,14 +89,16 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 | Windows + Desktop | `true` | `second-instance` | 无 | `lib/focus.js` 以 detached 方式启动宿主自身可执行文件（环境变量见源码），第二次启动命中 Electron 单实例锁触发 `second-instance` 抬窗 |
 | Windows + Desktop，spawn 抛错或无句柄 | `false` | `second-instance` | `spawn-failed` | 记警告，仍回 `200` |
 | Windows 非 Desktop | `false` | `none` | `not-desktop` | 不 spawn |
-| macOS / Linux（任意） | `false` | `renderer` | `renderer-only` | 不 spawn；渲染层 `window.focus()` 处理 |
+| macOS（任意） | `true` | `dsh-url` | 无 | `lib/focus.js` 以 detached 方式 spawn 系统 `/usr/bin/open dsh://open`：DSH Desktop 注册了 `dsh` URL scheme，`open-url` 处理器对主窗口 `show()+focus()`，红叉隐藏的窗口也能拉起 |
+| macOS，spawn 抛错或无句柄 | `false` | `dsh-url` | `spawn-failed` | 记警告，仍回 `200` |
+| Linux 等其它平台（任意） | `false` | `renderer` | `renderer-only` | 不 spawn；渲染层 `window.focus()` 处理 |
 | 未注入焦点服务或服务抛错 | `false` | `none` | `unavailable` | 安全降级 |
 
-响应固定包含 `ok: true`、`platform`、`desktop`、`raised`、`method`；`raised` 为 `false` 时带 `reason`。只启动宿主自身可执行文件，不 spawn 外部二进制。守卫先于业务执行：代理头或非法写 Origin 的请求在进入 handler 前回 `403`。
+响应固定包含 `ok: true`、`platform`、`desktop`、`raised`、`method`；`raised` 为 `false` 时带 `reason`。Windows 只启动宿主自身可执行文件，macOS 只调用系统 `/usr/bin/open`，不 spawn 外部助手二进制。守卫先于业务执行：代理头或非法写 Origin 的请求在进入 handler 前回 `403`。
 
 ## 生命周期与释放
 
-`createRoutes(deps)` 返回 `{ routes, authorizeHook, dispose }`。`dispose()` 置位 `disposed`、中止全部挂起的 Long-Poll（`AbortController.abort()`）、清除 `/test` 的 `withdrawAfterMs` 定时器、清空 `presence`；此后的 `/events` 请求立即以基线空事件返回。
+`createRoutes(deps)` 返回 `{ routes, authorizeHook, isViewingSession, dispose }`。`dispose()` 置位 `disposed`、中止全部挂起的 Long-Poll（`AbortController.abort()`）、清除 `/test` 的 `withdrawAfterMs` 定时器、清空 `presence`；此后的 `/events` 请求立即以基线空事件返回。`RouteDeps` 的可选注入项：`unreadLedger`、`menubar`（状态 getter）、`onSettingsUpdated`（写设置后的同步钩子）。
 
 `index.js` 在 `ctx.effect` 的清理函数里撤销宿主订阅与路由注册、调用 `runtime.dispose()` 与 `queue.dispose()`（取消突发窗口定时器、以 `null` 结束 waiter），并从 `appliedContexts` 移除 `ctx`，使同一上下文可以重新 `apply`；`apply` 中途注册失败时按相反顺序撤销已注册项后重新抛出。
 

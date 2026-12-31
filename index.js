@@ -35,7 +35,8 @@ import { createRequire } from 'node:module';
 
 import { withTimeout } from './lib/http.js';
 import { createFocusService } from './lib/focus.js';
-import { NoticeQueue } from './lib/notices.js';
+import { createMenubarController } from './lib/menubar.js';
+import { NoticeQueue, isNoticeAllowed } from './lib/notices.js';
 import { createRoutes } from './lib/routes.js';
 import { createSettingsStore, resolveDshHome } from './lib/settings-store.js';
 import {
@@ -49,6 +50,7 @@ import {
 } from './lib/shared/constants.js';
 import { cleanMarkdown, readReplySnippet, readSessionTitle } from './lib/snippet.js';
 import { SessionTracker } from './lib/tracker.js';
+import { createUnreadLedger } from './lib/unread.js';
 
 /** How many session logs the goal-phase backfill reads at once. */
 const BACKFILL_READ_CONCURRENCY = 4;
@@ -231,7 +233,7 @@ async function readTrailingLog(sources, sessionId, limit) {
  *
  * @param {HostContext} ctx - host plugin context carrying webServer / agents / sessions / logger / effect / on.
  * @param {{dshHome?: string}} [config] - plugin config.
- * @param {{enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number, focus?: import('./lib/focus.js').FocusService}} [options] - internal test seam (timings, focus service); the host never passes it.
+ * @param {{enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number, focus?: import('./lib/focus.js').FocusService, platform?: string, menubar?: {spawnImpl?: import('./lib/menubar.js').SpawnImpl, helperPath?: string, osascriptPath?: string, openPath?: string, throttleMs?: number, stopGraceMs?: number, maxRetries?: number, retryBackoffMs?: number, actionPollMs?: number}}} [options] - internal test seam (timings, focus service, platform, menubar spawn overrides); the host never passes it.
  * @returns {void}
  */
 export function apply(ctx, config, options) {
@@ -241,6 +243,7 @@ export function apply(ctx, config, options) {
 
   const dshHome = resolveDshHome(config);
   const bootId = randomUUID();
+  const platform = typeof options?.platform === 'string' && options.platform !== '' ? options.platform : process.platform;
   const settings = createSettingsStore({ dshHome });
   /** @type {(message: string) => void} */
   const warn = (message) => {
@@ -255,6 +258,32 @@ export function apply(ctx, config, options) {
   let runtime = null;
   /** @type {NoticeQueue} */
   const queue = new NoticeQueue({ bootId, getSettings: () => settings.get() });
+  /**
+   * Unread session ledger backing the macOS menu-bar badge.
+   * @type {import('./lib/unread.js').UnreadLedger}
+   */
+  const unreadLedger = createUnreadLedger();
+
+  /**
+   * Locale for the menu-bar copy: the host's active locale (same source the client uses:
+   * `ctx.locale.getLocale()?.active`), then the environment, then `zh`.
+   * @returns {'zh'|'en'} resolved locale.
+   */
+  const resolveMenubarLocale = () => {
+    try {
+      const fromGet = typeof host.get === 'function' ? host.get('locale') : undefined;
+      const localeService = fromGet !== undefined ? fromGet : /** @type {{locale?: unknown}} */ (host).locale;
+      const getLocale = typeof localeService === 'object' && localeService !== null ? /** @type {{getLocale?: () => {active?: unknown}|undefined}} */ (localeService).getLocale : undefined;
+      const snapshot = typeof getLocale === 'function' ? getLocale() : undefined;
+      const active = typeof snapshot === 'object' && snapshot !== null ? snapshot.active : undefined;
+      if (typeof active === 'string' && /^en/i.test(active)) return /** @type {const} */ ('en');
+      if (typeof active === 'string' && /^zh/i.test(active)) return /** @type {const} */ ('zh');
+    } catch {
+      // fall through to the environment
+    }
+    const envLocale = String(process.env.LC_ALL || process.env.LANG || '');
+    return /^en/i.test(envLocale) ? 'en' : 'zh';
+  };
 
   /**
    * Lazily resolve `ctx.sessionQuery` (not injected: the routes work without it).
@@ -320,10 +349,20 @@ export function apply(ctx, config, options) {
   const deliver = async (effect, generation) => {
     if (effect.type === 'withdraw') {
       queue.withdraw(effect.sessionId, effect.reason);
+      // A settled blocking notice (decided / answered / aborted / turn-end / disposed)
+      // clears the pending part of the unread entry; a completed / failed outcome already
+      // attached to the session stays unread until a focused window reports the session.
+      unreadLedger.clearPending(effect.sessionId);
       return;
     }
     const kind = effect.kind;
     if (kind === undefined) return;
+    // Whether the ledger accepts this notice is decided BEFORE any enrichment wait, from
+    // the settings and the presence table at notice time (a later focus must not
+    // retroactively mark it read; an earlier filter must not be bypassed).
+    const unreadAllowed = effect.sessionId !== TEST_SESSION_ID
+      && isNoticeAllowed(settings.get(), { sessionId: effect.sessionId, kind, subagent: effect.subagent === true })
+      && !isViewingSession(effect.sessionId);
     const detail = plain(effect.detail ?? '');
     const needsEnrichment = kind === 'completed'
       && (effect.source === 'turn-end' || effect.source === 'goal')
@@ -354,6 +393,13 @@ export function apply(ctx, config, options) {
       source: effect.source,
       meta: effect.meta,
     });
+    if (unreadAllowed) {
+      unreadLedger.markUnread({
+        sessionId: effect.sessionId,
+        kind,
+        title: enrichment.sessionTitle !== undefined ? enrichment.sessionTitle : '',
+      });
+    }
   };
 
   /** Test-facing tunables: enrichment and backfill budgets. */
@@ -365,6 +411,15 @@ export function apply(ctx, config, options) {
   /** @type {string[]} */
   const faults = [];
   let disposed = false;
+
+  /**
+   * Presence-backed "is the user looking at this session right now" hook for the ledger
+   * (satisfied by the route runtime's `isViewingSession`, which reads its presence table).
+   * Before the routes exist nothing is being viewed.
+   * @param {string} sessionId - session id.
+   * @returns {boolean} true when a focused window currently has the session active.
+   */
+  const isViewingSession = (sessionId) => (runtime === null ? false : runtime.isViewingSession(sessionId));
 
   /**
    * Public test hook: apply host-shaped tunables (never present in the host config).
@@ -524,16 +579,31 @@ export function apply(ctx, config, options) {
 
   const desktop = isDesktopHost(host);
   const focus = createFocusService({
-    platform: process.platform,
+    platform,
     desktop,
     execPath: process.execPath,
     env: process.env,
     logger: { warn },
   });
 
+  /** @type {import('./lib/menubar.js').MenubarController|null} */
+  let menubar = null;
+  /**
+   * Menubar status for /health (listener-oriented: the `menubar` field is a JSON value).
+   * The controller is created lazily right after the routes because it needs the queue
+   * and the ledger; `/health` reads through this getter.
+   * @returns {import('./lib/menubar.js').MenubarStatus} status.
+   */
+  const menubarStatus = () => (menubar === null ? {
+    supported: platform === 'darwin',
+    enabled: settings.get().menubarEnabled !== false,
+    active: false,
+    unreadCount: unreadLedger.count(),
+  } : menubar.status());
+
   runtime = createRoutes({
     version: pkgVersion,
-    platform: process.platform,
+    platform,
     desktop,
     bootId,
     queue,
@@ -542,8 +612,70 @@ export function apply(ctx, config, options) {
     faults: () => [...faults],
     hostVersion: readHostVersion(host),
     focus: options?.focus ?? focus,
+    unreadLedger,
+    menubar: menubarStatus,
+    onSettingsUpdated: (updated) => {
+      syncMenubarFromSettings(updated);
+    },
     ...(typeof options?.bodyTimeoutMs === 'number' ? { bodyTimeoutMs: options.bodyTimeoutMs } : {}),
   });
+
+  /**
+   * Re-apply the settings-driven parts of the menu bar after a settings write (from
+   * POST /settings or the menu bar's own toggle): mute list clearing, privacy / locale /
+   * master-switch view facts, and start/stop following `menubarEnabled`.
+   * @param {import('./lib/settings-store.js').Settings} updated - the persisted settings.
+   * @returns {void}
+   */
+  function syncMenubarFromSettings(updated) {
+    unreadLedger.clearByMuted(updated.mutedSessionIds ?? []);
+    unreadLedger.clearWhenDisabled(updated.enabled);
+    if (menubar === null) return;
+    menubar.setEnabled(updated.menubarEnabled !== false);
+    menubar.updateConfig({ privacyMode: updated.privacyMode === true, enabled: updated.enabled !== false });
+  }
+
+  const menubarOptions = options?.menubar ?? {};
+  menubar = createMenubarController({
+    dshHome,
+    platform,
+    locale: resolveMenubarLocale(),
+    privacyMode: settings.get().privacyMode === true,
+    masterEnabled: settings.get().enabled !== false,
+    enabled: settings.get().menubarEnabled !== false,
+    ...(menubarOptions.spawnImpl !== undefined ? { spawnImpl: menubarOptions.spawnImpl } : {}),
+    ...(menubarOptions.helperPath !== undefined ? { helperPath: menubarOptions.helperPath } : {}),
+    ...(menubarOptions.osascriptPath !== undefined ? { osascriptPath: menubarOptions.osascriptPath } : {}),
+    ...(menubarOptions.openPath !== undefined ? { openPath: menubarOptions.openPath } : {}),
+    ...(menubarOptions.throttleMs !== undefined ? { throttleMs: menubarOptions.throttleMs } : {}),
+    ...(menubarOptions.stopGraceMs !== undefined ? { stopGraceMs: menubarOptions.stopGraceMs } : {}),
+    ...(menubarOptions.maxRetries !== undefined ? { maxRetries: menubarOptions.maxRetries } : {}),
+    ...(menubarOptions.retryBackoffMs !== undefined ? { retryBackoffMs: menubarOptions.retryBackoffMs } : {}),
+    ...(menubarOptions.actionPollMs !== undefined ? { actionPollMs: menubarOptions.actionPollMs } : {}),
+    unreadLedger,
+    queue,
+    toggleEnabled: async () => {
+      const current = settings.get();
+      const updated = await settings.update({ enabled: !(current.enabled !== false) });
+      // Same post-write sync as POST /settings: the master switch turning off clears the
+      // unread ledger and the view's pause label follows.
+      syncMenubarFromSettings(updated);
+      return updated;
+    },
+    broadcastSettings: (updated) => {
+      queue.broadcastSettings(/** @type {Record<string, unknown>} */ (/** @type {unknown} */ (updated)));
+    },
+    onCleared: () => {
+      // publish the emptier view right away (the ledger onChange subscription does too)
+      menubar?.refresh();
+    },
+    logger: { warn },
+    onFault: (code) => noteFault(code),
+  });
+  const offUnreadView = unreadLedger.onChange(() => {
+    menubar?.refresh();
+  });
+  menubar.start();
 
   host.effect(() => {
     /** @type {(() => unknown)[]} */
@@ -595,9 +727,15 @@ export function apply(ctx, config, options) {
       try {
         for (const dispose of disposers) dispose();
       } finally {
+        offUnreadView();
+        const menubarFlush = menubar?.dispose() ?? Promise.resolve();
         runtime?.dispose();
         queue.dispose();
+        unreadLedger.dispose();
         appliedContexts.delete(ctx);
+        // The route registration failed: settle the menu bar teardown before rethrowing
+        // is not possible synchronously; the promise is left to settle on its own.
+        void menubarFlush;
       }
       throw error;
     }
@@ -606,8 +744,15 @@ export function apply(ctx, config, options) {
       if (backfillTimer !== undefined) clearTimeout(backfillTimer);
       try {
         for (const dispose of disposers) dispose();
+        offUnreadView();
+        // The menu bar hands back its in-flight view write so teardown (tests freeing the
+        // state directory, host shutdown) never races the atomic rename; the host ignores
+        // the returned value and every other step is synchronous.
+        const menubarFlush = menubar?.dispose() ?? Promise.resolve();
         runtime?.dispose();
         queue.dispose();
+        unreadLedger.dispose();
+        return menubarFlush;
       } finally {
         appliedContexts.delete(ctx);
       }

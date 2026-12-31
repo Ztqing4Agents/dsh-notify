@@ -41,7 +41,7 @@
 
 **AppBadge**：值 `badgeEnabled ? pendingCount : 0`，只在变化时调用 `setAppBadge` / `clearAppBadge`；`try/catch` + `.catch`。
 
-**ClickHandler**：点击后依次 `window.focus()`、`ctx.uiWorkspace.openSession(sessionId)`（签名见 [host-support.md](host-support.md)）；仅当页面看起来是 Windows 时发起 `POST /api/dsh-notify/focus`，错误吞掉并记 `focus-request-failed`；macOS / Linux 不发起。
+**ClickHandler**：点击后依次 `window.focus()`、`ctx.uiWorkspace.openSession(sessionId)`（签名见 [host-support.md](host-support.md)）；仅当页面看起来是 Windows 时发起 `POST /api/dsh-notify/focus`，错误吞掉并记 `focus-request-failed`；macOS / Linux 不发起。`handleEvent` 收到 `focus` 事件（菜单栏点击某会话）时复用同一路径：`clickHandler.onClick(event.sessionId)`，不构造通知。
 
 **Formatter**：纯函数 `formatNotice(event, settings, t)`；标题来自 i18n（键见 `locale/*.json`，空标题用 `notice.unknownSession`）。`completed` 的 `source === 'burst'`、`key === 'summary'` 或 `meta.summaryCount` 为正数任一成立即判为摘要；正文取 `event.detail`，`privacyMode` 为真时为空串；`silent = settings.soundMode !== 'system'`；`tag` 沿用 `dsh-notify:<key>`。
 
@@ -55,7 +55,12 @@
 
 **入口与槽位**：插件 → `@ztqing4agents/dsh-notify` → 设置。配置界面只挂 `plugins.bundle.config`（`key: '@ztqing4agents/dsh-notify'`）；状态只保存在 `$DSH_HOME/dsh-notify/settings.json`，经 `POST /api/dsh-notify/settings` 写入。组件适配 `PluginConfigViewProps`（`view: 'summary' | 'page'`、忽略 `form`）：`summary` 输出一行紧凑状态摘要，`page` 渲染完整分组配置。
 
-**完整设置页**无自身业务状态：读运行时快照、写经 `runtime.updateSettings(patch)`、测试经 `runtime.triggerTest(kind)`。五个内嵌分组：通知行为（`enabled`、`soundMode` 三选、`idleAwayMinutes` 0–60）、事件类型（`approval`、`question`、`completed`、`failed`、`burst`；`question` 合并 `choice` 与 `input`，两者都真才开、切换双写）、免打扰与静音（`privacyMode`、`mutedSessionIds`）、一键测试（`POST /test`，状态行显示最近结果）、运行诊断（权限、`pollPhase`、窗口身份、最近投递或抑制；`compatHint === 'unknown-host'` 时显示提示）。
+**完整设置页**无自身业务状态：读运行时快照、写经 `runtime.updateSettings(patch)`、测试经 `runtime.triggerTest(kind)`。五个内嵌分组：通知行为（`enabled`、`menubarEnabled`、`soundMode` 三选、`idleAwayMinutes` 0–60）、事件类型（`approval`、`question`、`completed`、`failed`、`burst`；`question` 合并 `choice` 与 `input`，两者都真才开、切换双写）、免打扰与静音（`privacyMode`、`mutedSessionIds`）、
+一键测试（`POST /test`，状态行显示最近结果）、运行诊断（权限、`pollPhase`、窗口身份、最近投递或抑制、菜单栏角标状态；`compatHint === 'unknown-host'` 时显示提示）。
+
+**菜单栏角标开关**：`settings.group.behavior` 卡片里的「macOS 菜单栏未读角标」开关，绑定 `settings.menubarEnabled`（默认 `true`），标签 `settings.menubar.label`、提示 `settings.menubar.hint`；非 macOS 上只是保存一个布尔值，Host 不会拉起助手。
+
+**诊断卡菜单栏字段**：`describeDiagnostics` 读 `state.menubar`（来自 `/health` 的可选 `menubar` 块，Host 不提供时为 `null` → 空串）：`!supported` → 「当前平台不支持」，`!enabled` → 「已关闭」，`active` → 「运行中 · {count} 个未读会话」，否则「未运行 · {count} 个未读会话」（键见 `settings.diag.menubar.*`）。
 
 **会话右键静音**（`SessionMenuMuteItem.tsx`，Legacy 槽位 `sidebar.workspaces.session.menu.item`，id `dsh-notify:session-mute`，order 500）：宿主传入 `{ sessionId, displayTitle, useMenuOpenState }`；组件渲染 `role="menuitem"` 按钮，标签在「静音此会话 / 取消静音」间切换，点击先 `setMenuOpen(false)`，再切换 `mutedSessionIds` 中的 `sessionId` 并整体提交。
 
@@ -66,6 +71,8 @@
 ## i18n 与文案
 
 `locale/zh.json` 与 `locale/en.json` 键集、占位符一致，扁平点号键，构建期内联进 `client.js`。`check:i18n` 校验键集、占位符、静态键、动态前缀与 `src/client/**` 不出现 CJK。语言顺序：显式 `options.locale` → `ctx.locale.getLocale()?.active` → `navigator.language` → `zh`；`ctx.locale.subscribe` 触发时重建翻译器并重渲染。
+
+`menubar.*` 键是 `lib/menubar.js` 生成 `menubar-view.json` 时读取的同一批文案（含 `menubar.kind.*`），不进入客户端 bundle 的引用表；断言见 `test/unit/menubar.test.js`。
 
 ## 权限降级与未知宿主自检
 
@@ -79,7 +86,7 @@
 
 ## 测试钩子边界
 
-运行时在页面上暴露 `window.__dshNotify`（`globalThis.__dshNotify`）：`state()` 返回 `RuntimeState` 快照；`setTestIdleMs(ms | null)` 设置闲置阈值覆盖（等价于 `__DSH_NOTIFY_TEST_IDLE_MS__`，只影响 `AttentionGate`）；`simulateSessionSwitch(key | null)` 写入 / 清除 `__DSH_NOTIFY_TEST_SESSION__` 并调用 watcher 的同一失效回调；另有 `ctx`、`settings`、`ready`、`notes` 与 `parts`。
+运行时在页面上暴露 `window.__dshNotify`（`globalThis.__dshNotify`）：`state()` 返回 `RuntimeState` 快照（含 `menubar`：`/health` 的菜单栏状态或 `null`）；`setTestIdleMs(ms | null)` 设置闲置阈值覆盖（等价于 `__DSH_NOTIFY_TEST_IDLE_MS__`，只影响 `AttentionGate`）；`simulateSessionSwitch(key | null)` 写入 / 清除 `__DSH_NOTIFY_TEST_SESSION__` 并调用 watcher 的同一失效回调；另有 `ctx`、`settings`、`ready`、`notes` 与 `parts`。
 测试钩子只供测试与自动化门禁使用，未调用时无可见副作用；`dispose()` 时若全局仍指向本实例则删除 `__dshNotify` 与 `__dshNotifyI18n`。
 
 ## 验收

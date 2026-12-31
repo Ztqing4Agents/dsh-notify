@@ -59,6 +59,7 @@ function baseState(patch = {}) {
     supportedHosts: ['0.4.0-rc.1'],
     compatHint: null,
     malformedEvents: 0,
+    menubar: null,
     ...patch,
   };
 }
@@ -101,14 +102,14 @@ test('ssr: settings page renders the grouped form, all controls and diagnostics'
     assert.ok(html.includes(`class="ntf_groupTitle"`), 'group title uses the inline class');
     assert.ok(html.includes(`>${title}</h3>`), `group title ${title}`);
   }
-  // Switches: enabled + 5 event switches + privacyMode = 7 switches, each with aria-label + aria-checked.
-  assert.equal(count(html, 'role="switch"'), 7);
-  assert.equal(count(html, 'aria-checked="true"'), 6, 'enabled + five event switches are on by default; privacyMode is off');
+  // Switches: enabled + menubarEnabled + 5 event switches + privacyMode = 8 switches, each with aria-label + aria-checked.
+  assert.equal(count(html, 'role="switch"'), 8);
+  assert.equal(count(html, 'aria-checked="true"'), 7, 'enabled + menubar + five event switches are on by default; privacyMode is off');
   assert.ok(html.includes('aria-checked="false" aria-label="隐私模式"'));
-  for (const label of ['启用桌面通知', '审批请求', '选择或输入请求', '回复完成', '任务中断', '多任务合并摘要', '隐私模式']) {
+  for (const label of ['启用桌面通知', 'macOS 菜单栏未读角标', '审批请求', '选择或输入请求', '回复完成', '任务中断', '多任务合并摘要', '隐私模式']) {
     assert.ok(html.includes(`aria-label="${label}"`), `switch labelled ${label}`);
   }
-  for (const view of ['enabled', 'event-approval', 'event-question', 'event-completed', 'event-failed', 'event-burst', 'privacyMode', 'soundMode', 'idleAwayMinutes', 'muted']) {
+  for (const view of ['enabled', 'menubarEnabled', 'event-approval', 'event-question', 'event-completed', 'event-failed', 'event-burst', 'privacyMode', 'soundMode', 'idleAwayMinutes', 'muted']) {
     assert.ok(html.includes(`data-dsh-notify-row="${view}"`), `row ${view}`);
   }
   // SegmentedControl: tablist + three tabs.
@@ -132,7 +133,7 @@ test('ssr: settings page renders the grouped form, all controls and diagnostics'
   assert.ok(html.includes('aria-live="polite"'));
   // Diagnostics fields.
   assert.ok(html.includes('data-dsh-notify-diag=""'));
-  for (const field of ['permission', 'connection', 'role', 'last']) assert.ok(html.includes(`data-dsh-notify-diag-field="${field}"`), `diag field ${field}`);
+  for (const field of ['permission', 'connection', 'role', 'last', 'menubar']) assert.ok(html.includes(`data-dsh-notify-diag-field="${field}"`), `diag field ${field}`);
   assert.ok(html.includes('>已授权<'));
   assert.ok(html.includes('>已连接<'));
   assert.ok(html.includes('>主窗口（Leader）<'));
@@ -323,6 +324,44 @@ test('pure: describeDiagnostics maps compatHint and permission labels through th
   assert.ok(enView.last.includes('System notification permission is not granted'));
   const old = pure.describeDiagnostics({ ...base, lastSuppressed: { seq: 5, notice: 'approval', reason: 'notification-unavailable' }, compatHint: undefined }, zh);
   assert.ok(old.last.includes('通知不可用或未授权'), 'the legacy notification-unavailable reason keeps its mapping');
+});
+
+test('pure: describeDiagnostics renders the menu-bar status from /health (unsupported / off / running / idle)', () => {
+  const pure = mods.pure;
+  const base = {
+    permission: 'granted',
+    pollPhase: 'connected',
+    role: 'leader',
+    settings: defaultSettings(),
+    lastNotification: null,
+    lastSuppressed: null,
+    testOutcome: null,
+    settingsError: null,
+  };
+  assert.equal(pure.describeDiagnostics(base, zh).menubar, '', 'no menubar block keeps the field empty');
+  assert.equal(pure.describeDiagnostics({ ...base, menubar: null }, zh).menubar, '');
+  assert.equal(pure.describeDiagnostics({ ...base, menubar: { supported: false, enabled: true, active: false, unreadCount: 0 } }, zh).menubar, '当前平台不支持');
+  assert.equal(pure.describeDiagnostics({ ...base, menubar: { supported: true, enabled: false, active: false, unreadCount: 0 } }, zh).menubar, '已关闭');
+  assert.equal(pure.describeDiagnostics({ ...base, menubar: { supported: true, enabled: true, active: true, unreadCount: 4 } }, zh).menubar, '运行中 · 4 个未读会话');
+  assert.equal(pure.describeDiagnostics({ ...base, menubar: { supported: true, enabled: true, active: false, unreadCount: 2 } }, en).menubar, 'Not running · 2 unread sessions');
+  assert.equal(pure.describeDiagnostics({ ...base, menubar: { supported: true, enabled: true, active: true, unreadCount: 1 } }, en).menubar, 'Running · 1 unread sessions');
+});
+
+test('ssr: menubarEnabled switch reads the setting and writes the patch, and the diagnostics row shows the menubar label', () => {
+  const runtime = makeRuntime(baseState({
+    settings: { ...defaultSettings(), menubarEnabled: false },
+    menubar: { supported: true, enabled: true, active: true, unreadCount: 3 },
+  }));
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime }));
+  assert.ok(html.includes('aria-label="macOS 菜单栏未读角标"'));
+  // The Switch stub renders attributes in a fixed order: role, aria-checked, aria-label.
+  const menubarSwitch = /<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="macOS 菜单栏未读角标"/.test(html);
+  assert.ok(menubarSwitch, 'the switch reflects settings.menubarEnabled=false');
+  // Exactly one switch carries the menubar label (a disabled menubar switch must not be
+  // silently omitted or duplicated).
+  assert.equal(html.split('aria-label="macOS 菜单栏未读角标"').length - 1, 1, 'one menubar switch');
+  assert.ok(html.includes('data-dsh-notify-diag-field="menubar"'));
+  assert.ok(html.includes('运行中 · 3 个未读会话'));
 });
 
 test('entry: apply registers plugins.bundle.config and the session menu item, without settings.section', () => {

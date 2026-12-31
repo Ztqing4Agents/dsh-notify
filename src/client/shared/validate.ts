@@ -8,8 +8,10 @@
 import type {
   CompletedPolicy,
   EventSwitches,
+  FocusEvent,
   HealthResponse,
   Locale,
+  MenubarStatus,
   NoticeKind,
   Settings,
   SettingsEvent,
@@ -52,6 +54,7 @@ export function defaultSettings(): Settings {
     badgeEnabled: true,
     muteSubagents: true,
     mutedSessionIds: [],
+    menubarEnabled: true,
   };
 }
 
@@ -93,6 +96,10 @@ export function normalizeSettings(value: unknown): Settings | null {
   if (typeof sound !== 'string' || !(SOUND_MODES as readonly string[]).includes(sound)) return null;
   if (typeof value.badgeEnabled !== 'boolean') return null;
   if (typeof value.muteSubagents !== 'boolean') return null;
+  // `menubarEnabled` was added after schemaVersion 1 shipped: a Host that predates it may
+  // omit the field, which normalizes to the schema default (true). A present field must be boolean.
+  if (value.menubarEnabled !== undefined && typeof value.menubarEnabled !== 'boolean') return null;
+  const menubarEnabled = value.menubarEnabled === undefined ? true : value.menubarEnabled;
   if (!Array.isArray(value.mutedSessionIds)) return null;
   if (!value.mutedSessionIds.every((item): item is string => typeof item === 'string')) return null;
   return {
@@ -107,6 +114,7 @@ export function normalizeSettings(value: unknown): Settings | null {
     badgeEnabled: value.badgeEnabled,
     muteSubagents: value.muteSubagents,
     mutedSessionIds: value.mutedSessionIds.slice(0, MAX_MUTED_SESSION_IDS),
+    menubarEnabled,
   };
 }
 
@@ -165,6 +173,27 @@ function asSettingsEvent(raw: Record<string, unknown>): SettingsEvent | null {
   return { seq: raw.seq, time: raw.time, kind: 'settings', settings: raw.settings as unknown as Settings };
 }
 
+/** Narrow a `focus` event payload (menu-bar "open a session" action). */
+function asFocusEvent(raw: Record<string, unknown>): FocusEvent | null {
+  if (typeof raw.seq !== 'number' || typeof raw.time !== 'number') return null;
+  if (typeof raw.sessionId !== 'string' || raw.sessionId === '') return null;
+  return { seq: raw.seq, time: raw.time, kind: 'focus', sessionId: raw.sessionId };
+}
+
+/**
+ * Narrow the optional `/health` `menubar` block. A missing or malformed block yields
+ * undefined so an older Host stays parseable and the diagnostics card shows nothing.
+ *
+ * @param value - untrusted payload field.
+ * @returns typed menubar status, or undefined.
+ */
+function asMenubarStatus(value: unknown): MenubarStatus | undefined {
+  if (!isRecord(value)) return undefined;
+  if (typeof value.supported !== 'boolean' || typeof value.enabled !== 'boolean' || typeof value.active !== 'boolean') return undefined;
+  if (typeof value.unreadCount !== 'number' || !Number.isFinite(value.unreadCount) || value.unreadCount < 0) return undefined;
+  return { supported: value.supported, enabled: value.enabled, active: value.active, unreadCount: value.unreadCount };
+}
+
 /**
  * Validate one stream event carrying a sequence number.
  *
@@ -180,6 +209,7 @@ export function asStreamEvent(value: unknown): StreamEvent | null {
   if (value.kind === 'show') return asShowEvent(value);
   if (value.kind === 'withdraw') return asWithdrawEvent(value);
   if (value.kind === 'settings') return asSettingsEvent(value);
+  if (value.kind === 'focus') return asFocusEvent(value);
   return null;
 }
 
@@ -202,6 +232,7 @@ export function normalizeHealth(value: unknown): HealthResponse | null {
   const supportedHosts = Array.isArray(value.supportedHosts)
     ? value.supportedHosts.filter((item): item is string => typeof item === 'string')
     : [];
+  const menubar = asMenubarStatus(value.menubar);
   return {
     ok: value.ok === true,
     version: typeof value.version === 'string' ? value.version : '',
@@ -213,6 +244,7 @@ export function normalizeHealth(value: unknown): HealthResponse | null {
     faults,
     hostVersion,
     supportedHosts,
+    ...(menubar !== undefined ? { menubar } : {}),
   };
 }
 

@@ -5,7 +5,7 @@ import { asBusMessage, createBus, BUS_CHANNEL } from '../../src/client/domains/t
 import { createSessionWatcher, readHostSessionKey } from '../../src/client/domains/delivery/session-watcher.ts';
 import { createAppRuntime, COMPAT_HINT_UNKNOWN_HOST, COMPAT_MALFORMED_THRESHOLD, DEBUG_GLOBAL, TEST_IDLE_MS_KEY, TEST_SESSION_KEY } from '../../src/client/app/runtime.ts';
 import { createI18n } from '../../src/client/shared/i18n.ts';
-import { isVersionAboveSupported } from '../../src/client/shared/validate.ts';
+import { isVersionAboveSupported, normalizeHealth, normalizeSettings, normalizeStreamPayload } from '../../src/client/shared/validate.ts';
 import { decideNotice, createAttentionGate } from '../../src/client/domains/delivery/attention-gate.ts';
 import { fakeClock, flush, makeChannelHub, makeSettings, makeShow, spyNotification, until } from './helpers.mjs';
 
@@ -326,6 +326,7 @@ function makeHost() {
     // Undefined keeps /health free of the Phase 4 host-version fields (older-host shape).
     hostVersion: undefined,
     supportedHosts: undefined,
+    menubar: undefined,
   };
   const waiters = [];
   const queued = [];
@@ -355,6 +356,7 @@ function makeHost() {
           faults: [],
           ...(state.hostVersion !== undefined ? { hostVersion: state.hostVersion } : {}),
           ...(state.supportedHosts !== undefined ? { supportedHosts: state.supportedHosts } : {}),
+          ...(state.menubar !== undefined ? { menubar: state.menubar } : {}),
         });
       }
       if (url === '/api/dsh-notify/settings') {
@@ -507,6 +509,42 @@ test('runtime: a cold start with queued history at the same cursor emits nothing
   assert.equal(env.spy.state.constructed.length, 0, 'no historical notification is replayed');
   assert.equal(env.runtime.diag.state().showCount, 0);
   runtime_dispose(env);
+});
+
+test('runtime: a focus event switches the window to the Session via the click handler path', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+  host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 0, events: [{ seq: 11, time: 1, kind: 'focus', sessionId: 'session-z' }] });
+  await until(() => env.opened.length === 1, 2000, 'session opened from the focus event');
+  assert.deepEqual(env.opened, ['session-z'], 'uiWorkspace.openSession is called with the requested session');
+  assert.equal(env.spy.state.constructed.length, 0, 'a focus event never constructs a notification');
+  runtime_dispose(env);
+});
+
+test('runtime: a malformed focus event (missing sessionId) is dropped as a structural anomaly', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+  host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 0, events: [{ seq: 11, time: 1, kind: 'focus' }] });
+  await until(() => env.runtime.diag.state().malformedEvents >= 1, 2000, 'malformed event counted');
+  assert.equal(env.opened.length, 0);
+  runtime_dispose(env);
+});
+
+test('runtime: menubar status from /health is exposed in the state snapshot, and absent keeps null', async () => {
+  const host = makeHost();
+  host.state.menubar = { supported: true, enabled: true, active: true, unreadCount: 3 };
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready, 2000, 'ready');
+  assert.deepEqual(env.runtime.diag.state().menubar, { supported: true, enabled: true, active: true, unreadCount: 3 });
+  runtime_dispose(env);
+
+  const host2 = makeHost();
+  const env2 = await bootRuntime(host2);
+  await until(() => env2.runtime.diag.ready, 2000, 'ready');
+  assert.equal(env2.runtime.diag.state().menubar, null, 'an older Host without the field keeps null');
+  runtime_dispose(env2);
 });
 
 test('runtime: withdraw event closes the shown notification and clears the badge', async () => {
@@ -1177,4 +1215,54 @@ test('runtime: Notification.permission denied degrades silently: no throw, no co
     console.error = originalError;
     runtime_dispose(env);
   }
+});
+
+
+/* ------------------------------------------------------------------ validate: focus + menubar */
+
+test('validate: asStreamEvent accepts a well-formed focus event and drops a malformed one', () => {
+  const payload = normalizeStreamPayload({
+    bootId: 'b',
+    seq: 3,
+    pendingCount: 0,
+    events: [
+      { seq: 1, time: 10, kind: 'focus', sessionId: 'sess-a' },
+      { seq: 2, time: 11, kind: 'focus' },
+      { seq: 3, time: 12, kind: 'focus', sessionId: '' },
+    ],
+  });
+  assert.ok(payload !== null);
+  assert.equal(payload.events.length, 1);
+  assert.deepEqual(payload.events[0], { seq: 1, time: 10, kind: 'focus', sessionId: 'sess-a' });
+});
+
+test('validate: normalizeHealth reads the optional menubar block and ignores a malformed one', () => {
+  const base = { ok: true, version: '0.1.0', platform: 'darwin', desktop: true, bootId: 'b', seq: 1, pendingCount: 0, faults: [] };
+  const withMenubar = normalizeHealth({ ...base, menubar: { supported: true, enabled: true, active: true, unreadCount: 2 } });
+  assert.deepEqual(withMenubar.menubar, { supported: true, enabled: true, active: true, unreadCount: 2 });
+  assert.equal(normalizeHealth(base).menubar, undefined, 'an older Host without the field still parses');
+  for (const bad of [{ supported: true }, { supported: true, enabled: true, active: true, unreadCount: -1 }, { supported: 'yes', enabled: true, active: true, unreadCount: 0 }, 'x']) {
+    assert.equal(normalizeHealth({ ...base, menubar: bad }).menubar, undefined);
+  }
+});
+
+test('validate: menubarEnabled defaults to true when missing and rejects a non-boolean', () => {
+  const base = makeSettings();
+  delete base.menubarEnabled;
+  assert.equal(normalizeSettings(base).menubarEnabled, true, 'older Host settings without the field normalize to the default');
+  assert.equal(normalizeSettings(makeSettings({ menubarEnabled: false })).menubarEnabled, false);
+  assert.equal(normalizeSettings(makeSettings({ menubarEnabled: 'off' })), null);
+});
+
+test('runtime: handleEvent(focus) goes through the click handler path: window.focus + openSession, never a Notification', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+  let focusCalls = 0;
+  env.win.focus = () => { focusCalls += 1; };
+  host.pushEvent({ bootId: BOOT_A, seq: 12, pendingCount: 0, events: [{ seq: 12, time: 2, kind: 'focus', sessionId: 'session-scroll' }] });
+  await until(() => env.opened.length === 1, 2000, 'session opened');
+  assert.equal(env.spy.state.constructed.length, 0, 'a focus event never constructs a Notification');
+  assert.equal(focusCalls, 1, 'the click handler called window.focus once');
+  runtime_dispose(env);
 });

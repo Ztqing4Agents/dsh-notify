@@ -54,5 +54,6 @@ export function fallbackState(): RuntimeState {
     supportedHosts: [],
     compatHint: null,
     malformedEvents: 0,
+    menubar: null,
   };
 }

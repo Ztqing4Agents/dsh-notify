@@ -63,7 +63,7 @@ export function fakeHost(options = {}) {
 
 /**
  * Start the plugin on an ephemeral loopback port.
- * @param {{dshHome?: string, agents?: {list: () => unknown}, fake?: ReturnType<typeof fakeHost>, timing?: {enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number}, focus?: import('../../lib/focus.js').FocusService}} [options] - harness options.
+ * @param {{dshHome?: string, agents?: {list: () => unknown}, fake?: ReturnType<typeof fakeHost>, timing?: {enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number}, focus?: import('../../lib/focus.js').FocusService, menubar?: Record<string, unknown>}} [options] - harness options.
  * @returns {Promise<{base: string, port: number, host: ReturnType<typeof fakeHost>, dispose: () => Promise<void>, dshHome: string, ownedHome: boolean, ready: Promise<void>}>} harness.
  */
 export async function startRoutes(options = {}) {
@@ -74,7 +74,11 @@ export async function startRoutes(options = {}) {
     ownedHome = true;
   }
   const host = options.fake ?? fakeHost(options);
-  const applyOptions = { ...(options.timing ?? {}), ...(options.focus !== undefined ? { focus: options.focus } : {}) };
+  const applyOptions = {
+    ...(options.timing ?? {}),
+    ...(options.focus !== undefined ? { focus: options.focus } : {}),
+    ...(options.menubar !== undefined ? { menubar: options.menubar } : {}),
+  };
   apply(host.ctx, { dshHome }, applyOptions);
   /** Resolves once the plugin's startup goal-phase backfill pass finished (or was skipped). */
   const ready = /** @type {Promise<void>|undefined} */ (/** @type {Record<string, unknown>} */ (host.ctx)['__dshNotifyReady']) ?? Promise.resolve();
@@ -109,13 +113,19 @@ export async function startRoutes(options = {}) {
     ownedHome,
     ready,
     dispose: async () => {
+      /** @type {unknown[]} */
+      const pending = [];
       for (const cleanup of [...host.cleanups].reverse()) {
         try {
-          cleanup();
+          // A disposer may return its cleanup promise (the menu bar hands back an
+          // in-flight view write); collect them so the temp home is not removed mid-write.
+          const result = cleanup();
+          if (result !== null && typeof result === 'object' && typeof /** @type {{then?: unknown}} */ (result).then === 'function') pending.push(result);
         } catch {
           // continue disposing the rest
         }
       }
+      await Promise.allSettled(pending);
       await new Promise((resolve) => server.close(() => resolve(undefined)));
       server.closeAllConnections?.();
       if (ownedHome) await rm(dshHome, { recursive: true, force: true });

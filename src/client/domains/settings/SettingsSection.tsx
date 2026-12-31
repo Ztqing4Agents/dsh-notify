@@ -204,6 +204,21 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
             />
           </Row>
 
+          <Row
+            row="menubarEnabled"
+            labelId={`${baseId}-menubar`}
+            hintId={`${baseId}-menubar-hint`}
+            label={t('settings.menubar.label')}
+            hint={t('settings.menubar.hint')}
+          >
+            <Switch
+              label={t('settings.menubar.label')}
+              checked={settings.menubarEnabled}
+              onChange={(next) => update({ menubarEnabled: next })}
+              describedBy={`${baseId}-menubar-hint`}
+            />
+          </Row>
+
           <div className="ntf_soundRow" data-dsh-notify-row="soundMode">
             <div className="ntf_rowText">
               <span className="ntf_label" id={`${baseId}-sound`}>{t('settings.sound.label')}</span>
@@ -378,6 +393,8 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
             <dd className="ntf_diagValue" data-dsh-notify-diag-field="role">{diag.role}</dd>
             <dt className="ntf_diagTerm">{t('settings.diag.last')}</dt>
             <dd className="ntf_diagValue" data-dsh-notify-diag-field="last">{diag.last}</dd>
+            <dt className="ntf_diagTerm">{t('settings.diag.menubar')}</dt>
+            <dd className="ntf_diagValue" data-dsh-notify-diag-field="menubar">{diag.menubar}</dd>
           </dl>
           {diag.compat === '' ? null : (
             <p className="ntf_hint" data-dsh-notify-diag-compat="" role="status">{diag.compat}</p>

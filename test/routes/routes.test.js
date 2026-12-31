@@ -80,7 +80,16 @@ describe('routes: health', () => {
     assert.ok(Array.isArray(res.body.faults));
     assert.equal(res.body.hostVersion, null, 'the fake host context has no profileContext service');
     assert.deepEqual(res.body.supportedHosts, ['0.4.0-rc.1']);
-    assert.deepEqual(Object.keys(res.body).sort(), ['bootId', 'desktop', 'faults', 'hostVersion', 'ok', 'pendingCount', 'platform', 'seq', 'supportedHosts', 'version'].sort());
+    assert.deepEqual(Object.keys(res.body).sort(), ['bootId', 'desktop', 'faults', 'hostVersion', 'menubar', 'ok', 'pendingCount', 'platform', 'seq', 'supportedHosts', 'version'].sort());
+    // The shape is fixed; on darwin with the default settings the helper really starts
+    // (osascript running the shipped JXA asset), on other platforms nothing is spawned.
+    assert.equal(res.body.menubar.supported, process.platform === 'darwin');
+    assert.equal(res.body.menubar.enabled, true);
+    assert.equal(typeof res.body.menubar.active, 'boolean');
+    if (process.platform === 'darwin') assert.equal(res.body.menubar.active, true, 'menubarEnabled defaults to true on darwin');
+    else assert.equal(res.body.menubar.active, false, 'no helper is spawned off darwin');
+    assert.equal(res.body.menubar.unreadCount, 0);
+    assert.deepEqual(Object.keys(res.body.menubar).sort(), ['active', 'enabled', 'supported', 'unreadCount']);
   });
 
   it('GET /health reports the host runtimeVersion from profileContext and tolerates a throwing ctx.get', async () => {
@@ -568,39 +577,58 @@ describe('routes: POST /presence', () => {
 });
 
 describe('routes: POST /focus', () => {
+  /**
+   * A focus service that records its calls instead of spawning a real `/usr/bin/open`
+   * (the default darwin service would raise the developer's real DSH window in tests).
+   * @returns {{calls: number, service: {raise: () => {ok: boolean, platform: string, desktop: boolean, raised: boolean, method: string, reason: string}}}} spy.
+   */
+  function focusSpy() {
+    const spy = { calls: 0, service: { raise: () => { spy.calls += 1; return { ok: true, platform: process.platform, desktop: false, raised: false, method: 'none', reason: 'spy' }; } } };
+    return spy;
+  }
+
   it('answers 200 with the platform contract of the injected focus service (no 501 any more)', async () => {
-    const res = await api('POST', ROUTES.focus, {});
-    assert.equal(res.status, 200);
-    assert.equal(res.body.ok, true);
-    assert.equal(res.body.platform, process.platform);
-    assert.equal(res.body.desktop, false);
-    assert.equal(res.body.raised, false);
-    if (process.platform === 'win32') {
-      assert.equal(res.body.method, 'none');
-      assert.equal(res.body.reason, 'not-desktop');
-    } else {
-      assert.equal(res.body.method, 'renderer');
-      assert.equal(res.body.reason, 'renderer-only');
+    const spy = focusSpy();
+    const isolated = await startRoutes({ focus: spy.service });
+    try {
+      const res = await call(isolated.base, 'POST', ROUTES.focus, { body: {} });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.ok, true);
+      assert.equal(res.body.platform, process.platform);
+      assert.equal(res.body.desktop, false);
+      assert.equal(spy.calls, 1);
+    } finally {
+      await isolated.dispose();
     }
   });
 
   it('is idempotent: repeated calls answer the same 200 body', async () => {
-    const first = await api('POST', ROUTES.focus, {});
-    const second = await api('POST', ROUTES.focus, {});
-    assert.equal(first.status, 200);
-    assert.equal(second.status, 200);
-    assert.deepEqual(second.body, first.body);
+    const isolated = await startRoutes({ focus: focusSpy().service });
+    try {
+      const first = await call(isolated.base, 'POST', ROUTES.focus, { body: {} });
+      const second = await call(isolated.base, 'POST', ROUTES.focus, { body: {} });
+      assert.equal(first.status, 200);
+      assert.equal(second.status, 200);
+      assert.deepEqual(second.body, first.body);
+    } finally {
+      await isolated.dispose();
+    }
   });
 
   it('answers 200 even with no body, and still enforces the guards first', async () => {
-    const empty = await call(harness.base, 'POST', ROUTES.focus);
-    assert.equal(empty.status, 200);
-    assert.equal(empty.body.ok, true);
-    const badOrigin = await api('POST', ROUTES.focus, {}, { origin: 'https://evil.example' });
-    assert.equal(badOrigin.status, 403);
-    assert.equal(badOrigin.body.error.code, 'E_FORBIDDEN');
-    const proxied = await api('POST', ROUTES.focus, {}, { 'x-forwarded-for': '1.2.3.4' });
-    assert.equal(proxied.status, 403);
+    const isolated = await startRoutes({ focus: focusSpy().service });
+    try {
+      const empty = await call(isolated.base, 'POST', ROUTES.focus);
+      assert.equal(empty.status, 200);
+      assert.equal(empty.body.ok, true);
+      const badOrigin = await call(isolated.base, 'POST', ROUTES.focus, { body: {}, headers: { origin: 'https://evil.example' } });
+      assert.equal(badOrigin.status, 403);
+      assert.equal(badOrigin.body.error.code, 'E_FORBIDDEN');
+      const proxied = await call(isolated.base, 'POST', ROUTES.focus, { body: {}, headers: { 'x-forwarded-for': '1.2.3.4' } });
+      assert.equal(proxied.status, 403);
+    } finally {
+      await isolated.dispose();
+    }
   });
 
   it('returns exactly what an injected focus service reports', async () => {
@@ -788,6 +816,241 @@ describe('routes: sessionQuery enrichment and apply re-entry', () => {
       for (const cleanup of [...fake.cleanups].reverse()) cleanup();
     } finally {
       await rm(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('routes: unread ledger and the menu-bar health field', () => {
+  /**
+   * Start an isolated harness whose plugin is driven through its host listeners directly
+   * (session/event, agent/disposed, presence) without touching any real DSH home.
+   * @returns {Promise<Awaited<ReturnType<typeof startRoutes>>>} isolated harness.
+   */
+  async function isolated() {
+    return startRoutes();
+  }
+
+  it('GET /health carries menubar { supported, enabled, active, unreadCount } and unreadCount follows the ledger', async () => {
+    const h = await isolated();
+    try {
+      const before = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(before.menubar.supported, process.platform === 'darwin');
+      assert.equal(before.menubar.unreadCount, 0);
+      assert.equal(before.menubar.enabled, true);
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      sessionEvent?.({ id: 'sess-u', header: { id: 'sess-u' } }, { type: 'tool/call', seq: 1, time: 1, data: { callId: 'c1', name: 'ask_user_question', arguments: '{"questions":[{"id":"q1","question":"Pick one","options":[{"label":"a"}]}]}' } });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const after = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(after.menubar.unreadCount, 1);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('POST /presence with focused + activeSessionId clears that session from the unread ledger', async () => {
+    const h = await isolated();
+    try {
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      sessionEvent?.({ id: 'sess-f', header: { id: 'sess-f' } }, { type: 'turn/end', seq: 1, time: 1, data: { turn: 1, reason: { kind: 'completed' } } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
+      // Unfocused report: does not clear.
+      const unfocused = await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w1', focused: false, activeSessionId: 'sess-f' } });
+      assert.equal(unfocused.status, 200);
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
+      // Focused report on another session: does not clear.
+      await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w1', focused: true, activeSessionId: 'sess-other' } });
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
+      // Focused report on this session: clears.
+      await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w1', focused: true, activeSessionId: 'sess-f' } });
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('POST /presence with focused + keepOnReturn=false clears a pending approval through withdraw', async () => {
+    const h = await isolated();
+    try {
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      sessionEvent?.({ id: 'sess-p', header: { id: 'sess-p' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap1', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
+      const res = await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w2', focused: true, activeSessionId: 'sess-p' } });
+      assert.equal(res.body.withdrawn, true);
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('POST /settings clears muted sessions and wipes the ledger when the master switch is turned off', async () => {
+    const h = await isolated();
+    try {
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      sessionEvent?.({ id: 'sess-m', header: { id: 'sess-m' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap2', toolName: 'bash' } });
+      sessionEvent?.({ id: 'sess-n', header: { id: 'sess-n' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap3', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 2);
+      const muted = await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: ['sess-m'] } });
+      assert.equal(muted.status, 200);
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
+      const off = await call(h.base, 'POST', ROUTES.settings, { body: { enabled: false } });
+      assert.equal(off.status, 200);
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0);
+      await call(h.base, 'POST', ROUTES.settings, { body: { enabled: true } });
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('a notice for the session the user is looking at is NOT added to the unread ledger', async () => {
+    const h = await isolated();
+    try {
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w3', focused: true, activeSessionId: 'sess-v' } });
+      sessionEvent?.({ id: 'sess-v', header: { id: 'sess-v' } }, { type: 'turn/end', seq: 1, time: 1, data: { turn: 1, reason: { kind: 'completed' } } });
+      sessionEvent?.({ id: 'sess-v', header: { id: 'sess-v' } }, { type: 'approval/asked', seq: 2, time: 2, data: { id: 'ap4', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0);
+      // An unfocused window with the same active session does not count as viewing.
+      await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w3', focused: false, activeSessionId: 'sess-v' } });
+      sessionEvent?.({ id: 'sess-v', header: { id: 'sess-v' } }, { type: 'approval/asked', seq: 3, time: 3, data: { id: 'ap5', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('POST /settings { menubarEnabled: false } stops the helper and true starts it again (mock spawn, no real osascript)', async () => {
+    const spawnCalls = [];
+    const children = [];
+    const spawnImpl = (command, args, options) => {
+      const child = { killed: false, unrefed: false, kill() { child.killed = true; }, unref() { child.unrefed = true; }, on() { return child; }, once() { return child; } };
+      spawnCalls.push({ command, args: [...args], options });
+      children.push(child);
+      return child;
+    };
+    const h = await startRoutes({ menubar: { spawnImpl, throttleMs: 0, stopGraceMs: 5 } });
+    try {
+      if (process.platform === 'darwin') {
+        assert.equal(spawnCalls.length, 1, 'menubarEnabled defaults to true on darwin: the helper starts once');
+        assert.equal(spawnCalls[0].command, '/usr/bin/osascript');
+        const off = await call(h.base, 'POST', ROUTES.settings, { body: { menubarEnabled: false } });
+        assert.equal(off.status, 200);
+        assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.enabled, false);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        assert.equal(children[0].killed, true, 'turning the switch off stops the helper (quit grace expires, then kill)');
+        const on = await call(h.base, 'POST', ROUTES.settings, { body: { menubarEnabled: true } });
+        assert.equal(on.status, 200);
+        assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.enabled, true);
+        assert.equal(spawnCalls.length, 2, 'turning the switch on starts a fresh helper');
+      } else {
+        assert.equal(spawnCalls.length, 0, 'off darwin no helper is ever spawned');
+        assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.active, false);
+      }
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('privacyMode flips the view written for the menu bar (titles blanked)', async () => {
+    const { readFile, mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const home = await mkdtemp(join(tmpdir(), 'dsh-notify-privacy-view-'));
+    const spawnImpl = () => ({ killed: false, kill() {}, unref() {}, on() { return this; }, once() { return this; } });
+    const h = await startRoutes({ dshHome: home, menubar: { spawnImpl, throttleMs: 0 } });
+    try {
+      if (process.platform !== 'darwin') return;
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      sessionEvent?.({ id: 'sess-priv', header: { id: 'sess-priv' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'apv', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const before = JSON.parse(await readFile(join(home, 'dsh-notify', 'menubar-view.json'), 'utf8'));
+      assert.equal(before.count, 1);
+      await call(h.base, 'POST', ROUTES.settings, { body: { privacyMode: true } });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const after = JSON.parse(await readFile(join(home, 'dsh-notify', 'menubar-view.json'), 'utf8'));
+      assert.equal(after.items[0].title, '', 'privacyMode blanks titles in the view');
+      assert.equal(after.items[0].kind, 'approval');
+    } finally {
+      await h.dispose();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('user-questions/request and agent/disposed settle the pending part; completed outcomes survive until focus', async () => {
+    const h = await isolated();
+    try {
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      const disposed = h.host.listeners.get('agent/disposed')?.[0];
+      sessionEvent?.({ id: 'sess-x', header: { id: 'sess-x' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap6', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      disposed?.({ agent: { id: 'sess-x', session: { header: { id: 'sess-x' } } } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 'disposed settles the pending kind into a finished outcome');
+      await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w4', focused: true, activeSessionId: 'sess-x' } });
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0);
+    } finally {
+      await h.dispose();
+    }
+  });
+});
+
+describe('routes: unread ledger clearing edge cases', () => {
+  /**
+   * Start an isolated harness with a mocked menubar spawn (no real osascript/_open_).
+   * @returns {Promise<Awaited<ReturnType<typeof startRoutes>>>} isolated harness.
+   */
+  async function isolated() {
+    return startRoutes({ menubar: { spawnImpl: () => ({ kill() {}, unref() {}, on() { return this; }, once() { return this; } }), throttleMs: 0, stopGraceMs: 5 } });
+  }
+
+  it('POST /presence focused + keepOnReturn=true keeps a pending blocking entry unread, but clears a finished outcome', async () => {
+    const h = await isolated();
+    try {
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      // Pending approval: the banner is still waiting; choosing to keep it keeps the session unread.
+      sessionEvent?.({ id: 'sess-k', header: { id: 'sess-k' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'apk', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      await call(h.base, 'POST', ROUTES.settings, { body: { keepOnReturn: true } });
+      await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'wk', focused: true, activeSessionId: 'sess-k' } });
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 'keepOnReturn keeps the pending entry unread');
+      // A completed outcome is marked read as soon as the focused window reports the session.
+      sessionEvent?.({ id: 'sess-k2', header: { id: 'sess-k2' } }, { type: 'turn/end', seq: 2, time: 1, data: { turn: 1, reason: { kind: 'completed' } } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 2);
+      await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'wk', focused: true, activeSessionId: 'sess-k2' } });
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 'the finished outcome clears, the pending one stays');
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('a muted session stops adding new unread entries (mutedSessionIds is honoured before the ledger)', async () => {
+    const h = await isolated();
+    try {
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: ['sess-mute'] } });
+      sessionEvent?.({ id: 'sess-mute', header: { id: 'sess-mute' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'apm', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0, 'a muted session never reaches the ledger');
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('an unfocused window reporting a session never clears it from the unread ledger', async () => {
+    const h = await isolated();
+    try {
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      sessionEvent?.({ id: 'sess-u2', header: { id: 'sess-u2' } }, { type: 'turn/end', seq: 1, time: 1, data: { turn: 1, reason: { kind: 'completed' } } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'wu', focused: false, activeSessionId: 'sess-u2' } });
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
+    } finally {
+      await h.dispose();
     }
   });
 });

@@ -19,6 +19,10 @@
  *   R9  no `localStorage` / `sessionStorage` / `navigator.setAppBadge` access on the Host side
  *   R10 no `icon` option passed to a Notification constructor (`options.icon` / `icon:` inside a Notification call)
  *   R11 no external binary helper names (swift / powershell / pwsh / osascript / dbus-next / terminal-notifier)
+ *       exempt: `lib/menubar.js` is the single macOS menu-bar module and legitimately
+ *       names `osascript` to run the shipped JXA asset (`assets/menubar-darwin.js`) via
+ *       `/usr/bin/osascript -l JavaScript`; the other helper names stay banned there too,
+ *       and every other file stays strictly under R11.
  *   R12 `lib/shared/*` and other lib modules depend only on node built-ins and each other (no bare third-party imports)
  *   R13 no leftover `TODO` / `FIXME` / `XXX` markers
  *
@@ -240,6 +244,14 @@ const COLOR_FN = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\s*\(/i;
 const BANNED_WORDS = new Set(['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'dangerouslySetInnerHTML', 'MutationObserver', 'querySelector', 'querySelectorAll', 'getElementById', 'getElementsByClassName', 'getElementsByTagName', 'localStorage', 'sessionStorage', 'eval']);
 const BANNED_EXTERNALS = new Set(['swift', 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe', 'osascript', 'dbus-next', 'terminal-notifier']);
 
+/**
+ * R11 exemptions: file (relative, posix) -> helper names allowed in that file only.
+ * `lib/menubar.js` runs the shipped JXA asset through the macOS system `osascript`
+ * interpreter (no compiled helper, no third-party binary); nothing else is exempt.
+ * @type {Map<string, ReadonlySet<string>>}
+ */
+const R11_EXEMPT = new Map([['lib/menubar.js', new Set(['osascript'])]]);
+
 for (const file of files) {
   const rel = relative(ROOT, file).split(sep).join('/');
   const text = readFileSync(file, 'utf8');
@@ -306,7 +318,9 @@ for (const file of files) {
     }
 
     // R11: external binary helper names in string literals only.
-    if ((token.type === 'string' || token.type === 'template') && BANNED_EXTERNALS.has(token.value.trim().toLowerCase())) {
+    const r11Exempt = R11_EXEMPT.get(rel);
+    if ((token.type === 'string' || token.type === 'template') && BANNED_EXTERNALS.has(token.value.trim().toLowerCase())
+      && !(r11Exempt !== undefined && r11Exempt.has(token.value.trim().toLowerCase()))) {
       hit(rel, token.line, 'R11', `external helper ${JSON.stringify(token.value)}`);
     }
 
