@@ -6,6 +6,23 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-01
+
+`dsh-notify` 为 macOS 带来菜单栏未读角标：菜单栏常驻一枚纯色 Template 鲸鱼图标与未读会话数，左键拉起 DeepSeek Harness，右键展开未读列表并快速跳转。已验证宿主仍为 DeepSeek Harness Desktop `0.4.0-rc.1`（macOS arm64），支持区间 `>=0.4.0-0 <0.5.0-0`。
+
+### Added
+
+- **macOS 原生菜单栏未读角标**：新增随插件内置的 JXA 菜单栏助手（`assets/menubar-darwin.js`），由 Host 的 `lib/menubar.js` 生命周期管理；菜单栏显示未读会话数（按会话去重，最多「99+」），图标为纯色 Template 鲸鱼轮廓，自动适配浅色/深色菜单栏。
+- **未读会话账本**：`lib/unread.js` 维护按 `sessionId` 去重的未读表，支持高优先级不被低覆盖、聚焦/静音/总开关/全部已读清零、隐私模式隐藏标题；新增 `/api/dsh-notify/health` 的 `menubar: { supported, enabled, active, unreadCount }` 字段与 `focus` 流事件。
+- **左键拉起 + 右键菜单交互**：左键直接拉起 DSH 主窗口（含红叉隐藏的窗口），右键展开未读会话列表，点击即跳转到对应会话；菜单提供「打开 DeepSeek Harness」「全部标记已读」「暂停 / 恢复通知」。
+- **插件设置与诊断**：设置页「通知行为」新增「macOS 菜单栏未读角标」开关（`settings.menubarEnabled`，向后兼容、不升 `schemaVersion`）；运行诊断卡增加菜单栏状态；高优先级通知的未读条目会异步补全会话标题。
+
+### Fixed
+
+- 菜单栏助手改用原生 `app.run()` 事件循环与 0.5 s 定时轮询，修复点击偶发无响应与宿主退出后残留进程的问题。
+- 菜单栏图标改为正确的实心鲸鱼轮廓（修复空心细线路径），并统一 1x / 2x 渲染内边距。
+- 审批/选择/输入类待处理项结清且无附带完成/失败结果时直接清除未读条目，不再留下幽灵未读；菜单栏熔断后可在设置页关再开恢复，稳定运行后退出的计数会重置。
+
 ## [0.1.0] - 2026-12-28
 
 `dsh-notify` 的首个公开版本。它把 DeepSeek Harness 的审批、提问、回合完成与失败事件转成操作系统原生通知，并在点击后回到对应会话；已验证宿主为 DeepSeek Harness Desktop `0.4.0-rc.1`（macOS arm64），支持区间 `>=0.4.0-0 <0.5.0-0`。

@@ -66,7 +66,9 @@
 
 ## 样式与主题
 
-`settings.css` 只用 `ntf_*` 类选择器；不写颜色字面量、不用 `!important`、不引用未知 token、不硬编码 CJK。颜色只引用宿主 token、暗色由宿主切换；token 前缀、来源与暗色选择器见 [host-support.md](host-support.md)。`tokens.css` 由 `scripts/sync-host-tokens.mjs` 从 `docs/reference/host-baseline.json` 生成，作用域 `.ntf_tokens`，不参与级联。`host-shell/styles.ts` 注入 `<style data-plugin-css="dsh-notify/client.css">`，只含 `settings.css`，模块级标志保证每文档一份，`remove()` 幂等；不查询宿主节点、不观察 DOM。
+`settings.css` 只用 `ntf_*` 类选择器；不写颜色字面量、不用 `!important`、不引用未知 token、不硬编码 CJK。颜色只引用宿主 token、暗色由宿主切换；token 前缀、来源与暗色选择器见 [host-support.md](host-support.md)。
+`tokens.css` 由 `scripts/sync-host-tokens.mjs` 从 `docs/reference/host-baseline.json` 生成，作用域 `.ntf_tokens`，不参与级联。
+`host-shell/styles.ts` 注入 `<style data-plugin-css="dsh-notify/client.css">`，只含 `settings.css`，模块级标志保证每文档一份，`remove()` 幂等；不查询宿主节点、不观察 DOM。
 
 ## i18n 与文案
 
@@ -86,7 +88,8 @@
 
 ## 测试钩子边界
 
-运行时在页面上暴露 `window.__dshNotify`（`globalThis.__dshNotify`）：`state()` 返回 `RuntimeState` 快照（含 `menubar`：`/health` 的菜单栏状态或 `null`）；`setTestIdleMs(ms | null)` 设置闲置阈值覆盖（等价于 `__DSH_NOTIFY_TEST_IDLE_MS__`，只影响 `AttentionGate`）；`simulateSessionSwitch(key | null)` 写入 / 清除 `__DSH_NOTIFY_TEST_SESSION__` 并调用 watcher 的同一失效回调；另有 `ctx`、`settings`、`ready`、`notes` 与 `parts`。
+运行时在页面上暴露 `window.__dshNotify`（`globalThis.__dshNotify`）：`state()` 返回 `RuntimeState` 快照（含 `menubar`：`/health` 的菜单栏状态或 `null`）。
+`setTestIdleMs(ms | null)` 设置闲置阈值覆盖（等价于 `__DSH_NOTIFY_TEST_IDLE_MS__`，只影响 `AttentionGate`）；`simulateSessionSwitch(key | null)` 写入/清除 `__DSH_NOTIFY_TEST_SESSION__` 并调用 watcher 的同一失效回调；另有 `ctx`、`settings`、`ready`、`notes` 与 `parts`。
 测试钩子只供测试与自动化门禁使用，未调用时无可见副作用；`dispose()` 时若全局仍指向本实例则删除 `__dshNotify` 与 `__dshNotifyI18n`。
 
 ## 验收

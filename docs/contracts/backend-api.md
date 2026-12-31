@@ -18,7 +18,8 @@ Host 半部的 HTTP 接口：路由清单、鉴权模型、守卫顺序、`/heal
 
 ## 鉴权模型与守卫
 
-Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cookie 时宿主回 401/503；`auth: 'anonymous'` 只跳过 Peer 检查，宿主 `dsh-client-connection` 的同源围栏仍然生效。本插件全部路由使用 `auth: 'anonymous'`，并在 `ctx.effect` 内用 `{ prepend: true }` 注册 `webserver/authorize` 监听：仅当请求策略是 `anonymous`、传输是 http、路径是 `/api/dsh-notify` 或 `/api/dsh-notify/*` 时返回 `{ kind: 'allow' }`，其余交还宿主默认处理，使 `dsh-app://app` 渲染层写请求不先被同源围栏拒掉。
+Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cookie 时宿主回 401/503；`auth: 'anonymous'` 只跳过 Peer 检查，宿主 `dsh-client-connection` 的同源围栏仍然生效。
+本插件全部路由使用 `auth: 'anonymous'`，并在 `ctx.effect` 内用 `{ prepend: true }` 注册 `webserver/authorize` 监听：仅当策略 `anonymous`、传输 http、路径为 `/api/dsh-notify` 或 `/api/dsh-notify/*` 时返回 `{ kind: 'allow' }`，其余交还宿主默认处理，使 `dsh-app://app` 渲染层写请求不先被同源围栏拒掉。
 
 真正授权由每个 handler 第一句执行的 `checkRequest(request, { mutating })` 完成，顺序固定：
 
@@ -54,7 +55,8 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 
 `GET` 返回内存中的当前设置克隆（每次新对象，调用方改不到内部状态）。`POST` 接受 Settings 的任意子集作为补丁：顶层键逐个替换，`events` 只做键级合并；空对象是合法 no-op，返回当前设置。未知顶层键、未知 `events` 键、类型不符、枚举越界、数值或列表越界都回 `422 E_INVALID_SETTINGS`，`message` 形如 `events.burst: must be a boolean`；校验边界以 `lib/settings-store.js` 的 schema 为准，字段含义见 [data-model.md](data-model.md)。
 
-持久化、写锁与原子写语义见 [data-model.md](data-model.md) 的 Settings 节；写失败回 `500 E_SETTINGS_IO` 且内存状态不变。写成功后返回更新后的设置，并调用 `queue.broadcastSettings(updated)` 追加一条 `settings` 流事件（唤醒挂起的 Long-Poll）。写成功还会先调用注入的 `onSettingsUpdated(updated)` 钩子：`index.js` 用它清空 `mutedSessionIds` 对应未读、总开关关闭时清空全部未读，并把 `menubarEnabled` / `privacyMode` / `enabled` 同步到菜单栏控制器（含 start/stop）。
+持久化、写锁与原子写语义见 [data-model.md](data-model.md) 的 Settings 节；写失败回 `500 E_SETTINGS_IO` 且内存状态不变。写成功后返回更新后的设置，并调用 `queue.broadcastSettings(updated)` 追加一条 `settings` 流事件（唤醒挂起的 Long-Poll）。
+写成功还会先调用注入的 `onSettingsUpdated(updated)` 钩子：清空 `mutedSessionIds` 对应未读、总开关关闭时清空全部未读，并把 `menubarEnabled` / `privacyMode` / `enabled` 同步到菜单栏控制器（含 start/stop）。
 
 ## GET /events（Long-Poll 主链）
 
@@ -62,7 +64,8 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 - `timeout`：最长挂起秒数，缺省 `LONG_POLL_DEFAULT_SECONDS`，须匹配 `^\d{1,6}$`，大于 `LONG_POLL_MAX_SECONDS` 时截断到该上限。
 - `boot`：游标所属的 `bootId`。给出且与当前不同时立即回 `200 { bootId, seq, pendingCount, events: [] }`——冷启动基线，旧进程历史绝不补发；缺省视为同一启动、只认 `after`。
 
-挂起与唤醒：缓冲里已有 `seq > after` 的事件时立即返回；否则挂起，直到新事件发布（返回全部 `seq > after` 的事件，升序）、`timeout` 到期（返回空 `events`）、客户端断开（`response` 关闭触发 `AbortController` 并清理 waiter）或路由 `dispose()`。`after` 大于当前 `seq` 时按 `seq` 截断。每次响应都带 `{ bootId, seq, pendingCount, events }`：`seq` 是当前最高序号，`pendingCount` 含本条事件已登记的阻塞通知。事件结构与环形缓冲语义见 [data-model.md](data-model.md) 的 StreamEvent 节；`dispose()` 后挂起请求以当前基线空事件结束。
+挂起与唤醒：缓冲里已有 `seq > after` 的事件时立即返回；否则挂起，直到新事件发布（返回全部 `seq > after` 的事件，升序）、`timeout` 到期（空 `events`）、客户端断开或路由 `dispose()`。`after` 大于当前 `seq` 时按 `seq` 截断。
+每次响应都带 `{ bootId, seq, pendingCount, events }`：`seq` 是当前最高序号，`pendingCount` 含本条事件已登记的阻塞通知。事件结构与环形缓冲见 [data-model.md](data-model.md) 的 StreamEvent 节；`dispose()` 后挂起请求以当前基线空事件结束。
 
 ## POST /test
 
@@ -78,7 +81,8 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 
 `focused === true`、`activeSessionId !== null` 且 `keepOnReturn === false` 时，对 `activeSessionId` 执行 `queue.withdraw(activeSessionId, 'return')`，有活跃通知被撤下时 `withdrawn: true`，否则 `false`；响应以 `PresenceResponse` 为准。`presence` 表只用于诊断、淘汰与「是否正在查看该会话」判断；`dispose()` 清空。
 
-未读账本清零：`focused === true` 且 `activeSessionId !== null` 时（注入 `unreadLedger` 才执行）——`withdrawn` 或 `keepOnReturn !== true` 时整条会话从未读账本清除（`clearOnFocus`）；`keepOnReturn === true` 且该会话仍有待处理（`hasPending`）时只清已完成/失败的那部分（`clearFinished`），无待处理时同样整条清除。未聚焦的上报不清零。`isViewingSession(sessionId)` 由同一 `presence` 表得出：存在 `focused === true && activeSessionId === sessionId` 的窗口即为正在查看。
+未读账本清零：`focused === true` 且 `activeSessionId !== null` 时（注入 `unreadLedger` 才执行）——`withdrawn` 或 `keepOnReturn !== true` 时整条清除（`clearOnFocus`）；`keepOnReturn === true` 且仍有待处理时只清已完成/失败部分（`clearFinished`），无待处理时同样整条清除。未聚焦上报不清零。
+`isViewingSession(sessionId)` 由同一 `presence` 表得出：存在 `focused === true && activeSessionId === sessionId` 的窗口即为正在查看。
 
 ## POST /focus
 

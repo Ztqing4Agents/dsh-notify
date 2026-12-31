@@ -14,7 +14,8 @@ Native OS desktop notifications for DeepSeek Harness - preserves DSH's native ap
 - **Native notifications, app icon preserved**: notifications are created inside DeepSeek Harness's renderer without replacing the app icon; a new notification for the same session replaces the old one.
 - **One notifier per machine**: DSH windows share a single notifier, and the next window takes over when the leader closes.
 - **Quiet by design**: one notification per session, a short burst summary for consecutive completions, per-kind switches, session mute, subagent mute and foreground idle detection.
-- **Plugin detail settings**: open Plugins → `@ztqing4agents/dsh-notify` → Settings for five groups: Notification behavior, Event types, Do not disturb and mute, Quick tests, Diagnostics.
+- **macOS menu-bar unread badge**: a template whale icon (auto light/dark) and unread session count (deduplicated per session) sit in the menu bar; left click raises DeepSeek Harness, right click lists unread sessions and jumps to one or marks all read / pauses notifications.
+- **Plugin detail settings**: open Plugins → `@ztqing4agents/dsh-notify` → Settings for five groups: Notification behavior (incl. the macOS menu-bar badge switch), Event types, Do not disturb and mute, Quick tests, Diagnostics.
 - **Session context-menu mute and self-healing diagnostics**: mute or unmute a session from its row menu; reconnect with backoff after disconnects, no history replay after a host restart, and graceful degradation when permission is denied.
 
 ## Compatibility
@@ -60,11 +61,11 @@ The configuration view lives in the plugin detail page's Settings tab and has fi
 
 ![Plugin detail page Settings tab: notification behavior, event types, quiet mode and mute, quick tests and diagnostics](https://raw.githubusercontent.com/Ztqing4Agents/dsh-notify/main/docs/assets/settings-page.png)
 
-- **Notification behavior**: master switch; sound mode (System, Off or Soft chime); foreground idle threshold 0–60 minutes (default 3; 0 disables the idle rule while blur still counts as away).
+- **Notification behavior**: master switch; sound mode (System, Off or Soft chime); foreground idle threshold 0–60 minutes (default 3; 0 disables the idle rule while blur still counts as away); the "macOS menu-bar unread badge" switch (on by default, macOS only).
 - **Event types**: approval, questions, completed, failed and burst folding; "questions" controls both choice and input notices.
 - **Do not disturb and mute**: privacy mode (notification bodies become empty and only the kind and session title remain; the diagnostics card hides the session title); muted sessions (add manually, add the current session in one click, remove entries one by one).
 - **Quick tests**: send synthetic approval / completed / failed notices; the status line shows the latest result.
-- **Diagnostics**: notification permission, connection state, window role (Leader / Follower) and the latest delivery or suppression kind and reason; a compatibility hint appears when the host is newer than any verified version and events keep failing validation.
+- **Diagnostics**: notification permission, connection state, window role (Leader / Follower), menu-bar status (running / off / unsupported platform) and the latest delivery or suppression kind and reason; a compatibility hint appears when the host is newer than any verified version and events keep failing validation.
 
 By default completed notices are shown only when the window is blurred or idle. A few advanced policies (completed-notification policy, auto-withdraw on return, app badge, subagent mute) live in settings; the current settings page provides no controls for them.
 
@@ -72,6 +73,7 @@ By default completed notices are shown only when the window is blurred or idle. 
 
 - **Session mute**: use "Mute this session" or "Unmute" in a sidebar session's context menu; the state is saved by the plugin and shared across windows, and muted sessions never produce notifications.
 - **Clicking a notification**: focuses the window and opens the matching session; on Windows Desktop, a minimized or hidden main window is also raised to the front, while macOS and Linux focus the window directly.
+- **Menu-bar badge (macOS)**: left click raises the main window (including one hidden via the red close button); right click lists unread sessions and clicks jump to one; unread is deduplicated per session and capped at "99+", and privacy mode hides session titles in the list.
 - **Permission denied**: the plugin neither throws nor retries; the diagnostics card shows "Not authorized", the latest delivery line shows the suppression reason, and everything else keeps working; once notifications are allowed again, the next event is delivered normally.
 
 ## Privacy and permissions

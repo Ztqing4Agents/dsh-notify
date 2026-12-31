@@ -135,7 +135,12 @@ test('release docs: READMEs, CHANGELOG and the per-version release note exist an
   const release = readFileSync(join(ROOT, 'docs', 'releases', `v${pkg.version}.md`), 'utf8');
   assert.equal(release.split('\n')[0], `# v${pkg.version}`);
   assert.ok(release.includes('**详细变更日志**') && release.includes('CHANGELOG.md'));
-  assert.ok(release.includes('#010---2026-12-28'), 'CHANGELOG anchor matches the [0.1.0] heading');
+  // The anchor is derived from the current version heading in CHANGELOG: `[x.y.z] - date`
+  // becomes `#xyz---date` (Keep a Changelog heading anchor). Must match the release doc.
+  const heading = /^## \[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})$/m.exec(changelog);
+  assert.ok(heading !== null, 'CHANGELOG has a dated version heading');
+  const anchor = `#${heading[1].replace(/\./g, '')}---${heading[2]}`;
+  assert.ok(release.includes(anchor), `CHANGELOG anchor (${anchor}) matches the [${heading[1]}] heading`);
 });
 
 test('publish workflow: tag trigger, OIDC permissions, Node 24, no auth token fields, publish then release', () => {
@@ -193,7 +198,7 @@ test('package.json: strict files whitelist, prepublishOnly chain and the release
   assert.ok(at('check:i18n') >= 0 && at('check:docs:standards') > at('check:i18n'), 'docs gate follows check:i18n');
   assert.ok(at('check:tokens') > at('check:docs:standards'), 'docs gate precedes check:tokens');
   assert.equal(chain[chain.length - 1], 'npm run check:types');
-  assert.equal(pkg.version, '0.1.0');
+  assert.ok(/^\d+\.\d+\.\d+$/.test(pkg.version), 'package version is a plain semver');
   assert.equal(existsSync(join(ROOT, 'scripts', 'check-docs-standards.mjs')), false, 'legacy docs gate is removed');
   assert.equal(existsSync(join(ROOT, 'docs', 'blueprint.md')), false, 'blueprint is removed');
 });
@@ -209,11 +214,11 @@ test('release-body: strips the leading title, keeps the body, rejects empty bodi
   for (const bad of ['0.1.0', 'v1.2', 'v1.2.3.4', 'release-1']) {
     assert.throws(() => versionOfTag(bad), /vX\.Y\.Z/);
   }
-  const cli = spawnSync(process.execPath, [join(ROOT, 'scripts', 'release-body.mjs'), 'v0.1.0'], { cwd: ROOT, encoding: 'utf8' });
+  const cli = spawnSync(process.execPath, [join(ROOT, 'scripts', 'release-body.mjs'), `v${pkg.version}`], { cwd: ROOT, encoding: 'utf8' });
   assert.equal(cli.status, 0, cli.stderr);
   assert.ok(cli.stdout.length > 0);
-  assert.ok(!cli.stdout.startsWith('# v0.1.0'));
-  assert.ok(cli.stdout.startsWith('`dsh-notify` 的首个公开版本'));
+  assert.ok(!cli.stdout.startsWith(`# v${pkg.version}`));
+  assert.ok(cli.stdout.length > 20 && !cli.stdout.startsWith('#'));
   assert.equal(spawnSync(process.execPath, [join(ROOT, 'scripts', 'release-body.mjs'), 'v9.9.9'], { cwd: ROOT, encoding: 'utf8' }).status !== 0, true);
   assert.equal(spawnSync(process.execPath, [join(ROOT, 'scripts', 'release-body.mjs'), 'not-a-tag'], { cwd: ROOT, encoding: 'utf8' }).status !== 0, true);
 });
@@ -239,8 +244,9 @@ test('check-version: pure assertions for semver, host range, files whitelist and
   const badFiles = evaluateVersion({ pkg: { ...pkg, files: [...pkg.files, 'test'] }, headTags: [], allTags: [], gitAvailable: true, npmTag: '', root: ROOT });
   assert.ok(badFiles.failures.some((f) => f.startsWith('5.') && f.includes('test')));
 
-  const badTag = evaluateVersion({ pkg, headTags: ['v0.2.0'], allTags: ['v0.2.0'], gitAvailable: true, npmTag: '', root: ROOT });
-  assert.ok(badTag.failures.some((f) => f.startsWith('2.') && f.includes('v0.2.0')));
+  const wrongTag = `v${pkg.version.split('.').map((part, i) => (i === 2 ? String(Number(part) + 1) : part)).join('.')}`;
+  const badTag = evaluateVersion({ pkg, headTags: [wrongTag], allTags: [wrongTag], gitAvailable: true, npmTag: '', root: ROOT });
+  assert.ok(badTag.failures.some((f) => f.startsWith('2.') && f.includes(wrongTag)));
 
   const badRange = evaluateVersion({ pkg: { ...pkg, engines: { ...pkg.engines, dsh: '>=0.3.0-0 <0.4.0-0' } }, headTags: [], allTags: [], gitAvailable: true, npmTag: '', root: ROOT });
   assert.ok(badRange.failures.some((f) => f.startsWith('3.') && f.includes('engines.dsh')));
@@ -273,8 +279,8 @@ test('check-version CLI: exits 0 in the repo and fails on a bad files whitelist 
   const tmp = mkdtempSync(join(tmpdir(), 'dsh-notify-version-cli-'));
   try {
     mkdirSync(join(tmp, 'docs', 'releases'), { recursive: true });
-    writeFileSync(join(tmp, 'docs', 'releases', 'v0.1.0.md'), '# v0.1.0\n\n正文\n');
-    writeFileSync(join(tmp, 'CHANGELOG.md'), '# Changelog\n\n## [0.1.0] - 2026-12-28\n');
+    writeFileSync(join(tmp, 'docs', 'releases', `v${pkg.version}.md`), `# v${pkg.version}\n\n正文\n`);
+    writeFileSync(join(tmp, 'CHANGELOG.md'), `# Changelog\n\n## [${pkg.version}] - 2027-01-01\n`);
     writeFileSync(join(tmp, 'package.json'), `${JSON.stringify({ ...pkg, files: ['index.js', 'test'] }, null, 2)}\n`);
     const bad = spawnSync(process.execPath, [join(ROOT, 'scripts', 'check-version.mjs'), '--root', tmp], { encoding: 'utf8' });
     assert.equal(bad.status, 1);
