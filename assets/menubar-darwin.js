@@ -93,7 +93,7 @@ function renderWhaleBitmap(commands, pxW, pxH) {
     if (!ctx) return null;
     $.CGContextSetRGBFillColor(ctx, 0, 0, 0, 1);
     path = $.CGPathCreateMutable();
-    var pad = 1;
+    var pad = pxH >= 36 ? 2 : 1;
     var scale = Math.min((pxW - pad * 2) / WHALE_VIEWBOX.width, (pxH - pad * 2) / WHALE_VIEWBOX.height);
     var offsetX = (pxW - WHALE_VIEWBOX.width * scale) / 2;
     var offsetY = (pxH - WHALE_VIEWBOX.height * scale) / 2;
@@ -222,8 +222,9 @@ function run(args) {
       if (!info || info.isNil()) return '';
       var mtime = info.objectForKey($('NSFileModificationDate'));
       var size = info.objectForKey($('NSFileSize'));
-      var mt = mtime && !mtime.isNil() ? String(mtime.timeIntervalSince1970.js) : '';
-      var sz = size && !size.isNil() ? String(size.js) : '';
+      var rawMt = mtime && !mtime.isNil() ? mtime.timeIntervalSince1970 : '';
+      var mt = typeof rawMt === 'number' ? String(rawMt) : (rawMt ? String(ObjC.unwrap(rawMt)) : '');
+      var sz = size && !size.isNil() ? String(ObjC.unwrap(size)) : '';
       return mt + ':' + sz;
     } catch (e) {
       return '';
@@ -251,6 +252,8 @@ function run(args) {
     button.setImagePosition($.NSImageLeft);
   }
 
+  /** Keep the block objects referenced for the whole run (JSC may otherwise collect them). */
+  var retainedBlocks = [];
   /** One shared dispatch target for the status button and every menu item. */
   function createTarget() {
     var targetClass = null;
@@ -259,6 +262,10 @@ function run(args) {
       var clickBlock = ObjC.block('v@@@', function (self, cmd, sender) {
         try {
           var ev = app.currentEvent;
+          if (!ev || ev.isNil()) {
+            report('show-app');
+            return;
+          }
           var right = ev.type === $.NSEventTypeRightMouseUp || (ev.type === $.NSEventTypeLeftMouseUp && ev.modifierFlags & $.NSEventModifierFlagControl);
           if (right) {
             if (menu !== null) statusItem.popUpStatusItemMenu(menu);
@@ -278,6 +285,7 @@ function run(args) {
           // ignore
         }
       });
+      retainedBlocks.push(clickBlock, menuBlock);
       var cls = $.objc_allocateClassPair($.objc_getClass('NSObject'), 'DshNotifyTarget', 0);
       $.class_addMethod(cls, $.NSSelectorFromString($('statusItemClicked:')), $.imp_implementationWithBlock(clickBlock), 'v@:@');
       $.class_addMethod(cls, $.NSSelectorFromString($('menuItemClicked:')), $.imp_implementationWithBlock(menuBlock), 'v@:@');

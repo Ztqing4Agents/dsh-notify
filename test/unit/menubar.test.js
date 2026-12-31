@@ -139,6 +139,9 @@ async function fixture(opts = {}) {
   const timers = fakeTimers();
   const spawn = spawnSpy();
   const mem = memoryFs();
+  // The controller reads its clock through the fs seam; bind it to the fake timers so
+  // the stable-run threshold and the throttle use the same fake clock.
+  mem.fs.now = () => timers.now();
   const ledger = createUnreadLedger({ now: () => timers.now() });
   const queue = new NoticeQueue({ bootId: 'boot-menubar' });
   /** In-memory settings stand-in: `toggleEnabled` must not touch the real settings.json,
@@ -428,6 +431,59 @@ describe('menubar: crash recovery and fuse', () => {
     }
   });
 
+  it('setEnabled(false) then setEnabled(true) clears the crash fuse and crash count', async () => {
+    const f = await fixture();
+    try {
+      f.controller.start();
+      assert.equal(MAX_RETRIES, 5);
+      // Drive the helper over the crash budget so the controller fuses.
+      for (let attempt = 1; attempt <= MAX_RETRIES; attempt += 1) {
+        f.spawn.children[f.spawn.children.length - 1].exit(1);
+        f.timers.advance(attempt * RETRY_BACKOFF_MS);
+        await f.controller.flush();
+      }
+      f.spawn.children[f.spawn.children.length - 1].exit(1);
+      f.timers.advance(10 * RETRY_BACKOFF_MS);
+      const callsAtFuse = f.spawn.calls.length;
+      assert.equal(f.controller.status().active, false);
+      f.controller.setEnabled(false);
+      f.controller.setEnabled(true);
+      assert.equal(f.spawn.calls.length, callsAtFuse + 1, 'toggling the switch restarts the fused helper');
+      assert.equal(f.controller.status().active, true);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it('a helper that ran stably for >= 30s resets the crash streak on its next exit', async () => {
+    const f = await fixture();
+    try {
+      f.controller.start();
+      // Burn MAX_RETRIES - 1 crashes with the default fake clock (no stable runs).
+      for (let attempt = 1; attempt < MAX_RETRIES; attempt += 1) {
+        f.spawn.children[f.spawn.children.length - 1].exit(1);
+        f.timers.advance(attempt * RETRY_BACKOFF_MS);
+        await f.controller.flush();
+      }
+      // Let the pending view throttle timers settle before measuring a stable run.
+      f.timers.advance(VIEW_THROTTLE_MS * 2);
+      await f.controller.flush();
+      const child = f.spawn.children[f.spawn.children.length - 1];
+      // Let the last helper run stably for 30 s, then exit unexpectedly once.
+      f.timers.advance(30_000);
+      child.exit(1);
+      // The streak reset, so this exit is retried like a first crash (not fused).
+      const callsBeforeRetry = f.spawn.calls.length;
+      f.timers.advance(RETRY_BACKOFF_MS);
+      await new Promise((resolve) => setImmediate(resolve));
+      await f.controller.flush();
+      assert.equal(f.spawn.calls.length, callsBeforeRetry + 1, 'a stable run resets the crash streak instead of fusing');
+      assert.equal(f.controller.status().active, true);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
   it('a spawn that throws is warned and leaves the controller inactive', async () => {
     const home = await mkdtemp(join(tmpdir(), 'dsh-notify-menubar-boom-'));
     const timers = fakeTimers();
@@ -484,6 +540,7 @@ describe('menubar: stdout line protocol and actions', () => {
       const openCall = f.spawn.calls.find((call) => call.command === '/usr/bin/open');
       assert.ok(openCall);
       assert.deepEqual(openCall.args, ['dsh://open']);
+      assert.equal(openCall.options.stdio, 'ignore', 'open dsh:// uses stdio: ignore (no pipes)');
       assert.equal(f.controller.status().unreadCount, 1, 'the ledger is untouched');
       assert.equal(f.queue.currentSeq, 0);
     } finally {

@@ -399,6 +399,19 @@ export function apply(ctx, config, options) {
         kind,
         title: enrichment.sessionTitle !== undefined ? enrichment.sessionTitle : '',
       });
+      // High-priority kinds are published synchronously without enrichment, so their
+      // unread entry starts with no title (the menu bar would show "untitled"). Fill it
+      // in once the session query answers, bounded like the completed enrichment and
+      // never delaying the notice.
+      if (enrichment.sessionTitle === undefined && !disposed) {
+        void withTimeout(readSessionTitle(sessionQuery(), effect.sessionId), deps.enrichTimeoutMs).then(
+          (outcome) => {
+            if (outcome.timedOut || disposed) return;
+            const title = typeof outcome.value === 'string' ? cleanMarkdown(outcome.value, 120) : '';
+            if (title !== '') unreadLedger.updateTitle(effect.sessionId, title);
+          },
+        ).catch(() => undefined);
+      }
     }
   };
 

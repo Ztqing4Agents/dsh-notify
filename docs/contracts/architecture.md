@@ -77,7 +77,7 @@ BroadcastChannel('dsh-notify-bus')：state / notification-shown / notification-w
 
 - Host → 助手：`view.json` 以 `writeFileAtomic` 原子替换（临时文件 + `rename`），写入按 200 ms 节流合并，只落最新快照；失败记 warn 等下次刷新。全部文案（状态行、菜单项、类型标签）由 `lib/menubar.js` 从 `locale/{zh,en}.json` 生成并随 `privacyMode` 置空标题。
 - 助手 → Host：助手每完成一个点击/菜单动作就向 stdout 写一行 JSON（`{"action":"<key>"}` 后跟换行）；Host 用 readline 逐行解析并分发四个动作：`show-app`（`/usr/bin/open dsh://open`）、`open:<sessionId>`（`dsh://open` + `queue.focusSession()` 下发 `focus` 事件 + 清除该会话未读）、`mark-all-read`（清空账本）、`toggle-enabled`（经 settings store 翻转 `settings.enabled` 并广播 `settings` 事件）。stderr 按块截断记入 warn，不静默吞掉 JXA 报错。
-- 交互：状态栏按钮不常驻菜单——左键直接 `show-app`，右键（或 Control + 左键）用 `popUpStatusItemMenu` 弹菜单；菜单项通过 `representedObject` 携带动作键；状态项使用内联的官方鲸鱼轮廓（`NSBezierPath` 渲染 1x/2x template `NSImage`），浅/深色菜单栏自动反色。
+- 交互：状态栏按钮不常驻菜单——左键直接 `show-app`，右键（或 Control + 左键）用 `popUpStatusItemMenu` 弹菜单；菜单项通过 `representedObject` 携带动作键；状态项使用内联的官方鲸鱼轮廓（CoreGraphics：`CGPath` + `CGBitmapContext` 渲染 1x/2x template `NSImage`），浅/深色菜单栏自动反色。
 - 防孤儿：助手用 `app.run()` 原生事件循环，NSTimer 每 500 ms 用 `$.kill(hostPid, 0)` 检查宿主存活，宿主消失即 `terminate`；`stop()` / `dispose()` 直接 `kill('SIGTERM')`。
 - 异常退出：线性退避重启，最多 5 次后熔断降级（记录 `menubar_crashed` 故障意图），此后不再 spawn；`code 0` 的正常退出不算崩溃。
 

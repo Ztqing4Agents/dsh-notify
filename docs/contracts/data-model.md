@@ -40,9 +40,9 @@ Host 与 Client 的数据形状：Settings、StreamEvent、NoticeQueue、Session
 `approval` / `choice` / `input` / `completed` / `failed`，未被总开关 / 类型开关 / 会话静音 / 子代理静音拦截（与 `isNoticeAllowed` 同规则），且用户当前未聚焦查看该 `sessionId`（`isViewingSession` 读 presence 表），且不是合成测试会话。
 同会话只占一条；高优先级（`approval > choice > input > failed > completed`）不被低优先级覆盖，`kind` 只在更高优先级或待处理项被新待处理项取代时变化；`completed` / `failed` 在待处理项未结时只作为 `attached` 结果附着，待处理项结清后成为该结果的 `kind`。
 
-清零规则：`clearPending`（待处理结算 / 回合结束 / 会话销毁，`withdraw` 路径触发）把阻塞类结清为已完成/失败结果并保留该会话在账本内；`clearOnFocus`（`POST /presence` 聚焦且 `activeSessionId === sessionId`）整条清除；`clearFinished`（`keepOnReturn === true` 且仍有待处理项时）只清已完成/失败部分；`clearByMuted`（`mutedSessionIds` 命中）、`clearWhenDisabled`（总开关关闭）、`clearSession`（菜单栏 `open:<id>`）与 `clearAll`（菜单栏「全部标记已读」）分别清除对应条目。
+清零规则：`clearPending`（待处理结算 / 回合结束 / 会话销毁，`withdraw` 路径触发）若该会话未附带 `completed`/`failed` 结果则直接删除条目，仅在已有附带结果时保留并降级为该结果；`clearOnFocus`（`POST /presence` 聚焦且 `activeSessionId === sessionId`）整条清除；`clearFinished`（`keepOnReturn === true` 且仍有待处理项时）只清已完成/失败部分；`clearByMuted`（`mutedSessionIds` 命中）、`clearWhenDisabled`（总开关关闭）、`clearSession`（菜单栏 `open:<id>`）与 `clearAll`（菜单栏「全部标记已读」）分别清除对应条目。
 
-`getSnapshot(privacyMode)` 返回 `{ count, items }`：`count` 为未读会话总数，`items` 按 `updatedAt` 倒序最多 8 条，`privacyMode` 为真时 `title` 置空只留 `kind`。`onChange(listener)` 在账本实际变化时回调，传出的快照不带标题（隐私安全）；返回退订函数。
+`updateTitle(sessionId, title)` 仅在会话仍在账本且非空标题变化时补上标题并触发 `onChange`（高优先级通知标题异步补齐用）。`getSnapshot(privacyMode)` 返回 `{ count, items }`：`count` 为未读会话总数，`items` 按 `updatedAt` 倒序最多 8 条，`privacyMode` 为真时 `title` 置空只留 `kind`。`onChange(listener)` 在账本实际变化时回调，传出的快照不带标题（隐私安全）；返回退订函数。
 
 ## NoticeQueue 规则
 
@@ -88,7 +88,7 @@ Promise 结算时以 `answered` 结算 token，`signal` 中止或 `next()` 拒�
 - **子代理**：`subagent` 通知受 `muteSubagents` 过滤（默认 `true`）；父会话在直接子代理运行期间（`runningChildCount > 0`）的 `turn/end (completed)` 静默；子代理自身的 `failed` 不被静默。
 - **Goal 重启回填**：`apply` 后的下一宏任务扫描顶层会话日志尾部的 `goal/change` 恢复 `goalPhase`。主路径为 live `Session.readEvents(max(0, seq - GOAL_BACKFILL_LIMIT), seq)`；无 live Session 或失败时回退 `sessionQuery.readEvent`，受宿主 `readWindowMax` 限制，窗口过小时按 `SESSION_QUERY_INVALID_WINDOW` 折半重试。
 整趟回填有 `GOAL_BACKFILL_TIMEOUT_MS` 预算与并发 4；超时记 `goal_backfill_timeout`，读不到记 `goal_backfill_unreadable`，该会话在 `agent/created` 到达时重试；`liveGoalSessions` 以实时状态为准。
-- **`completed` 补全**：非合成 `completed` 发布前用 `sessionQuery.readTitle` 与 `readSurface` 读取标题与最后一条助手文本，预算 `ENRICH_TIMEOUT_MS`；超时按已有 `detail` 发布（通常为空）。等待期间同会话有更新效果（代际号变化）则丢弃迟到的 `completed`；高优先级不等待。
+- **`completed` 补全**：非合成 `completed` 发布前用 `sessionQuery.readTitle` 与 `readSurface` 读取标题与最后一条助手文本，预算 `ENRICH_TIMEOUT_MS`；超时按已有 `detail` 发布（通常为空）。等待期间同会话有更新效果（代际号变化）则丢弃迟到的 `completed`；高优先级通知同样立即发布、不等待，但未被过滤的未读条目会异步补一次会话标题（`updateTitle`，受 `ENRICH_TIMEOUT_MS` 预算）。
 - **摘要清洗**：`cleanMarkdown` 去掉标题 / 强调 / 行内代码 / 代码围栏 / 链接 / 引用与列表标记，折叠空白并截断到 `SNIPPET_MAX_CHARS`；会话标题再经 `cleanMarkdown(…, 120)`。
 
 ## 菜单栏视图（`$DSH_HOME/dsh-notify/`）

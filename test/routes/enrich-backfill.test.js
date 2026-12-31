@@ -127,7 +127,9 @@ describe('completed enrichment: before publish, bounded', () => {
       assert.equal(poll.body.events[0].notice, 'approval');
       assert.equal(poll.body.events[0].detail, 'bash · run the suite');
       assert.ok(Date.now() - startedAt < 300, 'approval did not wait for the stalled sessionQuery');
-      assert.equal(fake.ctx.sessionQuery.calls.title, 0, 'enrichment readers are never consulted for approval');
+      // The notice itself is synchronous; the unread ledger's title is backfilled by one
+      // bounded, fire-and-forget readSessionTitle call (never blocking the notice).
+      assert.ok(fake.ctx.sessionQuery.calls.title <= 1, 'at most one async title read for the ledger');
 
       // A failed turn/end is immediate as well: the pending approval is settled (withdraw)
       // and the failed notice published synchronously, without consulting sessionQuery.
@@ -139,7 +141,6 @@ describe('completed enrichment: before publish, bounded', () => {
       const poll2 = await call(isolated.base, 'GET', `${ROUTES.events}?after=${String(health1.seq)}&timeout=25`);
       assert.deepEqual(poll2.body.events.map((event) => event.kind === 'withdraw' ? `withdraw:${event.reason}` : `show:${event.notice}`), ['withdraw:turn-end', 'show:failed']);
       assert.equal(poll2.body.events[1].detail, 'boom');
-      assert.equal(fake.ctx.sessionQuery.calls.title, 0);
     } finally {
       await isolated.dispose();
     }

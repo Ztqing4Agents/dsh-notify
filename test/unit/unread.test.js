@@ -204,6 +204,45 @@ describe('unread ledger: clearing rules', () => {
   });
 });
 
+describe('unread ledger: updateTitle', () => {
+  it('fills in a title learned after the notice was recorded and notifies listeners', () => {
+    const { ledger } = clocked();
+    ledger.markUnread({ sessionId: 's1', kind: 'approval', title: '' });
+    assert.equal(ledger.get('s1')?.title, '');
+    const seen = [];
+    const off = ledger.onChange((snap) => seen.push(snap));
+    assert.equal(ledger.updateTitle('s1', 'Build session'), true);
+    assert.equal(ledger.get('s1')?.title, 'Build session');
+    assert.equal(ledger.count(), 1, 'the entry itself stays one entry');
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].items[0].title, '', 'change snapshots stay title-free');
+    // Re-applying the same title is a no-op (no notify).
+    assert.equal(ledger.updateTitle('s1', 'Build session'), false);
+    assert.equal(seen.length, 1);
+    off();
+  });
+
+  it('ignores empty titles and sessions no longer in the ledger', () => {
+    const { ledger } = clocked();
+    ledger.markUnread({ sessionId: 's1', kind: 'completed', title: '' });
+    assert.equal(ledger.updateTitle('s1', ''), false);
+    assert.equal(ledger.get('s1')?.title, '');
+    assert.equal(ledger.updateTitle('missing', 'Ghost'), false);
+    assert.equal(ledger.updateTitle('s1', 'Real title'), true);
+    ledger.clearOnFocus('s1');
+    assert.equal(ledger.updateTitle('s1', 'Late title'), false, 'a cleared session is not resurrected');
+    assert.equal(ledger.get('s1'), undefined);
+  });
+
+  it('replaces an existing title when a new non-empty one arrives (e.g. a rename)', () => {
+    const { ledger } = clocked();
+    ledger.markUnread({ sessionId: 's1', kind: 'failed', title: 'Old' });
+    assert.equal(ledger.updateTitle('s1', 'New'), true);
+    assert.equal(ledger.get('s1')?.title, 'New');
+    assert.equal(ledger.getSnapshot().items[0].title, 'New');
+  });
+});
+
 describe('unread ledger: change subscription', () => {
   it('notifies listeners on changes and stops after unsubscribe', () => {
     const { ledger } = clocked();
