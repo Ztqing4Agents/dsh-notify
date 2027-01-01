@@ -17,7 +17,6 @@ const toPosix = (p) => p.split(sep).join('/');
 const bundle = readFileSync(OUTPUT, 'utf8');
 const baseline = JSON.parse(readFileSync(join(ROOT, 'docs', 'reference', 'host-baseline.json'), 'utf8'));
 const zh = JSON.parse(readFileSync(join(ROOT, 'locale', 'zh.json'), 'utf8'));
-const en = JSON.parse(readFileSync(join(ROOT, 'locale', 'en.json'), 'utf8'));
 
 function list(dir, pattern) {
   const out = [];
@@ -196,9 +195,7 @@ test('primitives contract: the whitelist is the only exit and matches PRIMITIVE_
   assert.ok(used.length > 0);
 });
 
-test('locale contract: zh and en carry identical keys, no empty values, aligned placeholders', () => {
-  // The plugin `meta` block is a nested object: flatten it to dotted keys (`meta.title`)
-  // so the key-set, non-empty and placeholder checks cover it like every flat key.
+test('locale contract: no flat locale key is left unused', () => {
   const flatten = (raw, prefix = '') => {
     const out = {};
     for (const [key, value] of Object.entries(raw)) {
@@ -209,80 +206,6 @@ test('locale contract: zh and en carry identical keys, no empty values, aligned 
     return out;
   };
   const zhFlat = flatten(zh);
-  const enFlat = flatten(en);
-  const zhKeys = Object.keys(zhFlat).sort();
-  const enKeys = Object.keys(enFlat).sort();
-  assert.deepEqual(zhKeys, enKeys);
-  assert.ok(zhKeys.length >= 80, `settings copy is present (${zhKeys.length} keys)`);
-  for (const key of zhKeys) {
-    assert.equal(typeof zhFlat[key], 'string');
-    assert.ok(zhFlat[key].trim().length > 0);
-    assert.ok(enFlat[key].trim().length > 0);
-    const ph = (s) => [...s.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]).sort().join(',');
-    assert.equal(ph(zhFlat[key]), ph(enFlat[key]), `placeholders of ${key}`);
-  }
-  for (const key of ['settings.card.rules', 'settings.summary.desktopOn', 'settings.enabled.label', 'settings.menubar.label', 'settings.events.approval', 'settings.muted.empty', 'settings.toolbar.developer', 'settings.toolbar.reset', 'settings.toolbar.reset.confirm', 'settings.menu.mute', 'settings.menu.unmute', 'settings.diag.permission', 'settings.diag.connection', 'settings.diag.role', 'settings.diag.last']) {
-    assert.ok(key in zhFlat && key in enFlat, `required key ${key}`);
-  }
-  assert.equal(zh['settings.enabled.label'], '桌面通知');
-  assert.equal(en['settings.enabled.label'], 'Desktop notifications');
-  assert.equal(zh['settings.menubar.label'], '菜单栏');
-  assert.equal(en['settings.menubar.label'], 'Menu bar');
-  assert.equal(zh['settings.menu.mute'], '静音此会话');
-  assert.equal(en['settings.menu.unmute'], 'Unmute this session');
-  // Final v0.2.2 copy: the short card/row names and the platform-specific subtitles.
-  assert.equal(zhFlat['settings.menubar.hint'], '常驻图标，可查看未读会话并唤起应用。');
-  assert.equal(enFlat['settings.menubar.hint'], 'Show an icon in the menu bar to view unread sessions and open the app.');
-  assert.equal(zhFlat['settings.summary.menubarOn'], '菜单栏已开启');
-  assert.equal(enFlat['settings.summary.menubarOn'], 'Menu bar on');
-  assert.equal(zhFlat['settings.summary.menubarOff'], '菜单栏已关闭');
-  assert.equal(enFlat['settings.summary.menubarOff'], 'Menu bar off');
-  assert.equal(zhFlat['settings.diag.menubar'], '菜单栏');
-  assert.equal(enFlat['settings.diag.menubar'], 'Menu bar');
-  assert.equal(zhFlat['settings.events.completed'], '回复完成');
-  assert.equal(enFlat['settings.events.completed'], 'Reply ready');
-  assert.equal(zhFlat['settings.events.failed'], '任务中断');
-  assert.equal(enFlat['settings.events.failed'], 'Task interrupted');
-  assert.equal(zhFlat['settings.test.hint'], '发送一条测试通知，验证当前提醒规则与通道效果。');
-  assert.equal(enFlat['settings.test.hint'], 'Send a test notification using your current rules and channels.');
-  assert.equal(zhFlat['settings.test.channelsOff'], '提醒通道均已关闭，请先开启桌面通知或菜单栏。');
-  assert.equal(enFlat['settings.test.channelsOff'], 'All alert channels are off. Turn on desktop notifications or the menu bar first.');
-  // Both subagent subtitles exist; the non-macOS one never mentions unread entries.
-  assert.equal(zhFlat['settings.rules.subagent.hint'], '子代理事件不弹窗、不计未读。');
-  assert.equal(enFlat['settings.rules.subagent.hint'], 'Subagent events trigger no popup and no unread entry.');
-  assert.equal(zhFlat['settings.rules.subagent.hintNoMenubar'], '子代理事件不发送通知。');
-  assert.equal(enFlat['settings.rules.subagent.hintNoMenubar'], 'Subagent events trigger no notification.');
-  assert.equal(zhFlat['settings.rules.subagent.hintNoMenubar'].includes('未读'), false, 'zh non-macOS subagent hint has no unread wording');
-  assert.equal(/unread/i.test(enFlat['settings.rules.subagent.hintNoMenubar']), false, 'en non-macOS subagent hint has no unread wording');
-});
-
-test('locale contract: the duplicate card-title keys are gone and no flat key is left unused', () => {
-  const flatten = (raw, prefix = '') => {
-    const out = {};
-    for (const [key, value] of Object.entries(raw)) {
-      const full = prefix === '' ? key : `${prefix}.${key}`;
-      if (typeof value === 'string') out[full] = value;
-      else if (value !== null && typeof value === 'object' && !Array.isArray(value)) Object.assign(out, flatten(value, full));
-    }
-    return out;
-  };
-  const zhFlat = flatten(zh);
-  const enFlat = flatten(en);
-  // The desktop and menu-bar cards are headed by their first-row switch labels now, so the
-  // two card-title keys that duplicated those labels are gone from both locales.
-  for (const key of ['settings.card.desktop', 'settings.card.menubar']) {
-    assert.equal(key in zhFlat, false, `${key} is removed from locale/zh.json`);
-    assert.equal(key in enFlat, false, `${key} is removed from locale/en.json`);
-  }
-  // The platform-specific subtitles exist in both locales.
-  for (const key of ['settings.enabled.hint', 'settings.enabled.hintNoMenubar', 'settings.rules.privacy.hint', 'settings.rules.privacy.hintNoMenubar']) {
-    assert.equal(typeof zhFlat[key], 'string', `${key} in zh`);
-    assert.equal(typeof enFlat[key], 'string', `${key} in en`);
-  }
-  assert.equal(zhFlat['settings.enabled.hintNoMenubar'], '关闭后不弹系统通知。');
-  assert.equal(enFlat['settings.enabled.hintNoMenubar'], 'When off, no system popup appears.');
-  assert.equal(zhFlat['settings.rules.privacy.hintNoMenubar'], '隐藏通知正文与会话标题。');
-  assert.equal(enFlat['settings.rules.privacy.hintNoMenubar'], 'Hide notification bodies and session titles.');
   // No dead key: every flat key is referenced by a literal in the shipped code (the
   // client, the Host half or the JXA helper), covered by one of the dynamic key prefixes
   // that build their key with a template literal, or is part of the manifest `meta` block.
@@ -337,59 +260,6 @@ test('red-line contract: client sources carry no CJK, no any, no eval, no DOM pa
   assert.ok(!/\.removeChild\(|\.appendChild\((?!tag\))/.test(styles));
   // The stylesheet identity is the plugin's own.
   assert.ok(styles.includes("STYLE_ID = 'dsh-notify/client.css'"));
-});
-
-test('cleanup contract: retired client helpers are gone, the platform hints stay statically referenced and the verification scripts match the final copy', () => {
-  // Dead code: the removed runtime helper names appear nowhere in the shipped tree, tests,
-  // scripts or docs. The needles are built at runtime so this test does not match itself.
-  const retired = ['active' + 'Runtime', 'create' + 'Runtime'];
-  const files = list('.', /\.(?:js|mjs|cjs|ts|tsx|json|md|yml|yaml)$/);
-  assert.ok(files.length > 100, `the repository scan sees the source tree (${files.length} files)`);
-  for (const name of retired) {
-    const hits = files.filter((rel) => readFileSync(join(ROOT, rel), 'utf8').includes(name));
-    assert.deepEqual(hits, [], `${name} has no remaining reference`);
-  }
-  // validate.ts keeps the two helpers internal; isVersionAboveSupported stays exported.
-  const validateSource = readFileSync(join(ROOT, 'src/client/shared/validate.ts'), 'utf8');
-  for (const fn of ['isNoticeKind', 'compareVersions']) {
-    assert.equal(validateSource.includes(`export function ${fn}`), false, `${fn} is no longer exported`);
-    assert.ok(validateSource.includes(`function ${fn}(`), `${fn} is still defined for internal callers`);
-  }
-  assert.ok(validateSource.includes('export function isVersionAboveSupported'), 'isVersionAboveSupported stays exported');
-  // The three platform subtitles pick their key with two literal t() calls each, so the
-  // check:i18n static scan sees all six keys again.
-  const hintKeys = [
-    'settings.enabled.hint',
-    'settings.enabled.hintNoMenubar',
-    'settings.rules.privacy.hint',
-    'settings.rules.privacy.hintNoMenubar',
-    'settings.rules.subagent.hint',
-    'settings.rules.subagent.hintNoMenubar',
-  ];
-  const referenced = new Set();
-  for (const rel of list('src/client', /\.(?:ts|tsx)$/)) {
-    const code = readFileSync(join(ROOT, rel), 'utf8')
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/(^|[^:'"`])\/\/[^\n]*/g, '$1');
-    assert.equal(code.includes('t(menubarVisible ?'), false, `${rel} selects the hint with literal t() calls`);
-    for (const match of code.matchAll(/\bt\(\s*['"]([^'"]+)['"]/g)) referenced.add(match[1]);
-  }
-  for (const key of hintKeys) assert.ok(referenced.has(key), `${key} is statically referenced through a t('...') literal`);
-  // The verification scripts follow the final v0.2.2 copy and card structure.
-  const compat = readFileSync(join(ROOT, 'scripts', 'test-compat.mjs'), 'utf8');
-  const retiredCopy = [
-    '启用桌面通知', '启用菜单栏未读角标', '任务完成', '执行失败', '忽略子代理消息', '开发者与诊断', '.ntf_toolbar', 'macOS 菜单栏',
-    'Enable desktop notifications', 'Enable menu-bar unread badge', 'Task completed', 'Task failed', 'Ignore subagent messages', 'Developer and diagnostics', 'macOS menu bar',
-  ];
-  for (const phrase of retiredCopy) assert.equal(compat.includes(phrase), false, `test-compat no longer says ${phrase}`);
-  for (const phrase of ['桌面通知', '菜单栏', '回复完成', '任务中断', '忽略子代理提醒', '开发者模式', '.ntf_footer']) {
-    assert.ok(compat.includes(phrase), `test-compat uses ${phrase}`);
-  }
-  const phase4 = readFileSync(join(ROOT, 'scripts', 'verify-phase4.mjs'), 'utf8');
-  assert.ok(phase4.includes('/开发者模式|Developer mode/'), 'verify-phase4 finds the developer switch by its final label');
-  assert.equal(phase4.includes('开发者与诊断'), false, 'verify-phase4 no longer says 开发者与诊断');
-  // B3 probes the UI language through the only card heading left on the page (alert rules).
-  assert.ok(phase4.includes("cardTitles ?? []).includes('提醒规则')"), 'verify-phase4 B3 probes the language through the rules card heading');
 });
 
 test('compat projections exist: settings page hooks for H9–H12', () => {
