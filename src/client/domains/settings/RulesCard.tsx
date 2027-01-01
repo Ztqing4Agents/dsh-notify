@@ -30,6 +30,8 @@ export interface RulesCardProps {
   settings: Settings;
   /** Menu-bar status from /health (drives the all-channels-off note). */
   menubar?: MenubarStatus | null | undefined;
+  /** Whether the menu-bar card is shown on this platform (drives the privacy subtitle copy). */
+  menubarVisible?: boolean | undefined;
   /** Resolved muted-session titles from /health. */
   mutedSessionTitles: Record<string, string>;
   /** Submit one settings patch. */
@@ -48,6 +50,7 @@ export interface RulesCardProps {
  */
 export function RulesCard(props: RulesCardProps): ReactElement {
   const { settings, menubar, mutedSessionTitles, update, t, idPrefix } = props;
+  const menubarVisible = props.menubarVisible !== false;
   const muted = settings.mutedSessionIds;
   const rows = mutedRows(muted, mutedSessionTitles);
   const titleId = `${idPrefix}-rules-card`;
@@ -90,7 +93,7 @@ export function RulesCard(props: RulesCardProps): ReactElement {
         labelId={`${idPrefix}-privacy`}
         hintId={`${idPrefix}-privacy-hint`}
         label={t('settings.rules.privacy.label')}
-        hint={t('settings.rules.privacy.hint')}
+        hint={t(menubarVisible ? 'settings.rules.privacy.hint' : 'settings.rules.privacy.hintNoMenubar')}
       >
         <Switch
           label={t('settings.rules.privacy.label')}

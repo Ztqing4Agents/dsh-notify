@@ -171,15 +171,18 @@ test('ssr: settings page renders the three cards and the bottom toolbar', () => 
   assert.ok(html.includes('data-dsh-notify-card="menubar"'));
   assert.ok(html.includes('data-dsh-notify-card="rules"'));
   assert.ok(html.indexOf('data-dsh-notify-card="desktop"') < html.indexOf('data-dsh-notify-card="rules"'));
-  for (const title of ['桌面通知', 'macOS 菜单栏', '提醒规则']) {
-    assert.ok(html.includes(`class="ntf_cardTitle"`), 'card title uses the card class');
-    assert.ok(html.includes(`>${title}</h3>`), `card title ${title}`);
+  // Only the alert-rules card keeps an h3 title; the desktop and menu-bar cards are headed
+  // by their first-row switch label instead.
+  assert.ok(html.includes('class="ntf_cardTitle"'), 'the rules card title uses the card class');
+  assert.ok(html.includes('>提醒规则</h3>'), 'card title 提醒规则');
+  for (const label of ['桌面通知', 'macOS 菜单栏']) {
+    assert.ok(html.includes(`>${label}</span>`), `card head label ${label}`);
   }
   // Switches: enabled + menubarEnabled + menubarShowCount + 4 event switches + privacyMode
   // + muteSubagents + the collapsed developer switch = 10; the developer switch is off.
   assert.equal(count(html, 'role="switch"'), 10);
   assert.ok(html.includes('aria-checked="false" aria-label="隐私模式"'));
-  for (const label of ['启用桌面通知', '启动菜单栏图标', '显示未读数', '审批请求', '需要回复或选择', '任务完成', '执行失败', '隐私模式', '忽略子代理提醒', '开发者模式']) {
+  for (const label of ['桌面通知', 'macOS 菜单栏', '显示未读数', '审批请求', '需要回复或选择', '任务完成', '执行失败', '隐私模式', '忽略子代理提醒', '开发者模式']) {
     assert.ok(html.includes(`aria-label="${label}"`), `switch labelled ${label}`);
   }
   for (const view of ['enabled', 'idleAwayMinutes', 'menubarEnabled', 'menubarLeftClick', 'menubarShowCount', 'event-approval', 'event-question', 'event-completed', 'event-failed', 'privacyMode', 'muteSubagents', 'muted']) {
@@ -255,9 +258,9 @@ test('ssr: english locale renders the english copy', () => {
   runtime.t = en;
   const html = renderToStaticMarkup(createElement(SettingsSection, { runtime, view: 'page' }));
   assert.ok(html.includes('aria-label="Notification settings"'));
-  assert.ok(html.includes('aria-label="Enable desktop notifications"'));
+  assert.ok(html.includes('aria-label="Desktop notifications"'));
   assert.ok(html.includes('aria-label="Privacy mode"'));
-  assert.ok(html.includes('>Desktop notifications</h3>'));
+  assert.ok(html.includes('>Desktop notifications</span>'));
   assert.ok(html.includes('>Restore defaults</button>'));
 });
 
@@ -504,14 +507,13 @@ test('ssr: menubarEnabled switch reflects the setting; the card hides off macOS;
     menubar: { supported: true, enabled: true, active: true, unreadCount: 3 },
   }));
   const html = renderToStaticMarkup(createElement(SettingsSection, { runtime }));
-  assert.ok(html.includes('aria-label="启动菜单栏图标"'));
-  const menubarSwitch = /<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="启动菜单栏图标"/.test(html);
+  assert.ok(html.includes('aria-label="macOS 菜单栏"'));
+  const menubarSwitch = /<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="macOS 菜单栏"/.test(html);
   assert.ok(menubarSwitch, 'the switch reflects settings.menubarEnabled=false');
-  assert.equal(html.split('aria-label="启动菜单栏图标"').length - 1, 1, 'one menubar switch');
-  // The two dependent rows are disabled while the badge switch is off.
-  assert.equal(count(html, 'data-dsh-notify-row="menubarLeftClick"'), 1);
-  assert.ok(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="menubarLeftClick"/.test(html));
-  assert.ok(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="menubarShowCount"/.test(html));
+  assert.equal(html.split('aria-label="macOS 菜单栏"').length - 1, 1, 'one menubar switch');
+  // While the badge switch is off the two dependent rows collapse away (no greyed-out rows).
+  assert.equal(count(html, 'data-dsh-notify-row="menubarLeftClick"'), 0);
+  assert.equal(count(html, 'data-dsh-notify-row="menubarShowCount"'), 0);
   // Diagnostics row lives in the developer panel.
   const diag = renderDeveloper(baseState({ menubar: { supported: true, enabled: true, active: true, unreadCount: 3 } }));
   assert.ok(diag.includes('data-dsh-notify-diag-field="menubar"'));
@@ -521,7 +523,7 @@ test('ssr: menubarEnabled switch reflects the setting; the card hides off macOS;
     runtime: makeRuntime(baseState({ menubar: { supported: false, enabled: true, active: false, unreadCount: 0 } })),
   }));
   assert.ok(!hidden.includes('data-dsh-notify-card="menubar"'));
-  assert.ok(!hidden.includes('启动菜单栏图标'));
+  assert.ok(!hidden.includes('macOS 菜单栏'));
   assert.ok(hidden.includes('data-dsh-notify-card="desktop"'));
   assert.ok(hidden.includes('data-dsh-notify-card="rules"'));
 });
@@ -538,7 +540,7 @@ test('ssr: the left-click control values and disabled rows follow the switches',
   const idleOff = renderToStaticMarkup(createElement(SettingsSection, {
     runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), enabled: false } })),
   }));
-  assert.ok(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="idleAwayMinutes"/.test(idleOff));
+  assert.equal(idleOff.includes('data-dsh-notify-row="idleAwayMinutes"'), false, 'the idle row collapses away with popups off');
   // A stored idle value outside the presets stays selectable.
   const odd = renderToStaticMarkup(createElement(SettingsSection, {
     runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), idleAwayMinutes: 7 } })),
@@ -603,12 +605,18 @@ test('ssr: the three setting cards render in desktop -> menubar -> rules order, 
   assert.ok(desktop > 0 && menubar > desktop && rules > menubar && developer > rules, 'cards appear in the fixed order');
   assert.equal(count(html, 'data-dsh-notify-card='), 4, 'three setting cards plus the developer card');
   assert.equal(count(html, 'class="ntf_card"'), 4);
-  assert.equal(count(html, 'class="ntf_cardTitle"'), 3, 'the developer card is labelled by its first row, not an h3');
-  // Each titled card carries an aria-labelledby pointing at its own h3 id.
-  for (const card of ['desktop', 'menubar', 'rules']) {
+  assert.equal(count(html, 'class="ntf_cardTitle"'), 1, 'only the alert-rules card keeps an h3 title');
+  // The rules card is labelled by its h3; the desktop / menubar cards by their first-row
+  // switch label (the developer card is checked below).
+  {
+    const match = /<section[^>]*data-dsh-notify-card="rules"[^>]*aria-labelledby="([^"]+)"/.exec(html);
+    assert.ok(match, 'card rules has aria-labelledby');
+    assert.ok(html.includes(`<h3 class="ntf_cardTitle" id="${match[1]}"`), 'card rules heading id matches');
+  }
+  for (const card of ['desktop', 'menubar']) {
     const match = new RegExp(`<section[^>]*data-dsh-notify-card="${card}"[^>]*aria-labelledby="([^"]+)"`).exec(html);
     assert.ok(match, `card ${card} has aria-labelledby`);
-    assert.ok(html.includes(`<h3 class="ntf_cardTitle" id="${match[1]}"`), `card ${card} heading id matches`);
+    assert.ok(html.includes(`<span class="ntf_label" id="${match[1]}"`), `card ${card} label id matches its head row`);
   }
   // The developer card is labelled by its own row label.
   const dev = /<section[^>]*data-dsh-notify-card="developer"[^>]*aria-labelledby="([^"]+)"/.exec(html);
@@ -632,7 +640,7 @@ test('ssr: a supporting Host (menubar.supported=true) renders the menu-bar card 
     runtime: makeRuntime(baseState({ menubar: { supported: false, enabled: true, active: false, unreadCount: 0 } })),
   }));
   assert.equal(hidden.includes('data-dsh-notify-card="menubar"'), false);
-  assert.equal(hidden.includes('aria-label="启动菜单栏图标"'), false);
+  assert.equal(hidden.includes('aria-label="macOS 菜单栏"'), false);
   assert.equal(count(hidden, 'data-dsh-notify-card='), 3, 'desktop, rules and developer remain off macOS');
 });
 
@@ -860,11 +868,11 @@ test('ssr: each event cell puts the copy button on the left and its switch on th
   }
 });
 
-test('desktop card: the idle row disables with popups off and the switch emits the plain patch', () => {
+test('desktop card: the idle row collapses with popups off and the switch emits the plain patch', () => {
   const calls = [];
   const enabled = DesktopNotifyCard({ settings: defaultSettings(), update: (patch) => calls.push(patch), t: zh, idPrefix: 'p' });
   const enabledSeg = findByType(enabled, 'SegmentedControl')[0];
-  assert.equal(enabledSeg.props.disabled, false);
+  assert.equal(enabledSeg.props.disabled, undefined, 'the shown idle control is never disabled');
   assert.equal(enabledSeg.props.value, '3');
   enabledSeg.props.onChange('0');
   enabledSeg.props.onChange('5');
@@ -873,36 +881,138 @@ test('desktop card: the idle row disables with popups off and the switch emits t
   assert.deepEqual(calls, [{ idleAwayMinutes: 0 }, { idleAwayMinutes: 5 }, { enabled: false }]);
 
   const off = DesktopNotifyCard({ settings: { ...defaultSettings(), enabled: false }, update: () => {}, t: zh, idPrefix: 'p' });
-  assert.equal(findByType(off, 'SegmentedControl')[0].props.disabled, true, 'the idle threshold follows the popup switch');
-  assert.ok(renderToStaticMarkup(off).includes('ntf_rowDisabled'));
+  assert.equal(findByType(off, 'SegmentedControl').length, 0, 'the idle row is not rendered while popups are off');
   const offHtml = renderToStaticMarkup(off);
-  assert.ok(/aria-checked="false" aria-label="启用桌面通知"/.test(offHtml), 'the master switch still reflects enabled=false');
+  assert.equal(offHtml.includes('data-dsh-notify-row="idleAwayMinutes"'), false);
+  assert.equal(offHtml.includes('ntf_rowDisabled'), false, 'no greyed-out row is rendered any more');
+  assert.ok(/aria-checked="false" aria-label="桌面通知"/.test(offHtml), 'the master switch still reflects enabled=false');
 });
 
-test('menubar card: the two dependent rows disable while the badge switch is off and their patches are minimal', () => {
+test('menubar card: the two dependent rows collapse while the badge switch is off and their patches are minimal', () => {
   const calls = [];
   const on = MenubarCard({ settings: defaultSettings(), update: (patch) => calls.push(patch), t: zh, idPrefix: 'p' });
   const switches = findByType(on, 'Switch');
   assert.equal(switches.length, 2, 'badge switch + show-count switch');
-  assert.equal(switches[0].props.label, '启动菜单栏图标');
+  assert.equal(switches[0].props.label, 'macOS 菜单栏');
   assert.equal(switches[1].props.label, '显示未读数');
-  assert.equal(switches[1].props.disabled, false, 'enabled while the badge is on');
+  assert.equal(switches[1].props.disabled, undefined, 'the shown controls are never disabled');
   assert.equal(switches[0].props.disabled, undefined, 'the badge switch itself is never disabled');
   switches[1].props.onChange(false);
   const seg = findByType(on, 'SegmentedControl')[0];
-  assert.equal(seg.props.disabled, false);
+  assert.equal(seg.props.disabled, undefined);
   assert.deepEqual(seg.props.options.map((o) => o.value), ['open-app', 'open-menu']);
   seg.props.onChange('open-menu');
   switches[0].props.onChange(false);
   assert.deepEqual(calls, [{ menubarShowCount: false }, { menubarLeftClick: 'open-menu' }, { menubarEnabled: false }]);
 
   const off = MenubarCard({ settings: { ...defaultSettings(), menubarEnabled: false }, update: () => {}, t: zh, idPrefix: 'p' });
-  assert.equal(findByType(off, 'SegmentedControl')[0].props.disabled, true);
-  assert.equal(findByType(off, 'Switch')[1].props.disabled, true);
+  assert.equal(findByType(off, 'Switch').length, 1, 'only the badge switch remains');
+  assert.equal(findByType(off, 'SegmentedControl').length, 0, 'the left-click row collapses away');
   const offHtml = renderToStaticMarkup(off);
-  assert.ok(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="menubarLeftClick"/.test(offHtml));
-  assert.ok(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="menubarShowCount"/.test(offHtml));
-  assert.equal(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="menubarEnabled"/.test(offHtml), false, 'the badge switch itself stays interactive');
+  assert.equal(offHtml.includes('data-dsh-notify-row="menubarLeftClick"'), false);
+  assert.equal(offHtml.includes('data-dsh-notify-row="menubarShowCount"'), false);
+  assert.equal(offHtml.includes('ntf_rowDisabled'), false, 'no greyed-out row is rendered any more');
+  assert.ok(/data-dsh-notify-row="menubarEnabled"/.test(offHtml), 'the badge switch itself stays interactive');
+});
+
+test('ssr: the desktop card is headed by its switch row, keeps its card id, and collapses the idle row while popups are off', () => {
+  /** Extract the desktop card's markup (the card holds no nested section). */
+  const desktopCardOf = (html) => /<section[^>]*data-dsh-notify-card="desktop"[^>]*>([\s\S]*?)<\/section>/.exec(html)?.[1] ?? '';
+  /** The aria-labelledby target of the desktop card. */
+  const desktopLabelledBy = (html) => /<section[^>]*data-dsh-notify-card="desktop"[^>]*aria-labelledby="([^"]+)"/.exec(html)?.[1];
+
+  const on = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), enabled: true } })) }));
+  const onCard = desktopCardOf(on);
+  assert.ok(onCard.length > 0, 'the desktop card renders');
+  assert.equal(onCard.includes('<h3'), false, 'the desktop card has no heading element any more');
+  assert.equal(onCard.includes('ntf_cardTitle'), false, 'no duplicate card title in the desktop card');
+  const onLabel = desktopLabelledBy(on);
+  assert.ok(onLabel !== undefined, 'the desktop card carries aria-labelledby');
+  assert.ok(onCard.includes(`<span class="ntf_label" id="${onLabel}">桌面通知</span>`), 'aria-labelledby hits the first-row label span');
+  assert.ok(onCard.includes('data-dsh-notify-row="enabled"'), 'the master switch row is the card head');
+  assert.ok(onCard.includes('data-dsh-notify-row="idleAwayMinutes"'), 'enabled=true expands the idle row');
+  assert.ok(onCard.indexOf('data-dsh-notify-row="enabled"') < onCard.indexOf('data-dsh-notify-row="idleAwayMinutes"'), 'the switch row comes first');
+  assert.ok(/role="switch" aria-checked="true" aria-label="桌面通知"/.test(onCard), 'the head switch is labelled 桌面通知');
+
+  const off = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), enabled: false } })) }));
+  const offCard = desktopCardOf(off);
+  assert.ok(offCard.length > 0, 'the desktop card still renders while popups are off');
+  assert.ok(offCard.includes('data-dsh-notify-row="enabled"'), 'the master switch row stays');
+  assert.equal(offCard.includes('data-dsh-notify-row="idleAwayMinutes"'), false, 'the idle row collapses away with popups off');
+  assert.equal(offCard.includes('role="tablist"'), false, 'the idle preset control is not rendered while collapsed');
+  assert.equal(offCard.includes('ntf_rowDisabled'), false, 'no greyed-out row is rendered any more');
+  assert.equal(offCard.includes('<h3'), false, 'still no heading element');
+  assert.ok(/role="switch" aria-checked="false" aria-label="桌面通知"/.test(offCard), 'the master switch reflects enabled=false');
+  assert.ok(offCard.includes(`id="${desktopLabelledBy(off)}"`), 'the collapsed card still resolves its aria-labelledby target');
+});
+
+test('ssr: the menu-bar card is headed by its switch row, keeps its card id, and collapses both dependent rows while the badge is off', () => {
+  /** Extract the menu-bar card's markup (the card holds no nested section). */
+  const menubarCardOf = (html) => /<section[^>]*data-dsh-notify-card="menubar"[^>]*>([\s\S]*?)<\/section>/.exec(html)?.[1] ?? '';
+  /** The aria-labelledby target of the menu-bar card. */
+  const menubarLabelledBy = (html) => /<section[^>]*data-dsh-notify-card="menubar"[^>]*aria-labelledby="([^"]+)"/.exec(html)?.[1];
+  const supported = { supported: true, enabled: true, active: true, unreadCount: 2 };
+
+  const on = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), menubarEnabled: true }, menubar: supported })),
+  }));
+  const onCard = menubarCardOf(on);
+  assert.ok(onCard.length > 0, 'the menu-bar card renders on a supporting platform');
+  assert.equal(onCard.includes('<h3'), false, 'the menu-bar card has no heading element any more');
+  assert.equal(onCard.includes('ntf_cardTitle'), false, 'no duplicate card title in the menu-bar card');
+  const onLabel = menubarLabelledBy(on);
+  assert.ok(onLabel !== undefined, 'the menu-bar card carries aria-labelledby');
+  assert.ok(onCard.includes(`<span class="ntf_label" id="${onLabel}">macOS 菜单栏</span>`), 'aria-labelledby hits the first-row label span');
+  assert.ok(onCard.includes('data-dsh-notify-row="menubarEnabled"'), 'the badge switch row is the card head');
+  assert.ok(onCard.includes('data-dsh-notify-row="menubarLeftClick"'), 'menubarEnabled=true expands the left-click row');
+  assert.ok(onCard.includes('data-dsh-notify-row="menubarShowCount"'), 'menubarEnabled=true expands the show-count row');
+  assert.ok(onCard.indexOf('data-dsh-notify-row="menubarEnabled"') < onCard.indexOf('data-dsh-notify-row="menubarLeftClick"'), 'the switch row comes first');
+  assert.ok(/role="switch" aria-checked="true" aria-label="macOS 菜单栏"/.test(onCard), 'the head switch is labelled macOS 菜单栏');
+
+  const off = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), menubarEnabled: false }, menubar: supported })),
+  }));
+  const offCard = menubarCardOf(off);
+  assert.ok(offCard.length > 0, 'the menu-bar card still renders while the badge is off');
+  assert.ok(offCard.includes('data-dsh-notify-row="menubarEnabled"'), 'the badge switch row stays');
+  assert.equal(offCard.includes('data-dsh-notify-row="menubarLeftClick"'), false, 'the left-click row collapses away');
+  assert.equal(offCard.includes('data-dsh-notify-row="menubarShowCount"'), false, 'the show-count row collapses away');
+  assert.equal(offCard.includes('role="tablist"'), false, 'the left-click control is not rendered while collapsed');
+  assert.equal(offCard.includes('ntf_rowDisabled'), false, 'no greyed-out row is rendered any more');
+  assert.equal(offCard.includes('<h3'), false, 'still no heading element');
+  assert.ok(/role="switch" aria-checked="false" aria-label="macOS 菜单栏"/.test(offCard), 'the badge switch reflects menubarEnabled=false');
+  assert.ok(offCard.includes(`id="${menubarLabelledBy(off)}"`), 'the collapsed card still resolves its aria-labelledby target');
+});
+
+test('ssr: off macOS the desktop and privacy subtitles drop the menu-bar wording; on macOS they keep it (zh + en)', () => {
+  const noMenubar = { supported: false, enabled: true, active: false, unreadCount: 0 };
+  const supported = { supported: true, enabled: true, active: true, unreadCount: 2 };
+
+  const zhOffMac = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ menubar: noMenubar })) }));
+  assert.equal(zhOffMac.includes('data-dsh-notify-card="menubar"'), false, 'no menu-bar card off macOS');
+  assert.ok(zhOffMac.includes('关闭后不弹系统通知。'), 'the desktop subtitle drops the menu-bar clause');
+  assert.ok(zhOffMac.includes('隐藏通知正文与会话标题。'), 'the privacy subtitle drops the menu-bar wording');
+  assert.equal(zhOffMac.includes('不影响菜单栏'), false, 'no menu-bar clause in the desktop subtitle off macOS');
+  assert.equal(zhOffMac.includes('菜单栏会话标题'), false, 'no menu-bar wording in the privacy subtitle off macOS');
+  assert.equal(zhOffMac.includes('菜单栏'), false, 'no menu-bar wording is left on the page off macOS');
+
+  const zhMac = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ menubar: supported })) }));
+  assert.ok(zhMac.includes('data-dsh-notify-card="menubar"'), 'the menu-bar card renders on macOS');
+  assert.ok(zhMac.includes('关闭后不弹系统通知，不影响菜单栏。'), 'the desktop subtitle keeps the menu-bar clause on macOS');
+  assert.ok(zhMac.includes('隐藏通知正文与菜单栏会话标题。'), 'the privacy subtitle keeps the menu-bar wording on macOS');
+
+  const enOffRuntime = makeRuntime(baseState({ locale: 'en', menubar: noMenubar }));
+  enOffRuntime.t = en;
+  const enOffMac = renderToStaticMarkup(createElement(SettingsSection, { runtime: enOffRuntime }));
+  assert.ok(enOffMac.includes('When off, no system popup appears.'), 'the English desktop subtitle drops the menu-bar clause');
+  assert.ok(enOffMac.includes('Hide notification bodies and session titles.'), 'the English privacy subtitle drops the menu-bar wording');
+  assert.equal(enOffMac.includes('menu bar'), false, 'no menu-bar wording is left off macOS in English');
+
+  const enMacRuntime = makeRuntime(baseState({ locale: 'en', menubar: supported }));
+  enMacRuntime.t = en;
+  const enMac = renderToStaticMarkup(createElement(SettingsSection, { runtime: enMacRuntime }));
+  assert.ok(enMac.includes('When off, no system popup appears; the menu bar is unaffected.'));
+  assert.ok(enMac.includes('Hide notification bodies and menu bar session titles.'));
 });
 
 test('ssr: the developer switch sits in the developer card, collapsed and off by default, above the restore-defaults footer', () => {

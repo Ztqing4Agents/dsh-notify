@@ -57,12 +57,12 @@ Burst folding: the first completed reply is shown immediately and opens a 2-seco
 
 ### Plugins → `@ztqing4agents/dsh-notify` → Settings
 
-The configuration view lives in the plugin detail page's Settings tab and consists of three cards plus a bottom toolbar, all core settings visible on one screen:
+The configuration view lives in the plugin detail page's Settings tab and consists of four cards - desktop notifications, macOS menu bar, reminder rules and developer mode - plus a restore-defaults footer, all core settings visible on one screen:
 
-![Plugin detail page Settings tab: Desktop notifications, macOS menu bar and Reminder rules cards with a bottom toolbar](https://raw.githubusercontent.com/Ztqing4Agents/dsh-notify/main/docs/assets/settings-page.png)
+![Plugin detail page Settings tab: Desktop notifications, macOS menu bar, Reminder rules and Developer mode cards with a restore-defaults footer](https://raw.githubusercontent.com/Ztqing4Agents/dsh-notify/main/docs/assets/settings-page.png)
 
-- **Desktop notifications**: the enable switch (off means no system popups; the menu bar is unaffected); remind after foreground idle (Off / 1 / 3 / 5 minutes; a blurred window always counts as away).
-- **macOS menu bar** (macOS only): enable the menu bar icon; left click (raise the app / open the menu; right click always opens the menu); show unread count.
+- **Desktop notifications**: the master switch (off means no system popups; the menu bar is unaffected); while on it expands remind after foreground idle (Off / 1 / 3 / 5 minutes; a blurred window always counts as away).
+- **macOS menu bar** (macOS only): the master switch (enable the menu bar icon); while on it expands left click (raise the app / open the menu; right click always opens the menu) and show unread count.
 - **Reminder rules**: the four trigger kinds - approval requests, reply or choice needed, task completed, execution failed ("reply or choice needed" controls both choice and input notices); privacy mode (notification bodies become empty and only the kind and session title remain; diagnostics hide the session title); ignore subagent alerts; the muted-session list (shows session titles, unmute one entry or all of them).
 - **Developer mode and restore defaults**: "Developer mode" starts collapsed; expanded it offers quick tests (synthetic approval / completed / failed notices, also written to the menu-bar unread list when it is on, with the latest result on the status line) and diagnostics (notification permission, connection state, window role, the latest delivery or suppression kind and reason, menu bar icon status; refreshed on page open, settings save and test trigger; a compatibility hint appears when the host is newer than any verified version and events keep failing validation). "Restore defaults" asks for an in-place second confirmation and keeps muted sessions.
 

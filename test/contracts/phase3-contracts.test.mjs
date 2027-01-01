@@ -197,13 +197,71 @@ test('locale contract: zh and en carry identical keys, no empty values, aligned 
     const ph = (s) => [...s.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]).sort().join(',');
     assert.equal(ph(zhFlat[key]), ph(enFlat[key]), `placeholders of ${key}`);
   }
-  for (const key of ['settings.card.desktop', 'settings.card.menubar', 'settings.card.rules', 'settings.summary.desktopOn', 'settings.enabled.label', 'settings.events.approval', 'settings.muted.empty', 'settings.toolbar.developer', 'settings.toolbar.reset', 'settings.toolbar.reset.confirm', 'settings.menu.mute', 'settings.menu.unmute', 'settings.diag.permission', 'settings.diag.connection', 'settings.diag.role', 'settings.diag.last']) {
+  for (const key of ['settings.card.rules', 'settings.summary.desktopOn', 'settings.enabled.label', 'settings.menubar.label', 'settings.events.approval', 'settings.muted.empty', 'settings.toolbar.developer', 'settings.toolbar.reset', 'settings.toolbar.reset.confirm', 'settings.menu.mute', 'settings.menu.unmute', 'settings.diag.permission', 'settings.diag.connection', 'settings.diag.role', 'settings.diag.last']) {
     assert.ok(key in zhFlat && key in enFlat, `required key ${key}`);
   }
-  assert.equal(zh['settings.card.desktop'], '桌面通知');
-  assert.equal(en['settings.card.desktop'], 'Desktop notifications');
+  assert.equal(zh['settings.enabled.label'], '桌面通知');
+  assert.equal(en['settings.enabled.label'], 'Desktop notifications');
+  assert.equal(zh['settings.menubar.label'], 'macOS 菜单栏');
+  assert.equal(en['settings.menubar.label'], 'macOS menu bar');
   assert.equal(zh['settings.menu.mute'], '静音此会话');
   assert.equal(en['settings.menu.unmute'], 'Unmute this session');
+});
+
+test('locale contract: the duplicate card-title keys are gone and no flat key is left unused', () => {
+  const flatten = (raw, prefix = '') => {
+    const out = {};
+    for (const [key, value] of Object.entries(raw)) {
+      const full = prefix === '' ? key : `${prefix}.${key}`;
+      if (typeof value === 'string') out[full] = value;
+      else if (value !== null && typeof value === 'object' && !Array.isArray(value)) Object.assign(out, flatten(value, full));
+    }
+    return out;
+  };
+  const zhFlat = flatten(zh);
+  const enFlat = flatten(en);
+  // The desktop and menu-bar cards are headed by their first-row switch labels now, so the
+  // two card-title keys that duplicated those labels are gone from both locales.
+  for (const key of ['settings.card.desktop', 'settings.card.menubar']) {
+    assert.equal(key in zhFlat, false, `${key} is removed from locale/zh.json`);
+    assert.equal(key in enFlat, false, `${key} is removed from locale/en.json`);
+  }
+  // The platform-specific subtitles exist in both locales.
+  for (const key of ['settings.enabled.hint', 'settings.enabled.hintNoMenubar', 'settings.rules.privacy.hint', 'settings.rules.privacy.hintNoMenubar']) {
+    assert.equal(typeof zhFlat[key], 'string', `${key} in zh`);
+    assert.equal(typeof enFlat[key], 'string', `${key} in en`);
+  }
+  assert.equal(zhFlat['settings.enabled.hintNoMenubar'], '关闭后不弹系统通知。');
+  assert.equal(enFlat['settings.enabled.hintNoMenubar'], 'When off, no system popup appears.');
+  assert.equal(zhFlat['settings.rules.privacy.hintNoMenubar'], '隐藏通知正文与会话标题。');
+  assert.equal(enFlat['settings.rules.privacy.hintNoMenubar'], 'Hide notification bodies and session titles.');
+  // No dead key: every flat key is referenced by a literal in the shipped code (the
+  // client, the Host half or the JXA helper), covered by one of the dynamic key prefixes
+  // that build their key with a template literal, or is part of the manifest `meta` block.
+  // The scan over-approximates (a key whose literal appears anywhere counts as used), so it
+  // can only miss a dead key — it never fails on a live one.
+  const sources = [
+    ...list('src/client', /\.(ts|tsx|css)$/),
+    ...list('lib', /\.js$/),
+    ...list('assets', /\.js$/),
+    'index.js',
+  ];
+  const text = sources.map((rel) => readFileSync(join(ROOT, rel), 'utf8')).join('\n');
+  const DYNAMIC_PREFIXES = [
+    'settings.diag.permission.',
+    'settings.diag.phase.',
+    'settings.diag.role.',
+    'settings.kind.',
+    'settings.reason.',
+    'settings.events.',
+    'menubar.kind.',
+  ];
+  const unused = Object.keys(zhFlat).filter((key) => {
+    if (key.startsWith('meta.')) return false;
+    if (DYNAMIC_PREFIXES.some((prefix) => key.startsWith(prefix))) return false;
+    return text.includes(key) === false;
+  });
+  assert.deepEqual(unused, [], 'every locale key is referenced by the shipped code');
 });
 
 test('red-line contract: client sources carry no CJK, no any, no eval, no DOM patching', () => {

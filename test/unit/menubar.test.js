@@ -467,10 +467,11 @@ describe('menubar: crash recovery and fuse', () => {
       for (let attempt = 1; attempt <= MAX_RETRIES; attempt += 1) {
         f.spawn.children[f.spawn.children.length - 1].exit(1);
         f.timers.advance(attempt * RETRY_BACKOFF_MS);
-        await f.controller.flush();
+        await settle(() => f.spawn.calls.length === attempt + 1);
       }
       f.spawn.children[f.spawn.children.length - 1].exit(1);
       f.timers.advance(10 * RETRY_BACKOFF_MS);
+      await settle();
       const callsAtFuse = f.spawn.calls.length;
       assert.equal(f.controller.status().active, false);
       f.controller.setEnabled(false);
@@ -1506,5 +1507,153 @@ describe('menubar: shipped JXA helper instance-identity source guards (v0.2.2)',
     const source = await helperSource();
     assert.ok(source.includes('if (initial !== null && initial.quit === true) {'), 'the startup path detects a leftover quit view');
     assert.ok(source.includes("applyView({ count: 0, items: [], i18n: {}, countText: '', leftClick: 'open-app' });"), 'a leftover quit view paints the empty bar');
+  });
+});
+
+describe('menubar: status().active covers the in-flight launch (v0.2.2)', () => {
+  /** A mock child that records spawns and never exits on its own. */
+  function activeSpawn(calls) {
+    return (command, args, options) => {
+      calls.push({ command, args: [...args], options });
+      const child = { killed: false, kill() {}, unref() {}, on() { return child; }, once() { return child; } };
+      return child;
+    };
+  }
+
+  it('active is true while the fresh view is being written and stays true after the spawn', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-notify-menubar-active-'));
+    const base = fakeTimers();
+    const spawnCalls = [];
+    let releaseWrite = null;
+    let holdWrite = true;
+    const controller = createMenubarController({
+      dshHome: home,
+      platform: 'darwin',
+      enabled: true,
+      pid: 777,
+      spawnImpl: activeSpawn(spawnCalls),
+      logger: { warn: () => {} },
+      timers: { setTimeout: base.setTimeout, clearTimeout: base.clearTimeout },
+      fs: {
+        now: () => base.now(),
+        writeFileAtomic: async () => {
+          if (holdWrite) await new Promise((resolve) => { releaseWrite = resolve; });
+        },
+      },
+    });
+    try {
+      assert.equal(controller.status().active, false, 'no helper is active before start');
+      controller.start();
+      await settle(() => releaseWrite !== null);
+      assert.equal(releaseWrite !== null, true, 'the fresh view write is held in flight');
+      assert.equal(spawnCalls.length, 0, 'the helper is not spawned before its view landed');
+      assert.equal(controller.status().active, true, 'an in-flight launch counts as active');
+      releaseWrite();
+      await settle(() => spawnCalls.length === 1);
+      assert.equal(spawnCalls.length, 1);
+      assert.equal(controller.status().active, true, 'the spawned helper stays active');
+    } finally {
+      holdWrite = false;
+      await controller.dispose();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('active turns false as soon as the helper is stopped (during the quit write and after)', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-notify-menubar-active-stop-'));
+    const base = fakeTimers();
+    const spawnCalls = [];
+    const views = [];
+    let releaseQuit = null;
+    let holdQuit = true;
+    const controller = createMenubarController({
+      dshHome: home,
+      platform: 'darwin',
+      enabled: true,
+      pid: 777,
+      quitGraceMs: 50,
+      spawnImpl: activeSpawn(spawnCalls),
+      logger: { warn: () => {} },
+      timers: { setTimeout: base.setTimeout, clearTimeout: base.clearTimeout },
+      fs: {
+        now: () => base.now(),
+        writeFileAtomic: async (path, data) => {
+          const view = JSON.parse(data);
+          views.push(view);
+          if (holdQuit && view.quit === true) {
+            await new Promise((resolve) => { releaseQuit = resolve; });
+          }
+        },
+      },
+    });
+    try {
+      controller.start();
+      await settle(() => spawnCalls.length === 1);
+      assert.equal(controller.status().active, true);
+
+      controller.setEnabled(false);
+      assert.equal(controller.status().active, false, 'setEnabled(false) reports inactive immediately');
+      await settle(() => releaseQuit !== null);
+      assert.equal(releaseQuit !== null, true, 'the quit view write is held in flight');
+      assert.equal(controller.status().active, false, 'inactive while the quit view is still being written');
+      releaseQuit();
+      await settle(() => views.some((view) => view.quit === true));
+      assert.equal(controller.status().active, false, 'inactive after the quit view landed');
+      assert.equal(views[views.length - 1].quit, true);
+
+      // Turning the switch back on reports active again from the moment the launch starts.
+      controller.setEnabled(true);
+      assert.equal(controller.status().active, true, 'an in-flight launch after re-enable counts as active');
+      await settle(() => spawnCalls.length === 2);
+      assert.equal(controller.status().active, true, 'the fresh helper stays active');
+
+      holdQuit = false; // let the dispose quit view land
+      await controller.dispose();
+      assert.equal(controller.status().active, false, 'disposed is never active');
+    } finally {
+      holdQuit = false;
+      await controller.dispose();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('stop() reports inactive immediately and while the quit view is still being written', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-notify-menubar-active-stop2-'));
+    const base = fakeTimers();
+    const spawnCalls = [];
+    let releaseQuit = null;
+    const controller = createMenubarController({
+      dshHome: home,
+      platform: 'darwin',
+      enabled: true,
+      pid: 777,
+      quitGraceMs: 10,
+      spawnImpl: activeSpawn(spawnCalls),
+      logger: { warn: () => {} },
+      timers: { setTimeout: base.setTimeout, clearTimeout: base.clearTimeout },
+      fs: {
+        now: () => base.now(),
+        writeFileAtomic: async (_path, data) => {
+          if (JSON.parse(data).quit === true) await new Promise((resolve) => { releaseQuit = resolve; });
+        },
+      },
+    });
+    try {
+      controller.start();
+      await settle(() => spawnCalls.length === 1);
+      const stopped = controller.stop();
+      assert.equal(controller.status().active, false, 'stop() reports inactive immediately');
+      await settle(() => releaseQuit !== null);
+      assert.equal(controller.status().active, false, 'inactive while the quit view is still in flight');
+      releaseQuit();
+      // The mock child never exits by itself: fire the unref'd grace timer so stop() resolves.
+      await settle(() => releaseQuit !== null);
+      base.advance(10);
+      await stopped;
+      assert.equal(controller.status().active, false, 'inactive after stop() resolved');
+    } finally {
+      await controller.dispose();
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });

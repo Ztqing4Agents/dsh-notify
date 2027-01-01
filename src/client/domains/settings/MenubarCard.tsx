@@ -1,6 +1,7 @@
 /**
- * macOS menu-bar card: the badge master switch, the left-click behaviour and the
- * count-visibility switch. The card renders only when /health reports the menu bar as
+ * macOS menu-bar card: the badge master switch as the card head and, while the badge is
+ * on, the left-click behaviour and the count-visibility switch. With the badge off the card
+ * collapses to its switch alone. The card renders only when /health reports the menu bar as
  * supported (an older Host without the block keeps the card).
  */
 import type { ReactElement } from 'react';
@@ -21,13 +22,12 @@ const LEFT_CLICK_OPTIONS: readonly MenubarLeftClick[] = ['open-app', 'open-menu'
  */
 export function MenubarCard(props: SettingsCardProps): ReactElement {
   const { settings, update, t, idPrefix } = props;
-  const disabled = !settings.menubarEnabled;
-  const titleId = `${idPrefix}-menubar-card`;
+  const labelId = `${idPrefix}-menubar`;
   return (
-    <SettingsCardShell card="menubar" title={t('settings.card.menubar')} titleId={titleId}>
+    <SettingsCardShell card="menubar" titleId={labelId}>
       <SettingsRow
         row="menubarEnabled"
-        labelId={`${idPrefix}-menubar`}
+        labelId={labelId}
         hintId={`${idPrefix}-menubar-hint`}
         label={t('settings.menubar.label')}
         hint={t('settings.menubar.hint')}
@@ -40,40 +40,40 @@ export function MenubarCard(props: SettingsCardProps): ReactElement {
         />
       </SettingsRow>
 
-      <SettingsRow
-        row="menubarLeftClick"
-        labelId={`${idPrefix}-menubar-left`}
-        hintId={`${idPrefix}-menubar-left-hint`}
-        label={t('settings.menubar.leftClick')}
-        hint={t('settings.menubar.leftClick.hint')}
-        disabled={disabled}
-      >
-        <SegmentedControl<MenubarLeftClick>
-          id={`${idPrefix}-menubar-left`}
-          label={t('settings.menubar.leftClick')}
-          value={settings.menubarLeftClick}
-          options={LEFT_CLICK_OPTIONS.map((value) => ({ value, label: t(menubarLeftClickLabelKey(value)) }))}
-          disabled={disabled}
-          onChange={(next) => update({ menubarLeftClick: next })}
-        />
-      </SettingsRow>
+      {settings.menubarEnabled ? (
+        <>
+          <SettingsRow
+            row="menubarLeftClick"
+            labelId={`${idPrefix}-menubar-left`}
+            hintId={`${idPrefix}-menubar-left-hint`}
+            label={t('settings.menubar.leftClick')}
+            hint={t('settings.menubar.leftClick.hint')}
+          >
+            <SegmentedControl<MenubarLeftClick>
+              id={`${idPrefix}-menubar-left`}
+              label={t('settings.menubar.leftClick')}
+              value={settings.menubarLeftClick}
+              options={LEFT_CLICK_OPTIONS.map((value) => ({ value, label: t(menubarLeftClickLabelKey(value)) }))}
+              onChange={(next) => update({ menubarLeftClick: next })}
+            />
+          </SettingsRow>
 
-      <SettingsRow
-        row="menubarShowCount"
-        labelId={`${idPrefix}-menubar-count`}
-        hintId={`${idPrefix}-menubar-count-hint`}
-        label={t('settings.menubar.showCount')}
-        hint={t('settings.menubar.showCount.hint')}
-        disabled={disabled}
-      >
-        <Switch
-          label={t('settings.menubar.showCount')}
-          checked={settings.menubarShowCount}
-          onChange={(next) => update({ menubarShowCount: next })}
-          describedBy={`${idPrefix}-menubar-count-hint`}
-          disabled={disabled}
-        />
-      </SettingsRow>
+          <SettingsRow
+            row="menubarShowCount"
+            labelId={`${idPrefix}-menubar-count`}
+            hintId={`${idPrefix}-menubar-count-hint`}
+            label={t('settings.menubar.showCount')}
+            hint={t('settings.menubar.showCount.hint')}
+          >
+            <Switch
+              label={t('settings.menubar.showCount')}
+              checked={settings.menubarShowCount}
+              onChange={(next) => update({ menubarShowCount: next })}
+              describedBy={`${idPrefix}-menubar-count-hint`}
+            />
+          </SettingsRow>
+        </>
+      ) : null}
     </SettingsCardShell>
   );
 }

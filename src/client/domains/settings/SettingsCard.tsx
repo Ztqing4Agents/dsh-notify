@@ -23,9 +23,9 @@ export interface SettingsCardProps {
 export interface SettingsCardShellProps {
   /** Stable card id, also `data-dsh-notify-card`. */
   card: 'desktop' | 'menubar' | 'rules';
-  /** Localized card title. */
-  title: string;
-  /** Heading element id (aria-labelledby of the card). */
+  /** Localized card title; omitted when the first row labels the card instead. */
+  title?: string | undefined;
+  /** Heading element id (aria-labelledby of the card; the first row's label id when untitled). */
   titleId: string;
   /** Card body. */
   children: ReactNode;
@@ -40,7 +40,7 @@ export interface SettingsCardShellProps {
 export function SettingsCardShell(props: SettingsCardShellProps): ReactElement {
   return (
     <section className="ntf_card" data-dsh-notify-card={props.card} aria-labelledby={props.titleId}>
-      <h3 className="ntf_cardTitle" id={props.titleId}>{props.title}</h3>
+      {props.title === undefined ? null : <h3 className="ntf_cardTitle" id={props.titleId}>{props.title}</h3>}
       <div className="ntf_cardBody">{props.children}</div>
     </section>
   );
@@ -58,8 +58,6 @@ export interface SettingsRowProps {
   label: string;
   /** Optional localized hint. */
   hint?: string | undefined;
-  /** Row is visibly de-emphasised and its control disabled. */
-  disabled?: boolean | undefined;
   /** Control on the right. */
   children: ReactElement;
 }
@@ -72,7 +70,7 @@ export interface SettingsRowProps {
  */
 export function SettingsRow(props: SettingsRowProps): ReactElement {
   return (
-    <div className={props.disabled === true ? 'ntf_row ntf_rowDisabled' : 'ntf_row'} data-dsh-notify-row={props.row}>
+    <div className="ntf_row" data-dsh-notify-row={props.row}>
       <div className="ntf_rowText">
         <span className="ntf_label" id={props.labelId}>{props.label}</span>
         {props.hint === undefined ? null : <span className="ntf_hint" id={props.hintId}>{props.hint}</span>}

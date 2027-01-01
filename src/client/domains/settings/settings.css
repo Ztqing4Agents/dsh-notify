@@ -100,12 +100,6 @@
   border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
-.ntf_rowDisabled .ntf_label,
-.ntf_rowDisabled .ntf_hint,
-.ntf_rowDisabled .ntf_control {
-  opacity: 0.5;
-}
-
 .ntf_rowText {
   display: flex;
   flex-direction: column;

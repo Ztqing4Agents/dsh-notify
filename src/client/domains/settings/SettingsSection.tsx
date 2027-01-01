@@ -217,11 +217,12 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
         </div>
       )}
 
-      <DesktopNotifyCard settings={settings} update={update} t={t} idPrefix={baseId} />
+      <DesktopNotifyCard settings={settings} update={update} t={t} idPrefix={baseId} menubarVisible={menubarVisible} />
       {menubarVisible ? <MenubarCard settings={settings} update={update} t={t} idPrefix={baseId} /> : null}
       <RulesCard
         settings={settings}
         menubar={state.menubar}
+        menubarVisible={menubarVisible}
         mutedSessionTitles={state.mutedSessionTitles}
         update={update}
         t={t}

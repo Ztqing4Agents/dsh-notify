@@ -283,14 +283,26 @@ function insideCard(node) {
   return false;
 }
 
-/** A runtime view double: counts `refreshHealth()` calls and never re-renders itself. */
+/**
+ * A runtime view double: counts `refreshHealth()` calls and applies settings patches to
+ * its snapshot (notifying subscribers), so a switch click re-renders like the real runtime.
+ */
 function makeRuntime(state) {
+  const listeners = new Set();
   const runtime = {
     state,
     calls: { refreshHealth: 0, updateSettings: [] },
-    subscribe() { return () => {}; },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
     getSnapshot() { return runtime.state; },
-    async updateSettings(patch) { runtime.calls.updateSettings.push(patch); return true; },
+    async updateSettings(patch) {
+      runtime.calls.updateSettings.push(patch);
+      runtime.state = { ...runtime.state, settings: { ...runtime.state.settings, ...patch } };
+      for (const listener of [...listeners]) listener();
+      return true;
+    },
     async triggerTest() { return null; },
     async refreshHealth() { runtime.calls.refreshHealth += 1; },
     translate: zh,
@@ -420,6 +432,50 @@ test('settings page: the event switches keep the copy button on the left and the
       assert.equal(children[1].getAttribute('role'), 'switch', 'the switch is the second child (right)');
       assert.equal(children[1].getAttribute('aria-label'), children[0].textContent, 'both controls carry the same localized label');
     }
+  } finally {
+    if (container.parentNode) container.parentNode.removeChild(container);
+  }
+});
+
+test('settings page: flipping the desktop and menu-bar switches collapses and expands their rows in place', async () => {
+  const runtime = makeRuntime(baseState());
+  const container = dom.document.createElement('div');
+  dom.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => { root.render(React.createElement(SettingsSection, { runtime })); });
+    const row = (value) => findElement(container, (node) => node.getAttribute('data-dsh-notify-row') === value);
+    const switchNamed = (label) => findElement(container, (node) => node.getAttribute('role') === 'switch' && node.getAttribute('aria-label') === label);
+    assert.ok(row('idleAwayMinutes'), 'the idle row is rendered while popups are on');
+    assert.ok(row('menubarLeftClick'), 'the left-click row is rendered while the badge is on');
+    assert.ok(row('menubarShowCount'), 'the show-count row is rendered while the badge is on');
+
+    const enabledSwitch = switchNamed('桌面通知');
+    assert.ok(enabledSwitch, 'the desktop switch is mounted');
+    await act(async () => { enabledSwitch.click(); });
+    assert.equal(enabledSwitch.getAttribute('aria-checked'), 'false', 'the desktop switch flips off');
+    assert.equal(row('idleAwayMinutes'), null, 'the idle row collapses when popups are turned off');
+    assert.ok(row('enabled'), 'the desktop switch row stays');
+    await act(async () => { enabledSwitch.click(); });
+    assert.equal(enabledSwitch.getAttribute('aria-checked'), 'true', 'the desktop switch flips back on');
+    assert.ok(row('idleAwayMinutes'), 'the idle row comes back when popups are turned on');
+
+    const menubarSwitch = switchNamed('macOS 菜单栏');
+    assert.ok(menubarSwitch, 'the menu-bar switch is mounted');
+    await act(async () => { menubarSwitch.click(); });
+    assert.equal(menubarSwitch.getAttribute('aria-checked'), 'false', 'the menu-bar switch flips off');
+    assert.equal(row('menubarLeftClick'), null, 'the left-click row collapses when the badge is turned off');
+    assert.equal(row('menubarShowCount'), null, 'the show-count row collapses when the badge is turned off');
+    assert.ok(row('menubarEnabled'), 'the badge switch row stays');
+    await act(async () => { menubarSwitch.click(); });
+    assert.equal(menubarSwitch.getAttribute('aria-checked'), 'true', 'the menu-bar switch flips back on');
+    assert.ok(row('menubarLeftClick'), 'the left-click row comes back when the badge is turned on');
+    assert.ok(row('menubarShowCount'), 'the show-count row comes back when the badge is turned on');
+
+    // The component writes through updateSettings with the plain patches.
+    assert.deepEqual(runtime.calls.updateSettings, [{ enabled: false }, { enabled: true }, { menubarEnabled: false }, { menubarEnabled: true }]);
+    // No greyed-out row is ever rendered while collapsed.
+    assert.equal(findAllElements(container, (node) => node.getAttribute('class') === 'ntf_row ntf_rowDisabled').length, 0);
   } finally {
     if (container.parentNode) container.parentNode.removeChild(container);
   }
