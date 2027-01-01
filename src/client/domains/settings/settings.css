@@ -175,8 +175,7 @@
   background: var(--dsw-alias-card-fill);
 }
 
-.ntf_eventLabelButton,
-.ntf_labelButton {
+.ntf_eventLabelButton {
   min-width: 0;
   padding: 0;
   border: none;
@@ -190,18 +189,11 @@
   overflow-wrap: anywhere;
 }
 
-.ntf_labelButton {
-  font-size: 14px;
-  line-height: 22px;
-}
-
-.ntf_eventLabelButton:hover,
-.ntf_labelButton:hover {
+.ntf_eventLabelButton:hover {
   text-decoration: underline;
 }
 
-.ntf_eventLabelButton:focus-visible,
-.ntf_labelButton:focus-visible {
+.ntf_eventLabelButton:focus-visible {
   outline: 1px solid var(--dsw-alias-border-l2);
   outline-offset: 2px;
 }

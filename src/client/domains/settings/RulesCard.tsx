@@ -108,7 +108,7 @@ export function RulesCard(props: RulesCardProps): ReactElement {
         labelId={`${idPrefix}-subagent`}
         hintId={`${idPrefix}-subagent-hint`}
         label={t('settings.rules.subagent.label')}
-        hint={t('settings.rules.subagent.hint')}
+        hint={t(menubarVisible ? 'settings.rules.subagent.hint' : 'settings.rules.subagent.hintNoMenubar')}
       >
         <Switch
           label={t('settings.rules.subagent.label')}

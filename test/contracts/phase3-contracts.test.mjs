@@ -164,6 +164,12 @@ test('css contract: every class is ntf_*, no colour literal, no !important, ever
   assert.ok(/line-height:\s*20px/.test(labelBody), '.ntf_label line height is 20px');
   assert.ok(/font-weight:\s*400/.test(labelBody), '.ntf_label is 400');
   assert.ok(/padding:\s*10px 0/.test(cssRule('.ntf_rowPrimary')), '.ntf_rowPrimary pads 10px 0');
+  // The dead label-button rule is gone; the event-grid copy button keeps its own class.
+  assert.equal(settingsCss.includes('.ntf_labelButton'), false, '.ntf_labelButton is removed from settings.css');
+  assert.ok(/\.ntf_eventLabelButton\s*\{/.test(settingsCss), '.ntf_eventLabelButton remains in settings.css');
+  for (const rel of list('src/client', /\.(ts|tsx|css)$/)) {
+    assert.equal(readFileSync(join(ROOT, rel), 'utf8').includes('ntf_labelButton'), false, `${rel} does not reference the removed label button`);
+  }
   // The CSS block is inlined into the bundle as text.
   assert.ok(bundle.includes('.ntf_active'));
   assert.ok(bundle.includes('data-dsh-notify-settings'));
@@ -220,10 +226,34 @@ test('locale contract: zh and en carry identical keys, no empty values, aligned 
   }
   assert.equal(zh['settings.enabled.label'], '桌面通知');
   assert.equal(en['settings.enabled.label'], 'Desktop notifications');
-  assert.equal(zh['settings.menubar.label'], 'macOS 菜单栏');
-  assert.equal(en['settings.menubar.label'], 'macOS menu bar');
+  assert.equal(zh['settings.menubar.label'], '菜单栏');
+  assert.equal(en['settings.menubar.label'], 'Menu bar');
   assert.equal(zh['settings.menu.mute'], '静音此会话');
   assert.equal(en['settings.menu.unmute'], 'Unmute this session');
+  // Final v0.2.2 copy: the short card/row names and the platform-specific subtitles.
+  assert.equal(zhFlat['settings.menubar.hint'], '常驻图标，可查看未读会话并唤起应用。');
+  assert.equal(enFlat['settings.menubar.hint'], 'Show an icon in the menu bar to view unread sessions and open the app.');
+  assert.equal(zhFlat['settings.summary.menubarOn'], '菜单栏已开启');
+  assert.equal(enFlat['settings.summary.menubarOn'], 'Menu bar on');
+  assert.equal(zhFlat['settings.summary.menubarOff'], '菜单栏已关闭');
+  assert.equal(enFlat['settings.summary.menubarOff'], 'Menu bar off');
+  assert.equal(zhFlat['settings.diag.menubar'], '菜单栏');
+  assert.equal(enFlat['settings.diag.menubar'], 'Menu bar');
+  assert.equal(zhFlat['settings.events.completed'], '回复完成');
+  assert.equal(enFlat['settings.events.completed'], 'Reply ready');
+  assert.equal(zhFlat['settings.events.failed'], '任务中断');
+  assert.equal(enFlat['settings.events.failed'], 'Task interrupted');
+  assert.equal(zhFlat['settings.test.hint'], '发送一条测试通知，验证当前提醒规则与通道效果。');
+  assert.equal(enFlat['settings.test.hint'], 'Send a test notification using your current rules and channels.');
+  assert.equal(zhFlat['settings.test.channelsOff'], '提醒通道均已关闭，请先开启桌面通知或菜单栏。');
+  assert.equal(enFlat['settings.test.channelsOff'], 'All alert channels are off. Turn on desktop notifications or the menu bar first.');
+  // Both subagent subtitles exist; the non-macOS one never mentions unread entries.
+  assert.equal(zhFlat['settings.rules.subagent.hint'], '子代理事件不弹窗、不计未读。');
+  assert.equal(enFlat['settings.rules.subagent.hint'], 'Subagent events trigger no popup and no unread entry.');
+  assert.equal(zhFlat['settings.rules.subagent.hintNoMenubar'], '子代理事件不发送通知。');
+  assert.equal(enFlat['settings.rules.subagent.hintNoMenubar'], 'Subagent events trigger no notification.');
+  assert.equal(zhFlat['settings.rules.subagent.hintNoMenubar'].includes('未读'), false, 'zh non-macOS subagent hint has no unread wording');
+  assert.equal(/unread/i.test(enFlat['settings.rules.subagent.hintNoMenubar']), false, 'en non-macOS subagent hint has no unread wording');
 });
 
 test('locale contract: the duplicate card-title keys are gone and no flat key is left unused', () => {

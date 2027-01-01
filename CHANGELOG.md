@@ -8,20 +8,24 @@
 
 ## [0.2.2] - 2027-01-01
 
-`dsh-notify` 的细节收口版本：插件在宿主里有了正式名称「原生通知」，设置页文案压缩为短句，macOS 菜单栏跟随界面语言热切换，退出时不再留下图标残影，非 macOS 也不再闪现菜单栏卡片。
+`dsh-notify` 的体验收口版本：插件在宿主里有了正式名称「原生通知」，菜单栏随界面语言热切换，设置页重构为开关展开式卡片并统一了字重层级，同时修复了重启后插件未同步、设置页空白与菜单栏停启竞态等一批问题。
 
 ### Added
 
-- **插件正式命名**：`locale/zh.json` 与 `locale/en.json` 顶部新增标准 `meta` 对象（「原生通知」/「Native Notifications」及一句描述），客户端构建时扁平化进 `CATALOGUES`；`check:i18n` 严格校验双语 `meta.title` / `meta.description` 为非空字符串且占位符一致，其余顶层键仍按扁平非空字符串规则校验。
+- **插件正式命名**：`locale/zh.json` 与 `locale/en.json` 顶部新增标准 `meta` 对象（「原生通知」/「Native Notifications」及一句描述），客户端构建时扁平化进 `CATALOGUES`；`check:i18n` 严格校验双语 `meta.title` / `meta.description` 为非空字符串且占位符一致。
 - **菜单栏语言热切换**：`POST /presence` 接受可选 `locale`（仅 `'zh'` / `'en'` 生效，缺省或其它值静默忽略，不报 400），`RouteDeps` 新增 `onLocaleChange`；客户端每次 presence 上报附带当前 `locale`，界面语言切换时立即补发一次，菜单栏图标与菜单文案随 DSH 界面即时切换。
 
 ### Changed
 
-- **设置页文案统一**：桌面通知、macOS 菜单栏、提醒规则三张卡片与底部工具栏的标题、副文案统一为短句与标准术语（「启动菜单栏图标」「左键点击」「显示未读数」「开发者模式」「前台闲置后提醒」「菜单栏图标已开启 / 已关闭」等），提醒规则副文案只说生效范围，不再描述「后台 2 秒合并」等内部实现；不增删任何控件。
+- **设置页交互与视觉重构**：桌面通知、菜单栏、开发者模式改为开关展开式卡片（首行开关即卡片头，关闭时收起子项，不再有置灰行），提醒规则卡片保留标题与 2×2 事件网格；卡片内部统一「左文案 + 右开关」，全页建立 14px/600、13px/400、12px/400 三档排版（卡片标题与主开关 14px/600，子选项 13px/400，说明 12px/400）；「恢复默认」独立为卡片下方的无边框页脚；非 macOS 不渲染菜单栏卡片，桌面通知与隐私模式副标题随之去掉菜单栏字样；开发者模式展开期间切回窗口自动刷新 `/health` 诊断；删除已无引用的 `.ntf_labelButton` 样式。
+- **文案统一**：双语词典统一为一致的短句与术语——卡片名「桌面通知」「菜单栏」「提醒规则」「开发者模式」，触发事件「审批请求 / 需要回复或选择 / 回复完成 / 任务中断」，菜单栏摘要与诊断行同步去掉「图标」字样；新增 `settings.rules.subagent.hintNoMenubar` 供非 macOS 使用；开发者模式测试提示改为描述当前规则与通道效果。控件与行为不变。
+- **客户端入口不再返回运行时对象**：`apply(ctx)` 返回类型改为 `void`，运行实例仍挂在 `runtimeHolder.current` 与 `window.__dshNotify`，供设置页与测试取用。
 
 ### Fixed
 
-- **菜单栏优雅退出**：`stop()` / `setEnabled(false)` / `dispose()` 先写入 `{ ...view, quit: true }`，JXA 助手自行 `removeStatusItem` 后 `app.terminate` 退出，超过 `quitGraceMs`（默认 800 ms，timer unref）才兜底 `SIGTERM`，消除关闭菜单栏图标时的残影；主动停止的退出不计崩溃、不触发重试。
+- **`apply()` 返回值导致 `Invalid effect` 与设置页空白**：客户端 `apply(ctx)` 返回普通对象，Cordis 校验插件返回值时抛 `TypeError: Invalid effect` 并回滚整个客户端作用域，设置页槽位随之注销、页面空白；现改为返回 `undefined`，重启后插件正常同步、设置页恢复渲染。
+- **菜单栏停启竞态**：`lib/menubar.js` 引入 `instanceId` 隔离实例，停启串行（等旧 `quit` 写入完成 → 先写非 quit 新视图 → 再 spawn），`assets/menubar-darwin.js` 只认本实例的退出信号，`statKey` 加入 inode 防止等长同秒写入漏检，优雅退出先移除图标再终止进程；反复停启不再偶发启动失败或残留双图标。
+- **测试通知与诊断修正**：`POST /test` 把本地化测试标题作为 `sessionTitle` 写入，测试通知与「最近一次投递」不再显示「未命名会话」；`show-app` 清空测试未读；`status().active` 在写盘在途时即为 `true`，开启瞬间不再瞬态显示未运行。
 - **非 macOS 设置页不再闪现菜单栏卡片**：`/health` 尚未返回时按 `navigator.platform` / `userAgent` 粗判平台（SSR / Node 保持显示），摘要行同步采用同一判定。
 
 ## [0.2.1] - 2027-01-01

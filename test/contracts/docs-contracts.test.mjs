@@ -143,6 +143,25 @@ test('release docs: READMEs, CHANGELOG and the per-version release note exist an
   assert.ok(release.includes(anchor), `CHANGELOG anchor (${anchor}) matches the [${heading[1]}] heading`);
 });
 
+test('release docs: the v0.2.2 notes use the final card names and link the compare range and changelog anchor', () => {
+  const changelog = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8');
+  const start = changelog.indexOf('## [0.2.2]');
+  assert.ok(start >= 0, 'CHANGELOG keeps the v0.2.2 section');
+  const nextHeading = changelog.indexOf('\n## [', start + 1);
+  const section = changelog.slice(start, nextHeading < 0 ? changelog.length : nextHeading);
+  const release = readFileSync(join(ROOT, 'docs', 'releases', 'v0.2.2.md'), 'utf8');
+  // Superseded wording from the earlier drafts of this version's notes: the old card name,
+  // the old toolbar framing and the old event names must not survive in either document.
+  const retired = ['启动菜单栏图标', '底部工具栏', 'macOS 菜单栏', '任务完成', '执行失败'];
+  for (const phrase of retired) {
+    assert.equal(section.includes(phrase), false, `CHANGELOG [0.2.2] no longer says ${phrase}`);
+    assert.equal(release.includes(phrase), false, `docs/releases/v0.2.2.md no longer says ${phrase}`);
+  }
+  // The release note keeps its footer links: the compare range and the CHANGELOG anchor.
+  assert.ok(release.includes('compare/v0.2.1...v0.2.2'), 'release note links the v0.2.1...v0.2.2 compare range');
+  assert.ok(release.includes('CHANGELOG.md#022---2027-01-01'), 'release note links the CHANGELOG v0.2.2 anchor');
+});
+
 test('publish workflow: tag trigger, OIDC permissions, Node 24, no auth token fields, publish then release', () => {
   const yaml = readFileSync(join(ROOT, '.github', 'workflows', 'publish.yml'), 'utf8');
   for (const needle of [

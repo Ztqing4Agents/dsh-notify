@@ -59,18 +59,18 @@
 顶部异常提示横幅只在 `Notification.permission === 'denied'`、`compatHint === 'unknown-host'`、`settingsError`（保存失败）时渲染，健康时零占位。
 
 - **桌面通知卡片**（首行开关即卡片头）：`桌面通知` Switch → `enabled`；仅 `enabled === true` 时展开 `前台闲置后提醒` SegmentedControl → `idleAwayMinutes`（关闭 0 / 1 / 3 / 5 分钟四档），`false` 直接收起；副文案按 `menubarVisible` 取 `settings.enabled.hint` 或 `settings.enabled.hintNoMenubar`。
-- **macOS 菜单栏卡片**（同为无标题首行开关卡片头；仅 `health.menubar.supported !== false` 时渲染，非 macOS 整卡隐藏；`menubar` 未返回时按 `navigator` 粗判 macOS，非 macOS 不闪现整卡）：`macOS 菜单栏` Switch → `menubarEnabled`；
+- **macOS 菜单栏卡片**（同为无标题首行开关卡片头；仅 `health.menubar.supported !== false` 时渲染，非 macOS 整卡隐藏；`menubar` 未返回时按 `navigator` 粗判 macOS，非 macOS 不闪现整卡）：`菜单栏` Switch → `menubarEnabled`；
   仅 `menubarEnabled === true` 时展开 `左键点击` SegmentedControl → `menubarLeftClick`（唤起应用 / 展开菜单，副文案注明右键始终展开菜单）与 `显示未读数` Switch → `menubarShowCount`；`false` 收起。
-- **提醒规则卡片**：触发事件 2×2 网格，每格「文案按钮在左 + Switch 在右」（审批请求 `approval` / 需要回复或选择 `choice` + `input` 联动 / 任务完成 `completed` / 执行失败 `failed`；`events.burst` 默认开启、无开关；文字点击同步切换）；
+- **提醒规则卡片**：触发事件 2×2 网格，每格「文案按钮在左 + Switch 在右」（审批请求 `approval` / 需要回复或选择 `choice` + `input` 联动 / 回复完成 `completed` / 任务中断 `failed`；`events.burst` 默认开启、无开关；文字点击同步切换）；
   两通道均关闭时，卡片顶部给出「当前所有提醒通道已关闭，以下规则将在重新开启后生效」说明，控件仍可编辑；
   `隐私模式` Switch → `privacyMode`（副文案按 `menubarVisible` 取 `settings.rules.privacy.hint` 或 `settings.rules.privacy.hintNoMenubar`）；`忽略子代理提醒` Switch → `muteSubagents`；`已静音会话` 列表 → `mutedSessionIds`：无输入框与「静音当前会话」按钮，为空显示轻提示，
   非空时优先显示 `mutedSessionTitles[id]`，查不到时截断 ID 并以 `title` 悬浮完整 ID，每项右侧「取消静音」，≥2 项时标题右侧「全部取消静音」。
 - **开发者卡片**（`data-dsh-notify-card="developer"`，保留 `data-dsh-notify-toolbar` 钩子）：顶部 `SettingsRow`（左 `开发者模式` + 副文案，右 Switch，本地态默认关闭）；展开时 `DeveloperPanel` 渲染在同一卡片内、以 `border-top` 细线分隔——一键测试（审批 / 完成 / 中断三按钮；
-  `enabled === false && menubarEnabled === true` 时保留按钮并提示测试只写菜单栏未读；两通道全关时禁用三按钮并提示「提醒通道均已关闭，请先开启桌面通知或菜单栏图标」）
-  与运行诊断（6px 状态点，通知权限、`pollPhase`、窗口身份、最近一次投递、菜单栏图标状态，非 macOS 显示「当前平台不支持」）。
+  `enabled === false && menubarEnabled === true` 时保留按钮并提示测试只写菜单栏未读；两通道全关时禁用三按钮并提示「提醒通道均已关闭，请先开启桌面通知或菜单栏」）
+  与运行诊断（6px 状态点，通知权限、`pollPhase`、窗口身份、最近一次投递、菜单栏状态，非 macOS 显示「当前平台不支持」）。
 - **页脚**（`.ntf_footer`，无边框无背景，右对齐）：`恢复默认`（`Button variant="ghost"`，与默认值一致时禁用，首次点击变「确认恢复默认？」3 秒复原，二次点击提交；补丁只重置偏好开关，保留 `mutedSessionIds`，该列表由「全部取消静音」处理）。
 
-**设置摘要**：`SettingsSummaryView`（`view === 'summary'`）反映桌面通知与菜单栏状态（如「桌面通知已开启 · 菜单栏图标已开启」），非 macOS 只显示桌面通知。
+**设置摘要**：`SettingsSummaryView`（`view === 'summary'`）反映桌面通知与菜单栏状态（如「桌面通知已开启 · 菜单栏已开启」），非 macOS 只显示桌面通知。
 **诊断行顺序**：permission / connection / role / last，`menubar` 行仅在 `state.menubar` 非空时追加。
 
 **诊断卡**：`describeDiagnostics` 读 `state.menubar`（`/health` 可选 `menubar` 块）；`null` / `undefined` 时不渲染该行，避免孤立灰点。

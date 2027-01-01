@@ -460,7 +460,7 @@ test('settings page: flipping the desktop and menu-bar switches collapses and ex
     assert.equal(enabledSwitch.getAttribute('aria-checked'), 'true', 'the desktop switch flips back on');
     assert.ok(row('idleAwayMinutes'), 'the idle row comes back when popups are turned on');
 
-    const menubarSwitch = switchNamed('macOS 菜单栏');
+    const menubarSwitch = switchNamed('菜单栏');
     assert.ok(menubarSwitch, 'the menu-bar switch is mounted');
     await act(async () => { menubarSwitch.click(); });
     assert.equal(menubarSwitch.getAttribute('aria-checked'), 'false', 'the menu-bar switch flips off');
