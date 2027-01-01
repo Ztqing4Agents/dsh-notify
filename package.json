@@ -2,7 +2,7 @@
   "name": "@ztqing4agents/dsh-notify",
   "version": "0.2.2",
   "type": "module",
-  "description": "Native OS desktop notifications for DeepSeek Harness - preserves DSH's native app icon, single-leader multi-window dedupe, and plugin-page settings.",
+  "description": "Native desktop notifications and macOS menu bar unread badge for DeepSeek Harness, click to jump to the session.",
   "icon": "assets/icon.svg",
   "license": "MIT",
   "author": {

@@ -2,42 +2,25 @@
 
 **English** | [简体中文](README.md) | [Changelog](CHANGELOG.md)
 
-[![npm package](https://img.shields.io/npm/v/%40ztqing4agents%2Fdsh-notify?label=npm%20package)](https://www.npmjs.com/package/@ztqing4agents/dsh-notify) [![npm downloads](https://img.shields.io/npm/dt/%40ztqing4agents%2Fdsh-notify?label=npm%20downloads)](https://www.npmjs.com/package/@ztqing4agents/dsh-notify) [![DSH](https://img.shields.io/badge/DSH-0.4.x-4B6EF5)](#compatibility) ![Node](https://img.shields.io/badge/Node-%3E%3D20-339933) [![license](https://img.shields.io/github/license/Ztqing4Agents/dsh-notify)](LICENSE)
+[![npm package](https://img.shields.io/npm/v/%40ztqing4agents%2Fdsh-notify?label=npm%20package)](https://www.npmjs.com/package/@ztqing4agents/dsh-notify) [![npm downloads](https://img.shields.io/npm/dt/%40ztqing4agents%2Fdsh-notify?label=npm%20downloads)](https://www.npmjs.com/package/@ztqing4agents/dsh-notify) [![DSH](https://img.shields.io/badge/DSH-0.4.x-4B6EF5)](#compatibility-and-privacy) ![Node](https://img.shields.io/badge/Node-%3E%3D20-339933) [![license](https://img.shields.io/github/license/Ztqing4Agents/dsh-notify)](LICENSE)
 
-Native OS desktop notifications for DeepSeek Harness - preserves DSH's native app icon, single-leader multi-window dedupe, and plugin-page settings.
+Native desktop notifications and macOS menu bar unread badge for DeepSeek Harness, click to jump to the session.
 
 ![macOS notification banner: an approval request notice with the native DSH app icon](https://raw.githubusercontent.com/Ztqing4Agents/dsh-notify/main/docs/assets/notification-banner.png)
 
 ## Features
 
-- **Five notice kinds**: approval requests, choice prompts, free-form input prompts, completed replies and failed tasks, covering tool approvals, questions, turn endings and blocked Goals.
-- **Native notifications, app icon preserved**: notifications are created inside DeepSeek Harness's renderer without replacing the app icon; a new notification for the same session replaces the old one.
-- **One notifier per machine**: DSH windows share a single notifier, and the next window takes over when the leader closes.
-- **Quiet by design**: one notification per session, a short burst summary for consecutive completions, per-kind switches, session mute, subagent mute and foreground idle detection.
-- **macOS menu-bar unread badge**: a template whale icon (auto light/dark) and unread session count (deduplicated per session) sit in the menu bar; left click raises DeepSeek Harness by default (switchable to opening the menu), right click lists unread sessions and jumps to one or marks all read / pauses desktop popups.
-- **Plugin detail settings**: open Plugins → `@ztqing4agents/dsh-notify` → Settings for one page with four cards - Desktop notifications, Menu bar (macOS only), Alert rules, Developer mode - plus a Restore defaults footer, all core settings visible on one screen.
-- **Session context-menu mute and self-healing diagnostics**: mute or unmute a session from its row menu; reconnect with backoff after disconnects, no history replay after a host restart, and graceful degradation when permission is denied.
-
-## Compatibility
-
-| Item | Value |
-| --- | --- |
-| Supported host range | `>=0.4.0-0 <0.5.0-0` |
-| Verified host | DeepSeek Harness Desktop `0.4.0-rc.1` and `0.4.1-alpha.2` (macOS arm64) |
-| Platforms | macOS Desktop verified on real hardware; Windows / Linux use renderer notifications, and Windows Desktop can raise the window on click |
-| Runtime dependencies | No third-party runtime dependencies |
+- **Native experience, app icon preserved**: notifications arrive as system notifications; click one to jump straight back to the session and raise its window.
+- **macOS menu bar unread badge**: a whale icon that adapts to light and dark appearance plus the unread session count, so you can check and jump to unread sessions at any time.
+- **Multi-window dedupe and precise noise control**: several windows notify only once; per-kind switches, foreground idle detection, folding of consecutive completions, session mute and subagent mute.
+- **Works out of the box, recovers on its own**: settings live on the plugin detail page with one-click tests and status diagnostics; reconnects automatically and never replays history after a restart.
+- **Local by design, privacy in your hands**: no third-party runtime dependencies and no telemetry; privacy mode hides notification bodies and menu bar titles.
 
 ## Installation
 
-From npm (DSH Desktop):
-
-1. Open DSH Desktop → **Plugins** → **Add plugin**, enter `@ztqing4agents/dsh-notify` and follow the prompt.
-2. Fully quit and reopen DSH Desktop so the plugin loads with the desktop configuration.
-3. Open **Plugins → `@ztqing4agents/dsh-notify` → Settings**, make sure "Desktop notifications" is on, then expand **Developer mode** to send a test notification and allow notifications for DeepSeek Harness when the OS asks.
-
-The DSH Desktop configuration is managed by the Electron client; do not operate it with command-line tools.
-
-From a local directory or tarball: run `npm install`, `npm run build` and `npm pack` in the repository root, then pick this repository or the generated `.tgz` in DSH Desktop's "Add plugin" dialog and restart DSH afterwards; re-run the build and restart after editing the source.
+1. Open DSH Desktop → **Plugins** → **Add plugin**, enter `@ztqing4agents/dsh-notify` and finish the installation.
+2. Fully quit and reopen DSH Desktop so the plugin takes effect; the DSH Desktop configuration is managed by the desktop client, so do not change it with command-line tools.
+3. Open **Plugins → Native Notifications → Settings** (the package name in the plugin list is `@ztqing4agents/dsh-notify`), make sure "Desktop notifications" is on, expand "Developer mode" to send a test notification, and allow notifications for DeepSeek Harness when the OS asks.
 
 ## Usage
 
@@ -45,41 +28,51 @@ From a local directory or tarball: run `npm install`, `npm run build` and `npm p
 
 | Kind | Trigger | Content |
 | --- | --- | --- |
-| Approval | A tool call awaits approval, or a question request not folded into a tool call | Tool name and reason (cleaned single-line text) |
-| Choice | A question with options, or a request mentioning `plan-review` | Text of the first question |
-| Input | A question that needs free-form input | Text of the first question |
-| Completed | A turn ends with completion, or a Goal becomes complete | Session title and a snippet of the last reply (when available) |
-| Failed | A turn ends with an error, max tokens or blocked, or a Goal becomes blocked | Error message or blocking reason |
+| Approval requested | A tool call awaits approval, or a question not folded into a tool call | Tool name and reason (single-line text) |
+| Choice needed | A question with options, or a request for plan review | Text of the first question |
+| Input needed | A question that needs free-form input | Text of the first question |
+| Reply ready | A turn ends normally, or a long-running task completes | Session title and a snippet of the last reply (when available) |
+| Task interrupted | A turn ends with an error, max tokens or blocked, or a long-running task is blocked | Error message or blocking reason |
 
-Burst folding: the first completed reply is shown immediately and opens a 2-second window; later completions inside the window are folded into one "N sessions completed" summary. Approval, choice, input and failed notices are never delayed or folded.
+Within a 2-second window, consecutive completions fold into one "N background tasks completed" summary; approval, choice, input and task interrupted notices are never delayed or folded.
 
-### Plugins → `@ztqing4agents/dsh-notify` → Settings
+### Settings and mute
 
-The configuration view lives in the plugin detail page's Settings tab and consists of four cards - Desktop notifications, Menu bar (macOS only), Alert rules and Developer mode - plus a Restore defaults footer, all core settings visible on one screen:
+Open **Plugins → Native Notifications → Settings**:
+![Plugin detail page Settings tab](https://raw.githubusercontent.com/Ztqing4Agents/dsh-notify/main/docs/assets/settings-page.png)
 
-![Plugin detail page Settings tab: Desktop notifications, Menu bar, Alert rules and Developer mode cards with a restore-defaults footer](https://raw.githubusercontent.com/Ztqing4Agents/dsh-notify/main/docs/assets/settings-page.png)
+- **Desktop notifications**: the master switch (off stops popups without affecting the menu bar) and foreground idle reminders (Off / 1 / 3 / 5 minutes; a blurred window always counts as away).
+- **Menu bar (macOS only)**: the master switch, the left-click action (raise the app or open the menu) and whether to show the unread count.
+- **Alert rules**: the four trigger switches ("reply or choice needed" controls both choice and input), privacy mode, ignoring subagent alerts and managing muted sessions; reply ready notices by default appear only when the window is blurred or idle.
+- **Developer mode and Restore defaults**: collapsed by default; expanded it offers one-click tests (approval / reply ready / task interrupted) and runtime diagnostics; Restore defaults asks for a second confirmation and resets only preference switches, keeping muted sessions.
+- **Session context-menu mute**: mute or unmute directly from a sidebar session's context menu; the state is shared across windows.
 
-- **Desktop notifications** (a collapsible card that expands its sub-options while on): the master switch (off means no system popups; the menu bar is unaffected); while on it expands remind after foreground idle (Off / 1 / 3 / 5 minutes; a blurred window always counts as away).
-- **Menu bar** (macOS only; a collapsible card that expands its sub-options while on): the master switch (an icon in the menu bar to view unread sessions and open the app); while on it expands left click (raise the app / open the menu; right click always opens the menu) and show unread count.
-- **Alert rules**: four trigger kinds - approval, reply or choice needed, reply ready, task interrupted ("reply or choice needed" covers choice and input); privacy mode (empty bodies, kind and session title only, diagnostics hide the title); ignore subagent alerts; muted-session list (shows titles, unmute one or all). By default completed notices appear only when the window is blurred or idle.
-- **Developer mode** (collapsible card; expands while on): off by default; expanded: quick tests (approval / reply ready / task interrupted, also written to the menu-bar unread list when on) and diagnostics (permission, connection, window role, latest delivery, menu bar status), plus a compatibility hint when the host is newer than any verified version and events keep failing validation.
-- **Restore defaults**: the footer button below the cards; it asks for an in-place second confirmation and keeps muted sessions.
+### macOS menu bar
 
-### Other behavior
+The status bar shows a whale icon that adapts to light and dark appearance and the unread session count, deduplicated per session and capped at `99+`; with "Show unread count" off only the icon remains.
+Left click raises the main window by default (including one hidden by the red close button) and can be switched to opening the menu; right click always opens the unread list to jump to a session, mark all read or pause desktop popups; privacy mode hides session titles in the list.
 
-- **Session mute**: use "Mute this session" or "Unmute" in a sidebar session's context menu; the state is saved by the plugin and shared across windows, and muted sessions never produce notifications.
-- **Clicking a notification**: focuses the window and opens the matching session; when the main window is minimized or hidden, Windows Desktop raises it through the host's single-instance wake-up and macOS re-opens it via `dsh://open`, while Linux focuses the window directly.
-- **Menu-bar badge (macOS)**: left click raises the main window by default (including one hidden by the red close button) and settings can switch it to opening the unread menu; right click opens the unread list to jump to a session, mark all read or pause popups. Unread is deduplicated per session and capped at "99+", privacy mode hides titles, and "show unread count" off leaves only the icon.
-- **Permission denied**: the plugin neither throws nor retries; the diagnostics card shows "Not authorized" with the suppression reason and everything else keeps working; once notifications are allowed again, the next event is delivered normally.
+## Compatibility and privacy
 
-## Privacy and permissions
+| Item | Value |
+| --- | --- |
+| Supported host range | `>=0.4.0-0 <0.5.0-0` |
+| Verified hosts | `0.4.0-rc.1` and `0.4.1-alpha.2` (macOS arm64) |
+| Platforms | macOS Desktop verified on real hardware (including menu bar unread and click-to-raise); Windows / Linux support system notifications (Windows Desktop supports click-to-raise) |
+| Runtime dependencies | No third-party runtime dependencies |
 
-- Settings are stored locally only; no telemetry and no external network access; all network requests accept loopback connections only and reject cross-site or proxied requests.
-- Notification bodies come from session titles and a plain-text snippet of the last assistant reply (Markdown stripped and truncated) and are empty in privacy mode, and the diagnostics card never shows bodies; notifications are created inside DeepSeek Harness's renderer without replacing the app icon, and permission is managed by the OS.
+- Settings are stored on this machine only, with no telemetry and no external network access; network requests accept loopback connections only and reject cross-site or proxied requests.
+- Notification bodies come from session titles and a plain-text snippet of the last reply, and are empty in privacy mode; notification permission is managed by the operating system.
+
+<details><summary>More behavior and boundaries</summary>
+
+- **Clicking a notification**: focuses the window and opens the matching session; when the main window is minimized or hidden, macOS and Windows Desktop raise it again, while Linux focuses the window directly.
+- **Permission not granted**: the plugin neither throws nor retries; diagnostics show "Not authorized" with the reason, everything else keeps working, and delivery resumes once notifications are allowed again.
+</details>
 
 ## Local development
 
-For local development run `npm install`, `npm run build` and `npm test`; see [AGENTS.md](AGENTS.md) for the full command list and gates, [architecture.md](docs/contracts/architecture.md) for the contracts, and [host-baseline-notes.md](docs/reference/host-baseline-notes.md) for host findings.
+Run `npm install`, `npm run build`, `npm test` and `npm pack` in the repository root, then pick this repository or the generated `.tgz` in DSH Desktop's "Add plugin" dialog and restart. Full commands and gates: [AGENTS.md](AGENTS.md); contracts: [architecture.md](docs/contracts/architecture.md); host findings: [host-baseline-notes.md](docs/reference/host-baseline-notes.md).
 
 ## Related projects
 
