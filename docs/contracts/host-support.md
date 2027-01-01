@@ -54,12 +54,14 @@
 
 **Legacy 风险**：单独输出 `LEGACY 风险` 段，列出 `sidebar.workspaces.session.menu.item` 是否存在、summary 是否带 Legacy 标记、occupants 数量与内置注册者情况，并汇总带 `[LEGACY]` 标记的变化项；该槽位缺失按 L3，Legacy 标记或槽位描述变化、occupants / registration 变化按 L2 并显式标注。
 
-`npm run check:host-drift` 是本地 Exit Gate 与升级宿主的第一道检查，不串入 `npm run check`（CI 没有 `app.asar`）。升级顺序：跑 `node scripts/host-drift.mjs` 看分级 → L2 逐条核对 → L3 修代码或收窄支持区间 → 更新 `supportedHosts` 与基线（`node scripts/asar-read.mjs`，维护者确认后执行）→ 跑 `test:compat` 与 `verify-phase4`。
+`npm run check:host-drift` 是本地 Exit Gate 与升级宿主的第一道检查，不串入 `npm run check`（CI 没有 `app.asar`）。升级顺序：跑 `node scripts/host-drift.mjs` 看分级 → L2 逐条核对 → L3 修代码或收窄支持区间 →
+更新 `supportedHosts` 与基线（`node scripts/asar-read.mjs`，维护者确认后执行）→ 跑 `test:compat` 与 `verify-phase4`。
 
 ## 版本与发布门禁
 
 **`scripts/check-version.mjs`**（`prepublishOnly` 最后一关）断言：`version` 合法 semver；HEAD 有 `v*` tag 时须含 `v<version>`；`engines.dsh` 与 `peerRange` 一致、`supportedHosts` 在区间内且含 `developmentHost`；每个 `vX.Y.Z` tag 有 `docs/releases/<tag>.md` 与 `CHANGELOG.md` 的 `## [<version>]`；
-`files` 严格白名单（`index.js`、`client.js`、`lib`、`locale`、`cordis.patch.yml` 必选，可加 `assets`（插件图标，`package.json` 的 `icon` 指向其中 SVG，宿主读成 data URI 渲染，因此图标须自着色、不得依赖 `currentColor`）、README / CHANGELOG / LICENSE，无开发目录 / 通配 / `*.tgz`）；预发布要求 `npm_config_tag=beta`；包名 `@ztqing4agents/dsh-notify`。
+`files` 严格白名单（`index.js`、`client.js`、`lib`、`locale`、`cordis.patch.yml` 必选，可加 `assets`（插件图标，`package.json` 的 `icon` 指向其中 SVG，宿主读成 data URI 渲染，因此图标须自着色、不得依赖 `currentColor`）、
+README / CHANGELOG / LICENSE，无开发目录 / 通配 / `*.tgz`）；预发布要求 `npm_config_tag=beta`；包名 `@ztqing4agents/dsh-notify`。
 
 **`scripts/release-body.mjs`**（`npm run release:body`）：`releaseBodyOf(docText)` 去掉 `docs/releases/<tag>.md` 首行 `# vX.Y.Z` 与紧随空行，保留正文、清理末尾空行并以单个换行结束；`versionOfTag(tag)` 只接受 `vX.Y.Z`（可带预发布后缀）；CLI 在非法 tag、缺文件或空正文时非零退出。
 
@@ -82,7 +84,8 @@ GitHub Release 在发布成功后创建：未到达 npm 的版本不应留下 Re
 
 - **宿主版本**：低于 `0.4.0-0` 或高于等于 `0.5.0-0` 的宿主不在支持区间；`0.4.0-rc.1` 与 `0.4.1-alpha.2` 之外的 0.4 版本未经实机验证，`supportedHosts` 只登记这两版。未知宿主自检规则见 [client.md](client.md) 的「权限降级与未知宿主自检」。
 - **Windows 便携版**：未实测；不引入 WinRT 纯通知开关或外部二进制助手（Swift `.app`、PowerShell COM、外来 AUMID、`dbus-next`、`terminal-notifier`）。
-- **抬窗**：只有 Windows + Desktop 使用 `/focus` 的 Electron 单实例 `second-instance` 抬窗；macOS / Linux 的 `/focus` 是幂等 no-op（`raised: false, method: 'renderer', reason: 'renderer-only'`），由渲染层 `window.focus()` 处理；Windows 非 Desktop 返回 `not-desktop`。
+- **抬窗**：Windows + Desktop 经 Electron 单实例 `second-instance` 抬窗；macOS 经 `/usr/bin/open dsh://open`（`method: 'dsh-url'`）拉起最小化或红叉隐藏的主窗口；Linux 等其它平台为幂等 `renderer-only`（渲染层 `window.focus()`）；Windows 非 Desktop 返回 `not-desktop`。
+平台矩阵与失败分支见 [backend-api.md](backend-api.md) 的 `POST /focus` 节。
 - **传输**：只有 Long-Poll 一条主链；SSE 仅作为对照测量。
 - **回填**：没有 live Session 时 `sessionQuery.readEvent` 回退受宿主 `readWindowMax` 限制，只覆盖日志尾部有限窗口；更早的 `goal/change` 在重启后可能读不到。
 

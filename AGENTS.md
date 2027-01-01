@@ -39,7 +39,7 @@ npm run prepublishOnly                           # build + check + test + check-
 | 设置、事件流与状态机 | `docs/contracts/data-model.md` | 改 schema / 队列 / tracker 时同步 |
 | 宿主支持与发布门禁 | `docs/contracts/host-support.md` | 升级宿主或改发布流程时同步 |
 | 宿主实测与选型依据 | `docs/reference/host-baseline-notes.md` | 有采集日期，过期重采 |
-| 本版发布说明 | `docs/releases/v0.1.0.md` | 发版时新增对应版本 |
+| 本版发布说明 | `docs/releases/v0.2.2.md` | 当前最新；发版时新增对应版本 |
 | 版本演进 | `CHANGELOG.md` | 完整变更档案 |
 | 过去是什么 | `git log` | 没有 archive 目录 |
 
@@ -49,7 +49,7 @@ npm run prepublishOnly                           # build + check + test + check-
 2. **不引入外部二进制助手** —— 不用 Swift `.app`、PowerShell COM、外来 AUMID、`dbus-next`、`terminal-notifier`；`check:arch` R11 守护。
 3. **不碰宿主 DOM** —— 不用 `MutationObserver`，不查询或改写宿主节点，只挂宿主标准槽位与宿主原语；`check:arch` R7、`check:client` C4 / C8 守护。
 4. **源码无硬编码** —— `lib/**` 与 `src/client/**` 不出现 CJK 文案、硬编码颜色、`any`、`eval`、`innerHTML`、`dangerouslySetInnerHTML`；`check:arch` R1–R5、`check:client` C1–C5、`check:i18n` 守护。
-5. **存储与角标必须容错** —— `localStorage` / `navigator.setAppBadge` 调用必须 `try/catch`，降级不抛错；`check:client` C9 守护。
+5. **本地存储必须容错** —— `localStorage` / `sessionStorage` 调用必须包在 `try/catch` 中，存储不可用时降级运行、不阻塞核心提醒；`check:client` C9 守护。
 6. **设置单一真源** —— 只认 `$DSH_HOME/dsh-notify/settings.json` 与 `/api/dsh-notify/settings`；不迁移 Cordis `Config` Schema，不动右键静音 `mutedSessionIds`。
 7. **设置只挂插件详情页** —— 只注册 `plugins.bundle.config`（key `@ztqing4agents/dsh-notify`、`view: 'page' | 'summary'`），全局设置侧栏不注册分区。
 8. **自动化不碰真实 `~/.dsh`** —— 只用隔离临时 `DSH_HOME` 与 `--port 0`。
