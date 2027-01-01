@@ -65,6 +65,7 @@ function fakeTimers(start = 1000) {
 /** Fake child handle recording kill/unref and exposing exit emission plus stdout/stderr streams. */
 function fakeChild() {
   const exitListeners = [];
+  const closeListeners = [];
   const errorListeners = [];
   const child = {
     pid: 4242,
@@ -75,6 +76,7 @@ function fakeChild() {
     stderr: new Readable({ read() {} }),
     on(event, listener) {
       if (event === 'exit') exitListeners.push(listener);
+      if (event === 'close') closeListeners.push(listener);
       return child;
     },
     once(event, listener) {
@@ -90,6 +92,9 @@ function fakeChild() {
     },
     exit(code = 0, signal = null) {
       for (const listener of exitListeners.splice(0)) listener(code, signal);
+    },
+    close(code = 0, signal = null) {
+      for (const listener of closeListeners.splice(0)) listener(code, signal);
     },
     emitStdout(text) {
       child.stdout.push(text);
@@ -132,7 +137,7 @@ function memoryFs(initial = {}) {
 
 /**
  * Build a controller over a temp DSH home with an unread ledger and a queue.
- * @param {{platform?: string, enabled?: boolean, masterEnabled?: boolean, privacyMode?: boolean, locale?: string, leftClick?: 'open-app'|'open-menu', showCount?: boolean}} [opts] - options.
+ * @param {{platform?: string, enabled?: boolean, masterEnabled?: boolean, privacyMode?: boolean, locale?: string, leftClick?: 'open-app'|'open-menu', showCount?: boolean, quitGraceMs?: number}} [opts] - options.
  */
 async function fixture(opts = {}) {
   const home = await mkdtemp(join(tmpdir(), 'dsh-notify-menubar-'));
@@ -163,6 +168,7 @@ async function fixture(opts = {}) {
     locale: opts.locale ?? 'zh',
     ...(opts.leftClick !== undefined ? { leftClick: opts.leftClick } : {}),
     ...(opts.showCount !== undefined ? { showCount: opts.showCount } : {}),
+    ...(opts.quitGraceMs !== undefined ? { quitGraceMs: opts.quitGraceMs } : {}),
     pid: 777,
     spawnImpl: spawn.spawnImpl,
     unreadLedger: ledger,
@@ -303,15 +309,19 @@ describe('menubar: lifecycle', () => {
     }
   });
 
-  it('setEnabled(false) stops the helper with SIGTERM and setEnabled(true) starts a new one', async () => {
-    const f = await fixture();
+  it('setEnabled(false) asks the helper to quit and setEnabled(true) starts a new one', async () => {
+    const f = await fixture({ quitGraceMs: 5 });
     try {
       f.controller.start();
       const child = f.spawn.children[0];
       f.controller.setEnabled(false);
-      assert.equal(child.killed, true, 'the helper is killed with SIGTERM immediately');
-      assert.equal(child.killedWith, 'SIGTERM');
       assert.equal(f.controller.status().active, false);
+      await settle();
+      assert.equal(JSON.parse(String(f.mem.files.get(f.viewPath))).quit, true, 'the quit view asks the helper to remove its icon and exit');
+      assert.equal(child.killed, false, 'no SIGTERM before the grace period');
+      f.timers.advance(5);
+      assert.equal(child.killed, true, 'the grace fallback kills a helper that ignores the quit view');
+      assert.equal(child.killedWith, 'SIGTERM');
       f.controller.setEnabled(true);
       assert.equal(f.spawn.calls.length, 2, 'turning the switch back on spawns a fresh helper');
     } finally {
@@ -319,28 +329,34 @@ describe('menubar: lifecycle', () => {
     }
   });
 
-  it('stop kills the child with SIGTERM and resolves', async () => {
-    const f = await fixture();
+  it('stop waits for the quitting child to exit and resolves without SIGTERM', async () => {
+    const f = await fixture({ quitGraceMs: 10 });
     try {
       f.controller.start();
       const child = f.spawn.children[0];
-      await f.controller.stop();
-      assert.equal(child.killed, true);
-      assert.equal(child.killedWith, 'SIGTERM');
+      const stopped = f.controller.stop();
+      await settle();
+      assert.equal(JSON.parse(String(f.mem.files.get(f.viewPath))).quit, true);
+      child.exit(0);
+      await stopped;
+      assert.equal(child.killed, false, 'a graceful exit needs no SIGTERM');
       assert.equal(f.controller.status().active, false);
     } finally {
       await f.cleanup();
     }
   });
 
-  it('dispose kills the child immediately and clears timers', async () => {
-    const f = await fixture();
+  it('dispose writes the quit view, leaves the exit to the grace timer and clears timers', async () => {
+    const f = await fixture({ quitGraceMs: 10 });
     try {
       f.controller.start();
       const child = f.spawn.children[0];
-      f.controller.dispose();
-      assert.equal(child.killed, true);
+      await f.controller.dispose();
+      assert.equal(JSON.parse(String(f.mem.files.get(f.viewPath))).quit, true, 'the quit view is written before dispose resolves');
+      assert.equal(child.killed, false, 'no SIGTERM before the grace period');
       assert.equal(f.controller.status().active, false);
+      f.timers.advance(10);
+      assert.equal(child.killed, true);
       assert.equal(f.timers.pending(), 0);
     } finally {
       await f.cleanup();
@@ -505,7 +521,7 @@ describe('menubar: crash recovery and fuse', () => {
       assert.equal(warnings.length >= 1, true);
       assert.match(warnings[0], /spawn failed/);
     } finally {
-      controller.dispose();
+      await controller.dispose();
       await rm(home, { recursive: true, force: true });
     }
   });
@@ -569,7 +585,7 @@ describe('menubar: stdout line protocol and actions', () => {
       assert.equal(payload.events.some((event) => event.kind === 'focus'), false);
       assert.equal(clearedCalls, 1, 'onCleared refreshes the emptied view');
     } finally {
-      controller.dispose();
+      await controller.dispose();
       await rm(home, { recursive: true, force: true });
     }
   });
@@ -699,7 +715,7 @@ describe('menubar: stdout line protocol and actions', () => {
       assert.equal(view.i18n.openApp, 'Open DeepSeek Harness');
       assert.equal(typeof view.countText, 'string');
     } finally {
-      controller.dispose();
+      await controller.dispose();
       await rm(home, { recursive: true, force: true });
     }
   });
@@ -739,7 +755,7 @@ describe('menubar: extra edge cases (QA)', () => {
       assert.equal(controller.status().active, false);
       assert.match(warnings.join(' '), /no child handle/);
     } finally {
-      controller.dispose();
+      await controller.dispose();
       await rm(home, { recursive: true, force: true });
     }
   });
@@ -765,7 +781,7 @@ describe('menubar: extra edge cases (QA)', () => {
       assert.equal(controller.status().active, false);
       assert.match(warnings.join(' '), /helper not found/);
     } finally {
-      controller.dispose();
+      await controller.dispose();
       await rm(home, { recursive: true, force: true });
     }
   });
@@ -792,11 +808,11 @@ describe('menubar: extra edge cases (QA)', () => {
       controller.start();
       if (typeof errorListener === 'function') errorListener(new Error('spawn EPERM'));
       assert.equal(warnings.some((m) => m.includes('child error')), true);
-      controller.dispose();
+      await controller.dispose();
       await controller.stop();
       assert.equal(controller.status().active, false);
     } finally {
-      controller.dispose();
+      await controller.dispose();
       await rm(home, { recursive: true, force: true });
     }
   });
@@ -837,7 +853,7 @@ describe('menubar: extra edge cases (QA)', () => {
       assert.equal(clearedCalls, 1, 'mark-all-read calls onCleared once');
       assert.equal(ledger.count(), 0);
     } finally {
-      controller.dispose();
+      await controller.dispose();
       await rm(home, { recursive: true, force: true });
     }
   });
@@ -1061,5 +1077,176 @@ describe('menubar: shipped JXA asset click and paused-suffix source guards', () 
     const source = await helperSource();
     assert.ok(source.includes("button.setTitle($(typeof v.countText === 'string' ? v.countText : ''));"), 'the badge text is exactly view.countText');
     assert.ok(!source.includes('v.showCount'), 'the helper never re-derives the count visibility itself');
+  });
+});
+
+describe('menubar: graceful quit (v0.2.2)', () => {
+  it('the quit view keeps the whole view and only adds quit:true', async () => {
+    const f = await fixture({ quitGraceMs: 10 });
+    try {
+      f.controller.start();
+      await f.controller.flush();
+      f.ledger.markUnread({ sessionId: 'sess-q', kind: 'approval', title: 'Quit Me' });
+      f.controller.refresh();
+      await f.controller.flush();
+      const stopped = f.controller.stop();
+      await settle();
+      const quitView = JSON.parse(String(f.mem.files.get(f.viewPath)));
+      assert.equal(quitView.quit, true, 'the helper is told to quit through the view');
+      assert.equal(quitView.count, 1, 'the rest of the view is preserved for the helper');
+      assert.equal(quitView.items[0].title, 'Quit Me');
+      assert.equal(quitView.i18n.openApp.length > 0, true, 'the localized copy stays in the quit view');
+      assert.equal(quitView.leftClick, 'open-app');
+      f.spawn.children[0].exit(0);
+      await stopped;
+      assert.equal(f.spawn.children[0].killed, false, 'a helper that honours the quit view is never SIGTERM-ed');
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it('setEnabled(false): a helper that exits within the grace window is not SIGTERM-ed and schedules no retry', async () => {
+    const f = await fixture({ quitGraceMs: 20 });
+    try {
+      f.controller.start();
+      const child = f.spawn.children[0];
+      f.controller.setEnabled(false);
+      await settle();
+      assert.equal(JSON.parse(String(f.mem.files.get(f.viewPath))).quit, true);
+      child.exit(0);
+      f.timers.advance(10 * RETRY_BACKOFF_MS);
+      await settle();
+      assert.equal(child.killed, false, 'no SIGTERM when the helper exits by itself');
+      assert.equal(f.spawn.calls.length, 1, 'no respawn after an intentional stop');
+      assert.equal(f.timers.pending(), 0, 'the grace timer is cleared by the exit');
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it('dispose: a helper that exits within the grace window is not SIGTERM-ed and the grace timer is cleared', async () => {
+    const f = await fixture({ quitGraceMs: 20 });
+    try {
+      f.controller.start();
+      const child = f.spawn.children[0];
+      await f.controller.dispose();
+      child.exit(0);
+      f.timers.advance(1000);
+      assert.equal(child.killed, false, 'the exit cancelled the SIGTERM fallback');
+      assert.equal(f.timers.pending(), 0, 'no timer survives the graceful exit');
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it('stop resolves on a close event too: a helper that closes within the grace window is not SIGTERM-ed', async () => {
+    const f = await fixture({ quitGraceMs: 10 });
+    try {
+      f.controller.start();
+      const child = f.spawn.children[0];
+      const stopped = f.controller.stop();
+      await settle();
+      assert.equal(JSON.parse(String(f.mem.files.get(f.viewPath))).quit, true);
+      child.close(0);
+      await stopped;
+      assert.equal(child.killed, false, 'a close within the grace window needs no SIGTERM');
+      assert.equal(f.timers.pending(), 0, 'the grace timer is cleared by the close');
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it('an intentional stop is never counted as a crash: no retry timer, no menubar_crashed fault, no respawn', async () => {
+    const f = await fixture({ quitGraceMs: 50 });
+    try {
+      f.controller.start();
+      const child = f.spawn.children[0];
+      f.controller.setEnabled(false);
+      await settle();
+      // The helper dies with a non-zero code while it was asked to quit.
+      child.exit(1);
+      f.timers.advance(10 * RETRY_BACKOFF_MS);
+      await settle();
+      assert.equal(f.spawn.calls.length, 1, 'an intentional stop never respawns the helper');
+      assert.deepEqual(f.faults, [], 'no menubar_crashed fault is recorded');
+      assert.equal(f.warnings.some((message) => message.includes('retrying')), false, 'no crash-retry warning is logged');
+      assert.equal(f.timers.pending(), 0, 'no retry timer is left behind');
+      assert.equal(f.controller.status().active, false);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it('the quit grace timer is unref-ed so a quitting helper never keeps the Host alive', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-notify-menubar-unref-'));
+    const base = fakeTimers();
+    const handles = [];
+    const timers = {
+      setTimeout(fn, ms) {
+        const handle = { id: base.setTimeout(fn, ms), ms, unrefed: false };
+        handle.unref = () => { handle.unrefed = true; };
+        handles.push(handle);
+        return handle;
+      },
+      clearTimeout(handle) {
+        base.clearTimeout(handle?.id);
+      },
+    };
+    const spawn = spawnSpy();
+    const controller = createMenubarController({
+      dshHome: home,
+      platform: 'darwin',
+      enabled: true,
+      quitGraceMs: 25,
+      pid: 777,
+      spawnImpl: spawn.spawnImpl,
+      logger: { warn: () => {} },
+      timers,
+      fs: memoryFs().fs,
+    });
+    try {
+      controller.start();
+      controller.setEnabled(false);
+      await settle();
+      const grace = handles.find((handle) => handle.ms === 25);
+      assert.ok(grace !== undefined, 'the grace timer was scheduled with quitGraceMs');
+      assert.equal(grace.unrefed, true, 'the grace timer is unref-ed');
+      // The helper never exits: the fallback still fires once the grace window elapses.
+      base.advance(25);
+      assert.equal(spawn.children[0].killed, true);
+      assert.equal(spawn.children[0].killedWith, 'SIGTERM');
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('menubar: shipped JXA helper graceful-quit source guard (v0.2.2)', () => {
+  /** @returns {Promise<string>} the shipped helper source. */
+  async function helperSource() {
+    return readFile(new URL('../../assets/menubar-darwin.js', import.meta.url), 'utf8');
+  }
+
+  it('applyView handles v.quit === true before the signature dedupe: remove the status item, then terminate', async () => {
+    const source = await helperSource();
+    const applyStart = source.indexOf('function applyView(v) {');
+    assert.ok(applyStart > 0, 'applyView exists');
+    const quitIndex = source.indexOf('if (v.quit === true) {', applyStart);
+    const sigIndex = source.indexOf('var sig = JSON.stringify(v);', applyStart);
+    assert.ok(quitIndex > applyStart, 'applyView carries a v.quit === true branch');
+    assert.ok(sigIndex > quitIndex, 'the quit branch precedes the JSON.stringify signature dedupe');
+    const branch = source.slice(quitIndex, sigIndex);
+    assert.ok(branch.includes('$.NSStatusBar.systemStatusBar.removeStatusItem(statusItem);'), 'the branch removes the helper\'s own status item');
+    assert.ok(branch.includes('app.terminate($());'), 'the branch terminates the app');
+    assert.ok(branch.includes('return;'), 'the branch returns without applying the rest of the view');
+  });
+
+  it('the helper never leaves a ghost icon: the status item is removed before termination', async () => {
+    const source = await helperSource();
+    const quitIndex = source.indexOf('if (v.quit === true) {');
+    const branch = source.slice(quitIndex, source.indexOf('var sig = JSON.stringify(v);', quitIndex));
+    const removeIndex = branch.indexOf('removeStatusItem(statusItem)');
+    const terminateIndex = branch.indexOf('app.terminate($())');
+    assert.ok(removeIndex > 0 && terminateIndex > removeIndex, 'removeStatusItem runs before app.terminate');
   });
 });

@@ -86,6 +86,8 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 
 窗口上报自身焦点与当前会话，用于「回到会话自动撤回通知」。`windowId` 缺省 `'default'`（非空字符串，≤ 128 字符）；`focused` 缺省 `false`（布尔）；`activeSessionId` 缺省 `null`（`string | null`，≤ 256 字符）；任一非法回 `400 E_BAD_REQUEST`。服务端最多保留 `MAX_PRESENCE_WINDOWS` 个窗口，超出淘汰最早插入的窗口。
 
+可选 `locale` 只接受 `'zh'` / `'en'`，缺省或其它值静默忽略、不回 400（向后兼容）；有效值与本 route 上次记录不同时（首次有效值也算）调用注入的 `onLocaleChange(locale)`，`index.js` 借此热同步菜单栏文案。
+
 `focused === true`、`activeSessionId !== null` 且 `keepOnReturn === false` 时，对 `activeSessionId` 执行 `queue.withdraw(activeSessionId, 'return')`，有活跃通知被撤下时 `withdrawn: true`，否则 `false`；响应以 `PresenceResponse` 为准。`presence` 表只用于诊断、淘汰与「是否正在查看该会话」判断；`dispose()` 清空。
 
 未读账本清零：`focused === true` 且 `activeSessionId !== null` 时（注入 `unreadLedger` 才执行）——`withdrawn` 或 `keepOnReturn !== true` 时整条清除（`clearOnFocus`）；`keepOnReturn === true` 且仍有待处理时只清已完成/失败部分（`clearFinished`），无待处理时同样整条清除。未聚焦上报不清零。
@@ -109,7 +111,8 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 
 ## 生命周期与释放
 
-`createRoutes(deps)` 返回 `{ routes, authorizeHook, isViewingSession, dispose }`。`dispose()` 置位 `disposed`、中止全部挂起的 Long-Poll（`AbortController.abort()`）、清除 `/test` 的 `withdrawAfterMs` 定时器、清空 `presence`；此后的 `/events` 请求立即以基线空事件返回。`RouteDeps` 的可选注入项：`unreadLedger`、`menubar`（状态 getter）、`onSettingsUpdated`（写设置后的同步钩子）、`resolveSessionTitles`、`testTitle`（`/test` 未读条目的本地化标题）。
+`createRoutes(deps)` 返回 `{ routes, authorizeHook, isViewingSession, dispose }`。`dispose()` 置位 `disposed`、中止全部挂起的 Long-Poll（`AbortController.abort()`）、清除 `/test` 的 `withdrawAfterMs` 定时器、清空 `presence`；此后的 `/events` 请求立即以基线空事件返回。
+`RouteDeps` 的可选注入项：`unreadLedger`、`menubar`（状态 getter）、`onSettingsUpdated`（写设置后的同步钩子）、`resolveSessionTitles`、`testTitle`（`/test` 未读条目的本地化标题）、`onLocaleChange`（`/presence` 有效 `locale` 变化时的回调）。
 
 `index.js` 在 `ctx.effect` 的清理函数里撤销宿主订阅与路由注册、调用 `runtime.dispose()` 与 `queue.dispose()`（取消突发窗口定时器、以 `null` 结束 waiter），并从 `appliedContexts` 移除 `ctx`，使同一上下文可以重新 `apply`；`apply` 中途注册失败时按相反顺序撤销已注册项后重新抛出。
 

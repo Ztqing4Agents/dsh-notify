@@ -20,6 +20,7 @@ import { RulesCard } from './RulesCard.tsx';
 import {
   defaultsPatch,
   describeBanners,
+  looksLikeMacPlatform,
   sameSettingsPatch,
   showMenubarCard,
   summaryParts,
@@ -56,7 +57,7 @@ export function SettingsSummaryView(props: SettingsSectionProps = {}): ReactElem
   const runtime = useSettingsRuntime(props.runtime);
   const state = useRuntimeState(runtime);
   const t = useTranslate(runtime, state);
-  const parts = summaryParts(state.settings, state.menubar, t);
+  const parts = summaryParts(state.settings, state.menubar, t, looksLikeMacPlatform());
   return (
     <span className="ntf_summary" data-dsh-notify-summary="">
       {parts.join(t('settings.summary.join'))}
@@ -113,7 +114,9 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
   }, [runtime]);
 
   const banners = describeBanners(state, t);
-  const menubarVisible = showMenubarCard(state.menubar);
+  // While /health has not answered yet, guess the platform from the navigator so a
+  // non-macOS page never flashes the menu-bar card for one frame.
+  const menubarVisible = showMenubarCard(state.menubar, looksLikeMacPlatform());
   const resetPatch = defaultsPatch(settings);
 
   // A settings change landing from anywhere (another window, a reset) disarms a stale

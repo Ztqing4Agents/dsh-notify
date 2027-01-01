@@ -13,8 +13,35 @@ export type TranslateParams = Record<string, string | number>;
 /** Translator returned by `createI18n`. */
 export type Translate = (key: string, params?: TranslateParams) => string;
 
+/**
+ * Flatten one locale dictionary into the dotted string map the translator reads.
+ *
+ * The locale files carry the standard plugin `meta` object (`title` / `description`)
+ * next to the flat dotted keys, so nested objects are folded into dotted keys
+ * (`meta.title`) and every non-string leaf is dropped.
+ *
+ * @param raw - parsed locale JSON object.
+ * @param prefix - dotted key prefix of the current nesting level.
+ * @returns flat `key -> copy` map.
+ */
+function flattenCatalogue(raw: Record<string, unknown>, prefix = ''): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const full = prefix === '' ? key : `${prefix}.${key}`;
+    if (typeof value === 'string') {
+      out[full] = value;
+    } else if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      Object.assign(out, flattenCatalogue(value as Record<string, unknown>, full));
+    }
+  }
+  return out;
+}
+
 /** Supported locale catalogues. */
-const CATALOGUES: Record<Locale, Record<string, string>> = { zh, en };
+const CATALOGUES: Record<Locale, Record<string, string>> = {
+  zh: flattenCatalogue(zh as unknown as Record<string, unknown>),
+  en: flattenCatalogue(en as unknown as Record<string, unknown>),
+};
 
 /** Locale used when the environment does not state a supported one. */
 export const DEFAULT_LOCALE: Locale = 'zh';

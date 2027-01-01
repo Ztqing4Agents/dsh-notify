@@ -154,6 +154,8 @@ export interface PresenceReport {
   windowId: string;
   focused: boolean;
   activeSessionId: string | null;
+  /** Active UI locale of this window (optional; the Host hot-syncs the menu bar copy). */
+  locale?: Locale | undefined;
 }
 
 /** Response of `POST /api/dsh-notify/presence`. */

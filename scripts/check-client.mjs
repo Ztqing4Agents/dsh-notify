@@ -627,22 +627,36 @@ for (const locale of LOCALES) {
   }
 }
 if (dictionaries.zh && dictionaries.en) {
-  const zhKeys = Object.keys(dictionaries.zh).sort();
-  const enKeys = Object.keys(dictionaries.en).sort();
+  // Nested blocks (the plugin `meta` object) flatten to dotted keys (`meta.title`) so the
+  // key-set and non-empty checks cover them without treating the object as a string.
+  const flattenLocale = (raw, prefix = '') => {
+    const out = {};
+    for (const [key, value] of Object.entries(raw)) {
+      const full = prefix === '' ? key : `${prefix}.${key}`;
+      if (typeof value === 'string') out[full] = value;
+      else if (value !== null && typeof value === 'object' && !Array.isArray(value)) Object.assign(out, flattenLocale(value, full));
+    }
+    return out;
+  };
+  const zh = flattenLocale(dictionaries.zh);
+  const en = flattenLocale(dictionaries.en);
+  const zhKeys = Object.keys(zh).sort();
+  const enKeys = Object.keys(en).sort();
   if (JSON.stringify(zhKeys) !== JSON.stringify(enKeys)) {
-    fail('locale', `zh/en key sets differ: zh-only=[${zhKeys.filter((k) => !(k in dictionaries.en)).join(',')}] en-only=[${enKeys.filter((k) => !(k in dictionaries.zh)).join(',')}]`);
+    fail('locale', `zh/en key sets differ: zh-only=[${zhKeys.filter((k) => !(k in en)).join(',')}] en-only=[${enKeys.filter((k) => !(k in zh)).join(',')}]`);
   }
   for (const locale of LOCALES) {
-    for (const [key, value] of Object.entries(dictionaries[locale])) {
+    const flat = locale === 'zh' ? zh : en;
+    for (const [key, value] of Object.entries(flat)) {
       if (typeof value !== 'string' || value.trim() === '') fail(`locale/${locale}.json`, `key ${JSON.stringify(key)} must be a non-empty string`);
     }
   }
   for (const key of ['notice.approval.title', 'notice.choice.title', 'notice.input.title', 'notice.completed.title', 'notice.failed.title', 'notice.burst.title', 'notice.unknownSession']) {
-    if (!(key in dictionaries.zh) || !(key in dictionaries.en)) fail('locale', `required key ${key} missing from zh/en`);
+    if (!(key in zh) || !(key in en)) fail('locale', `required key ${key} missing from zh/en`);
   }
   for (const key of ['notice.approval.title', 'notice.choice.title', 'notice.input.title', 'notice.completed.title', 'notice.failed.title']) {
-    if (typeof dictionaries.zh[key] === 'string' && !dictionaries.zh[key].includes('{session}')) fail('locale/zh.json', `${key} must interpolate {session}`);
-    if (typeof dictionaries.en[key] === 'string' && !dictionaries.en[key].includes('{session}')) fail('locale/en.json', `${key} must interpolate {session}`);
+    if (typeof zh[key] === 'string' && !zh[key].includes('{session}')) fail('locale/zh.json', `${key} must interpolate {session}`);
+    if (typeof en[key] === 'string' && !en[key].includes('{session}')) fail('locale/en.json', `${key} must interpolate {session}`);
   }
 }
 

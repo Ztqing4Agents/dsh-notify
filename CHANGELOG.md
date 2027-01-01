@@ -6,6 +6,24 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2027-01-01
+
+`dsh-notify` 的细节收口版本：插件在宿主里有了正式名称「原生通知」，设置页文案压缩为短句，macOS 菜单栏跟随界面语言热切换，退出时不再留下图标残影，非 macOS 也不再闪现菜单栏卡片。
+
+### Added
+
+- **插件正式命名**：`locale/zh.json` 与 `locale/en.json` 顶部新增标准 `meta` 对象（「原生通知」/「Native Notifications」及一句描述），客户端构建时扁平化进 `CATALOGUES`；`check:i18n` 严格校验双语 `meta.title` / `meta.description` 为非空字符串且占位符一致，其余顶层键仍按扁平非空字符串规则校验。
+- **菜单栏语言热切换**：`POST /presence` 接受可选 `locale`（仅 `'zh'` / `'en'` 生效，缺省或其它值静默忽略，不报 400），`RouteDeps` 新增 `onLocaleChange`；客户端每次 presence 上报附带当前 `locale`，界面语言切换时立即补发一次，菜单栏图标与菜单文案随 DSH 界面即时切换。
+
+### Changed
+
+- **设置页文案统一**：桌面通知、macOS 菜单栏、提醒规则三张卡片与底部工具栏的标题、副文案统一为短句与标准术语（「启动菜单栏图标」「左键点击」「显示未读数」「开发者模式」「前台闲置后提醒」「菜单栏图标已开启 / 已关闭」等），提醒规则副文案只说生效范围，不再描述「后台 2 秒合并」等内部实现；不增删任何控件。
+
+### Fixed
+
+- **菜单栏优雅退出**：`stop()` / `setEnabled(false)` / `dispose()` 先写入 `{ ...view, quit: true }`，JXA 助手自行 `removeStatusItem` 后 `app.terminate` 退出，超过 `quitGraceMs`（默认 800 ms，timer unref）才兜底 `SIGTERM`，消除关闭菜单栏图标时的残影；主动停止的退出不计崩溃、不触发重试。
+- **非 macOS 设置页不再闪现菜单栏卡片**：`/health` 尚未返回时按 `navigator.platform` / `userAgent` 粗判平台（SSR / Node 保持显示），摘要行同步采用同一判定。
+
 ## [0.2.1] - 2027-01-01
 
 `dsh-notify` 的体验收口版本：设置页重排为一屏可见的三张卡片，桌面弹窗与菜单栏角标各有独立开关，提示音与 PWA 应用角标退场；测试通知真实写入菜单栏未读，诊断信息实时对齐。

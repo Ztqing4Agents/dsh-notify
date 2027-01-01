@@ -457,14 +457,42 @@ function menubarLabel(menubar: MenubarStatus | null | undefined, t: Lookup): str
 /* ------------------------------------------------------------------ summary line */
 
 /**
- * Whether the menu-bar card is shown: hidden only when /health reports an unsupported
- * platform; a Host without the menubar block (older Host) keeps the card visible.
+ * Whether the current environment looks like macOS, used only while /health has not
+ * answered yet. A browser is judged by `navigator.platform` / `navigator.userAgent`
+ * (`/mac/i`); a runtime without a browser navigator (SSR / Node tests, whose navigator
+ * reports a `Node.js/...` user agent) keeps the menu-bar card visible as before.
+ * @returns true when the menu-bar card should be kept until /health answers.
+ */
+export function looksLikeMacPlatform(): boolean {
+  try {
+    const nav = (globalThis as { navigator?: { platform?: unknown; userAgent?: unknown } }).navigator;
+    if (nav === undefined || nav === null) return true;
+    const platform = typeof nav.platform === 'string' ? nav.platform : '';
+    const userAgent = typeof nav.userAgent === 'string' ? nav.userAgent : '';
+    // SSR / Node test runtimes expose a Node.js user agent: keep the pre-existing behavior.
+    if (/^Node\.js\//.test(userAgent)) return true;
+    const haystack = `${platform} ${userAgent}`;
+    if (haystack.trim() === '') return true;
+    return /mac/i.test(haystack);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Whether the menu-bar card is shown: hidden when /health reports an unsupported platform;
+ * a Host without the menubar block (older Host) keeps the card visible. While /health has
+ * not answered (`null` / `undefined`) the optional `isMacHint` decides, otherwise the
+ * platform is guessed from the browser navigator so a non-macOS page never flashes the
+ * card for a frame.
  * @param menubar - menubar status from /health, or null.
+ * @param isMacHint - explicit platform hint used only while `menubar` is absent.
  * @returns true when the card renders.
  */
-export function showMenubarCard(menubar: MenubarStatus | null | undefined): boolean {
-  if (menubar === undefined || menubar === null) return true;
-  return menubar.supported !== false;
+export function showMenubarCard(menubar: MenubarStatus | null | undefined, isMacHint?: boolean): boolean {
+  if (menubar !== undefined && menubar !== null) return menubar.supported !== false;
+  if (typeof isMacHint === 'boolean') return isMacHint;
+  return looksLikeMacPlatform();
 }
 
 /**
@@ -474,10 +502,11 @@ export function showMenubarCard(menubar: MenubarStatus | null | undefined): bool
  * @param settings - current settings.
  * @param menubar - menubar status from /health, or null.
  * @param t - translator.
+ * @param isMacHint - explicit platform hint used only while `menubar` is absent.
  * @returns localized status segments.
  */
-export function summaryParts(settings: Settings, menubar: MenubarStatus | null | undefined, t: Lookup): string[] {
+export function summaryParts(settings: Settings, menubar: MenubarStatus | null | undefined, t: Lookup, isMacHint?: boolean): string[] {
   const parts = [t(settings.enabled ? 'settings.summary.desktopOn' : 'settings.summary.desktopOff')];
-  if (showMenubarCard(menubar)) parts.push(t(settings.menubarEnabled ? 'settings.summary.menubarOn' : 'settings.summary.menubarOff'));
+  if (showMenubarCard(menubar, isMacHint)) parts.push(t(settings.menubarEnabled ? 'settings.summary.menubarOn' : 'settings.summary.menubarOff'));
   return parts;
 }

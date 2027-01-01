@@ -141,17 +141,17 @@ test('ssr: bundle config view dispatches view=summary to the compact status line
   assert.equal(count(html, 'role="switch"'), 0, 'summary never renders the form');
   assert.ok(!html.includes('data-dsh-notify-settings'));
   assert.ok(!html.includes('data-dsh-notify-diag'));
-  assert.ok(html.includes('桌面通知已开启 · 菜单栏角标已开启'));
+  assert.ok(html.includes('桌面通知已开启 · 菜单栏图标已开启'));
   const off = renderToStaticMarkup(createElement(SettingsSummaryView, {
     runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), enabled: false, menubarEnabled: false } })),
   }));
-  assert.ok(off.includes('桌面通知已关闭 · 菜单栏角标已关闭'));
+  assert.ok(off.includes('桌面通知已关闭 · 菜单栏图标已关闭'));
   // Off a supporting platform only the desktop state is shown.
   const unsupported = renderToStaticMarkup(createElement(SettingsSummaryView, {
     runtime: makeRuntime(baseState({ menubar: { supported: false, enabled: true, active: false, unreadCount: 0 } })),
   }));
   assert.ok(unsupported.includes('桌面通知已开启'));
-  assert.ok(!unsupported.includes('菜单栏角标'));
+  assert.ok(!unsupported.includes('菜单栏图标'));
   const runtimeEn = makeRuntime(baseState({ locale: 'en' }));
   runtimeEn.t = en;
   const htmlEn = renderToStaticMarkup(createElement(SettingsConfigView, { view: 'summary', runtime: runtimeEn }));
@@ -179,7 +179,7 @@ test('ssr: settings page renders the three cards and the bottom toolbar', () => 
   // + muteSubagents + the collapsed developer switch = 10; the developer switch is off.
   assert.equal(count(html, 'role="switch"'), 10);
   assert.ok(html.includes('aria-checked="false" aria-label="隐私模式"'));
-  for (const label of ['启用桌面通知', '启用菜单栏未读角标', '在图标旁显示未读数', '审批请求', '需要回复或选择', '任务完成', '执行失败', '隐私模式', '忽略子代理消息', '开发者与诊断']) {
+  for (const label of ['启用桌面通知', '启动菜单栏图标', '显示未读数', '审批请求', '需要回复或选择', '任务完成', '执行失败', '隐私模式', '忽略子代理提醒', '开发者模式']) {
     assert.ok(html.includes(`aria-label="${label}"`), `switch labelled ${label}`);
   }
   for (const view of ['enabled', 'idleAwayMinutes', 'menubarEnabled', 'menubarLeftClick', 'menubarShowCount', 'event-approval', 'event-question', 'event-completed', 'event-failed', 'privacyMode', 'muteSubagents', 'muted']) {
@@ -187,7 +187,7 @@ test('ssr: settings page renders the three cards and the bottom toolbar', () => 
   }
   // Idle threshold is a four-segment preset control (no number input any more).
   assert.ok(html.includes('role="tablist"'));
-  assert.ok(html.includes('aria-label="离开多久后仍提醒"'));
+  assert.ok(html.includes('aria-label="前台闲置后提醒"'));
   for (const label of ['关闭', '1 分钟', '3 分钟', '5 分钟']) assert.ok(html.includes(`>${label}</button>`), `idle preset ${label}`);
   assert.ok(html.includes('aria-selected="true"'));
   assert.ok(!html.includes('type="number"'), 'the idle number input is gone');
@@ -477,10 +477,10 @@ test('ssr: menubarEnabled switch reflects the setting; the card hides off macOS;
     menubar: { supported: true, enabled: true, active: true, unreadCount: 3 },
   }));
   const html = renderToStaticMarkup(createElement(SettingsSection, { runtime }));
-  assert.ok(html.includes('aria-label="启用菜单栏未读角标"'));
-  const menubarSwitch = /<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="启用菜单栏未读角标"/.test(html);
+  assert.ok(html.includes('aria-label="启动菜单栏图标"'));
+  const menubarSwitch = /<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="启动菜单栏图标"/.test(html);
   assert.ok(menubarSwitch, 'the switch reflects settings.menubarEnabled=false');
-  assert.equal(html.split('aria-label="启用菜单栏未读角标"').length - 1, 1, 'one menubar switch');
+  assert.equal(html.split('aria-label="启动菜单栏图标"').length - 1, 1, 'one menubar switch');
   // The two dependent rows are disabled while the badge switch is off.
   assert.equal(count(html, 'data-dsh-notify-row="menubarLeftClick"'), 1);
   assert.ok(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="menubarLeftClick"/.test(html));
@@ -494,7 +494,7 @@ test('ssr: menubarEnabled switch reflects the setting; the card hides off macOS;
     runtime: makeRuntime(baseState({ menubar: { supported: false, enabled: true, active: false, unreadCount: 0 } })),
   }));
   assert.ok(!hidden.includes('data-dsh-notify-card="menubar"'));
-  assert.ok(!hidden.includes('启用菜单栏未读角标'));
+  assert.ok(!hidden.includes('启动菜单栏图标'));
   assert.ok(hidden.includes('data-dsh-notify-card="desktop"'));
   assert.ok(hidden.includes('data-dsh-notify-card="rules"'));
 });
@@ -504,7 +504,7 @@ test('ssr: the left-click control values and disabled rows follow the switches',
   const html = renderToStaticMarkup(createElement(SettingsSection, { runtime }));
   assert.ok(html.includes('>唤起应用</button>'));
   assert.ok(html.includes('>展开菜单</button>'));
-  assert.ok(html.includes('aria-label="左键点击行为"'));
+  assert.ok(html.includes('aria-label="左键点击"'));
   // The selected segment is the stored value: the openMenu tab carries aria-selected=true.
   assert.ok(/<button[^>]*role="tab"[^>]*aria-selected="true"[^>]*>展开菜单<\/button>/.test(html), 'the stored value is the selected segment');
   // With the popup switch off the idle control is de-emphasised and disabled.
@@ -600,7 +600,7 @@ test('ssr: a supporting Host (menubar.supported=true) renders the menu-bar card 
     runtime: makeRuntime(baseState({ menubar: { supported: false, enabled: true, active: false, unreadCount: 0 } })),
   }));
   assert.equal(hidden.includes('data-dsh-notify-card="menubar"'), false);
-  assert.equal(hidden.includes('aria-label="启用菜单栏未读角标"'), false);
+  assert.equal(hidden.includes('aria-label="启动菜单栏图标"'), false);
   assert.equal(count(hidden, 'data-dsh-notify-card='), 2, 'two cards remain off macOS');
 });
 
@@ -653,17 +653,78 @@ test('pure: showMenubarCard hides only on an explicit supported=false', () => {
   assert.deepEqual(pure.summaryParts(defaultSettings(), { supported: false, enabled: true, active: false, unreadCount: 0 }, zh), ['桌面通知已开启']);
   assert.deepEqual(
     pure.summaryParts(defaultSettings(), { supported: true, enabled: false, active: false, unreadCount: 0 }, zh),
-    ['桌面通知已开启', '菜单栏角标已开启'],
+    ['桌面通知已开启', '菜单栏图标已开启'],
     'supporting platform keeps both segments regardless of the live running state',
   );
   assert.deepEqual(
     pure.summaryParts({ ...defaultSettings(), menubarEnabled: false }, { supported: true, enabled: true, active: true, unreadCount: 0 }, zh),
-    ['桌面通知已开启', '菜单栏角标已关闭'],
+    ['桌面通知已开启', '菜单栏图标已关闭'],
   );
   assert.deepEqual(
     pure.summaryParts({ ...defaultSettings(), enabled: false, menubarEnabled: false }, null, en),
-    ['Desktop notifications off', 'Menu-bar badge off'],
+    ['Desktop notifications off', 'Menu bar icon off'],
   );
+});
+
+test('pure: showMenubarCard applies the non-macOS hint while /health has not answered (no card flash)', () => {
+  const pure = mods.pure;
+  // The hint decides only while the menubar block is unknown (null / undefined).
+  assert.equal(pure.showMenubarCard(null, false), false, 'non-macOS: hidden before /health answers');
+  assert.equal(pure.showMenubarCard(undefined, false), false);
+  assert.equal(pure.showMenubarCard(null, true), true);
+  assert.equal(pure.showMenubarCard(undefined, true), true);
+  // A resolved menubar block always wins over the hint.
+  assert.equal(pure.showMenubarCard({ supported: false, enabled: true, active: false, unreadCount: 0 }, true), false, 'supported=false hides even with a mac hint');
+  assert.equal(pure.showMenubarCard({ supported: true, enabled: true, active: false, unreadCount: 0 }, false), true, 'supported=true shows even with a non-mac hint');
+  // summaryParts forwards the same hint so the summary line and the card agree.
+  assert.deepEqual(pure.summaryParts(defaultSettings(), null, zh, false), ['桌面通知已开启']);
+  assert.deepEqual(pure.summaryParts(defaultSettings(), null, zh, true), ['桌面通知已开启', '菜单栏图标已开启']);
+  assert.deepEqual(pure.summaryParts(defaultSettings(), { supported: false, enabled: true, active: false, unreadCount: 0 }, zh, true), ['桌面通知已开启']);
+});
+
+test('pure: showMenubarCard guesses the platform from the browser navigator while /health is unknown', () => {
+  const pure = mods.pure;
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const setNavigator = (value) => Object.defineProperty(globalThis, 'navigator', { value, configurable: true, enumerable: true, writable: true });
+  try {
+    // No browser navigator at all (SSR / bare Node): keep the pre-existing "show" behaviour.
+    delete globalThis.navigator;
+    assert.equal(typeof globalThis.navigator, 'undefined');
+    assert.equal(pure.showMenubarCard(null), true, 'SSR without navigator keeps the card');
+    assert.equal(pure.looksLikeMacPlatform(), true);
+
+    // Node's own navigator reports a Node.js user agent: treated as SSR too.
+    setNavigator({ platform: '', userAgent: 'Node.js/26' });
+    assert.equal(pure.showMenubarCard(null), true, 'a Node.js user agent keeps the card');
+    assert.equal(pure.looksLikeMacPlatform(), true);
+
+    // Windows / Linux browser pages hide the card before /health answers.
+    setNavigator({ platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' });
+    assert.equal(pure.looksLikeMacPlatform(), false);
+    assert.equal(pure.showMenubarCard(null), false, 'Win32 never flashes the macOS card');
+    assert.equal(pure.showMenubarCard(undefined), false);
+    assert.deepEqual(pure.summaryParts(defaultSettings(), null, zh), ['桌面通知已开启'], 'the summary line drops the menu-bar segment too');
+    setNavigator({ platform: 'Linux x86_64', userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0' });
+    assert.equal(pure.showMenubarCard(null), false, 'Linux never flashes the macOS card');
+
+    // macOS browser pages keep it.
+    setNavigator({ platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15' });
+    assert.equal(pure.looksLikeMacPlatform(), true);
+    assert.equal(pure.showMenubarCard(null), true, 'macOS keeps the card');
+
+    // An explicit hint still overrides the navigator guess; a resolved block still wins.
+    assert.equal(pure.showMenubarCard(null, false), false);
+    assert.equal(pure.showMenubarCard({ supported: true, enabled: true, active: false, unreadCount: 0 }), true);
+    // A navigator without platform/userAgent strings falls back to the SSR behaviour.
+    setNavigator({ platform: 42, userAgent: '' });
+    assert.equal(pure.showMenubarCard(null), true);
+  } finally {
+    if (original === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, 'navigator', original);
+  }
+  // The global navigator is restored exactly as it was.
+  assert.equal(typeof globalThis.navigator, 'object', 'the test never leaks its navigator stub');
+  assert.equal(/^Node\.js\//.test(globalThis.navigator.userAgent), true, 'the original Node.js navigator is back');
 });
 
 test('ssr: the muted-session list renders titles / truncated ids without any id input', () => {
@@ -774,8 +835,8 @@ test('menubar card: the two dependent rows disable while the badge switch is off
   const on = MenubarCard({ settings: defaultSettings(), update: (patch) => calls.push(patch), t: zh, idPrefix: 'p' });
   const switches = findByType(on, 'Switch');
   assert.equal(switches.length, 2, 'badge switch + show-count switch');
-  assert.equal(switches[0].props.label, '启用菜单栏未读角标');
-  assert.equal(switches[1].props.label, '在图标旁显示未读数');
+  assert.equal(switches[0].props.label, '启动菜单栏图标');
+  assert.equal(switches[1].props.label, '显示未读数');
   assert.equal(switches[1].props.disabled, false, 'enabled while the badge is on');
   assert.equal(switches[0].props.disabled, undefined, 'the badge switch itself is never disabled');
   switches[1].props.onChange(false);
@@ -800,7 +861,7 @@ test('ssr: the developer switch is collapsed and off by default, and the toolbar
   const toolbar = /<div class="ntf_toolbar" data-dsh-notify-toolbar="">(.*?)<\/div><\/div>/.exec(html);
   assert.ok(toolbar, 'the toolbar wrapper exists');
   assert.ok(html.includes('data-dsh-notify-toolbar=""'));
-  assert.ok(/role="switch" aria-checked="false" aria-label="开发者与诊断"/.test(html), 'the developer switch is off by default');
+  assert.ok(/role="switch" aria-checked="false" aria-label="开发者模式"/.test(html), 'the developer switch is off by default');
   assert.ok(html.includes('class="ntf_toolbarLeft"'));
   assert.ok(html.includes('class="ntf_toolbarRight"'));
   // The developer panel is not rendered while collapsed.

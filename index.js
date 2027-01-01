@@ -239,7 +239,7 @@ async function readTrailingLog(sources, sessionId, limit) {
  *
  * @param {HostContext} ctx - host plugin context carrying webServer / agents / sessions / logger / effect / on.
  * @param {{dshHome?: string}} [config] - plugin config.
- * @param {{enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number, focus?: import('./lib/focus.js').FocusService, platform?: string, menubar?: {spawnImpl?: import('./lib/menubar.js').SpawnImpl, helperPath?: string, osascriptPath?: string, openPath?: string, throttleMs?: number, maxRetries?: number, retryBackoffMs?: number}}} [options] - internal test seam (timings, focus service, platform, menubar spawn overrides); the host never passes it.
+ * @param {{enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number, focus?: import('./lib/focus.js').FocusService, platform?: string, menubar?: {spawnImpl?: import('./lib/menubar.js').SpawnImpl, helperPath?: string, osascriptPath?: string, openPath?: string, throttleMs?: number, quitGraceMs?: number, maxRetries?: number, retryBackoffMs?: number}}} [options] - internal test seam (timings, focus service, platform, menubar spawn overrides); the host never passes it.
  * @returns {void}
  */
 export function apply(ctx, config, options) {
@@ -654,6 +654,12 @@ export function apply(ctx, config, options) {
   /** @type {import('./lib/menubar.js').MenubarController|null} */
   let menubar = null;
   /**
+   * Active menu-bar copy locale: starts from the host locale and follows `POST /presence`
+   * reports (`onLocaleChange`) so the menu bar hot-switches with the DSH UI language.
+   * @type {'zh'|'en'}
+   */
+  let menubarLocale = resolveMenubarLocale();
+  /**
    * Menubar status for /health (listener-oriented: the `menubar` field is a JSON value).
    * The controller is created lazily right after the routes because it needs the queue
    * and the ledger; `/health` reads through this getter.
@@ -672,7 +678,7 @@ export function apply(ctx, config, options) {
    * @returns {string} the title, or '' when no dictionary carries one.
    */
   const testTitle = () => {
-    const dict = readLocaleDictionary(resolveMenubarLocale());
+    const dict = readLocaleDictionary(menubarLocale);
     const value = dict['menubar.testTitle'];
     return typeof value === 'string' && value !== '' ? value : '';
   };
@@ -692,6 +698,10 @@ export function apply(ctx, config, options) {
     menubar: menubarStatus,
     resolveSessionTitles,
     testTitle,
+    onLocaleChange: (next) => {
+      menubarLocale = next;
+      menubar?.updateConfig({ locale: next });
+    },
     onSettingsUpdated: (updated) => {
       syncMenubarFromSettings(updated);
     },
@@ -723,7 +733,7 @@ export function apply(ctx, config, options) {
   menubar = createMenubarController({
     dshHome,
     platform,
-    locale: resolveMenubarLocale(),
+    locale: menubarLocale,
     privacyMode: settings.get().privacyMode === true,
     masterEnabled: settings.get().enabled !== false,
     enabled: settings.get().menubarEnabled !== false,
@@ -734,6 +744,7 @@ export function apply(ctx, config, options) {
     ...(menubarOptions.osascriptPath !== undefined ? { osascriptPath: menubarOptions.osascriptPath } : {}),
     ...(menubarOptions.openPath !== undefined ? { openPath: menubarOptions.openPath } : {}),
     ...(menubarOptions.throttleMs !== undefined ? { throttleMs: menubarOptions.throttleMs } : {}),
+    ...(menubarOptions.quitGraceMs !== undefined ? { quitGraceMs: menubarOptions.quitGraceMs } : {}),
     ...(menubarOptions.maxRetries !== undefined ? { maxRetries: menubarOptions.maxRetries } : {}),
     ...(menubarOptions.retryBackoffMs !== undefined ? { retryBackoffMs: menubarOptions.retryBackoffMs } : {}),
     unreadLedger,
@@ -829,9 +840,10 @@ export function apply(ctx, config, options) {
       try {
         for (const dispose of disposers) dispose();
         offUnreadView();
-        // The menu bar hands back its in-flight view write so teardown (tests freeing the
-        // state directory, host shutdown) never races the atomic rename; the host ignores
-        // the returned value and every other step is synchronous.
+        // The menu bar hands back its in-flight view write (including the graceful-quit
+        // view) so teardown (tests freeing the state directory, host shutdown) never races
+        // the atomic rename; the helper's exit is guarded by an unref'd grace timer, so the
+        // host never blocks on it and every other step is synchronous.
         const menubarFlush = menubar?.dispose() ?? Promise.resolve();
         runtime?.dispose();
         queue.dispose();

@@ -2,8 +2,10 @@
 /**
  * i18n gate for the client half.
  *
- *   1. `locale/zh.json` and `locale/en.json` exist, parse as flat string maps, carry
- *      the IDENTICAL key set, no empty value, and the same `{placeholder}` set per key;
+ *   1. `locale/zh.json` and `locale/en.json` exist, parse as flat string maps plus the
+ *      standard top-level `meta` object (`meta.title` / `meta.description`, both required
+ *      non-empty strings), carry the IDENTICAL key set, no empty value, and the same
+ *      `{placeholder}` set per key;
  *   2. every `t('literal')` (and `labelKey: 'literal'` / `relay: 'literal'` tables used by
  *      the settings page) resolves to an existing key; dynamic keys built as
  *      `` `settings.diag.phase.${phase}` `` are covered by an explicit prefix list below;
@@ -22,6 +24,8 @@ const fail = (where, detail) => problems.push(`${where}: ${detail}`);
 
 const CJK = /[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
 const LOCALES = ['zh', 'en'];
+/** The plugin manifest `meta` object: the only allowed nested block, and its required keys. */
+const META_KEYS = ['title', 'description'];
 
 /** Dynamic key prefixes whose full key set is enumerated below. */
 const DYNAMIC_PREFIXES = {
@@ -53,19 +57,54 @@ for (const locale of LOCALES) {
     continue;
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    fail(`locale/${locale}.json`, 'must be a flat JSON object');
+    fail(`locale/${locale}.json`, 'must be a flat JSON object with an optional top-level meta object');
     continue;
   }
-  dictionaries[locale] = parsed;
+  /** Flattened `key -> copy` view: nested `meta.*` entries join the flat dotted keys. */
+  /** @type {Record<string, string>} */
+  const flat = {};
   for (const [key, value] of Object.entries(parsed)) {
+    if (key === 'meta') {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        fail(`locale/${locale}.json`, 'meta must be an object carrying title and description');
+        continue;
+      }
+      for (const metaKey of Object.keys(value)) {
+        if (!META_KEYS.includes(metaKey)) fail(`locale/${locale}.json`, `meta.${metaKey} is not an allowed meta key (allowed: ${META_KEYS.join(', ')})`);
+      }
+      for (const metaKey of META_KEYS) {
+        const metaValue = value[metaKey];
+        if (typeof metaValue !== 'string' || metaValue.trim() === '') {
+          fail(`locale/${locale}.json`, `meta.${metaKey} must be a non-empty string`);
+          continue;
+        }
+        flat[`meta.${metaKey}`] = metaValue;
+      }
+      continue;
+    }
     if (typeof value !== 'string' || value.trim() === '') fail(`locale/${locale}.json`, `key ${JSON.stringify(key)} must be a non-empty string`);
+    else flat[key] = value;
   }
+  dictionaries[locale] = flat;
   // JSON.parse silently keeps the last duplicate; scan the raw text so a repeated key fails loudly.
+  // Keys inside the `meta` block are tracked as `meta.<key>` so they never collide with flat keys.
   const raw = readFileSync(path, 'utf8');
   const seen = new Set();
-  for (const match of raw.matchAll(/^\s*"([^"]+)"\s*:/gm)) {
-    if (seen.has(match[1])) fail(`locale/${locale}.json`, `duplicate key ${JSON.stringify(match[1])}`);
-    seen.add(match[1]);
+  let inMeta = false;
+  for (const line of raw.split('\n')) {
+    if (/^\s*"meta"\s*:\s*\{/.test(line)) {
+      inMeta = true;
+      continue;
+    }
+    if (inMeta && /^\s*\}/.test(line)) {
+      inMeta = false;
+      continue;
+    }
+    const match = /^\s*"([^"]+)"\s*:/.exec(line);
+    if (match === null) continue;
+    const key = inMeta ? `meta.${match[1]}` : match[1];
+    if (seen.has(key)) fail(`locale/${locale}.json`, `duplicate key ${JSON.stringify(key)}`);
+    seen.add(key);
   }
 }
 

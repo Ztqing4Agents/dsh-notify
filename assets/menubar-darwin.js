@@ -333,6 +333,21 @@ function run(args) {
 
   function applyView(v) {
     if (!v || typeof v !== 'object') return;
+    // Host-initiated graceful quit: pull our own status item out of the menu bar first
+    // (terminating the app alone can leave a ghost icon behind), then exit cleanly.
+    if (v.quit === true) {
+      try {
+        $.NSStatusBar.systemStatusBar.removeStatusItem(statusItem);
+      } catch (e) {
+        // the item may already be gone
+      }
+      try {
+        app.terminate($());
+      } catch (e) {
+        // ignore
+      }
+      return;
+    }
     var sig = JSON.stringify(v);
     if (sig === signature) return;
     signature = sig;

@@ -8,11 +8,12 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { readFile as readFileAsync } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
 import { ROUTES } from '../../lib/shared/constants.js';
-import { call, fakeHost, startRoutes } from '../helpers/harness.js';
+import { call, fakeHost, startRoutes, waitFor } from '../helpers/harness.js';
 
 /** @type {Awaited<ReturnType<typeof startRoutes>>} */
 let harness;
@@ -35,6 +36,67 @@ after(async () => {
  */
 function api(method, path, body, headers) {
   return call(harness.base, method, path, { body, headers });
+}
+
+/**
+ * Bounded wait for an asynchronous action to land: poll `GET /health` until `pick` holds.
+ *
+ * A fixed `setTimeout` is not enough under the parallel `npm test` load (the async chain
+ * behind a helper stdout line spans readline, the settings write, the sync hook and the
+ * broadcast), so every "wait until the chain reached this state" step polls the public
+ * surface with a 2 s budget. The caller's own assertions on the returned body are unchanged.
+ *
+ * @param {string} base - harness base URL.
+ * @param {(health: any) => boolean} pick - predicate on the health body.
+ * @param {string} what - label reported when the budget expires.
+ * @returns {Promise<any>} the health body that satisfied `pick`.
+ */
+async function waitForHealth(base, pick, what) {
+  let last = null;
+  const held = await waitFor(async () => {
+    last = (await call(base, 'GET', ROUTES.health)).body;
+    return pick(last) === true;
+  }, 2000);
+  assert.equal(held, true, `${what}: /health never reached the expected state (last: ${JSON.stringify(last)})`);
+  return last;
+}
+
+/**
+ * Bounded wait for `GET /settings` to reach the expected state (see `waitForHealth`).
+ * @param {string} base - harness base URL.
+ * @param {(settings: any) => boolean} pick - predicate on the settings document.
+ * @param {string} what - label reported when the budget expires.
+ * @returns {Promise<any>} the settings document that satisfied `pick`.
+ */
+async function waitForSettings(base, pick, what) {
+  let last = null;
+  const held = await waitFor(async () => {
+    last = (await call(base, 'GET', ROUTES.settings)).body;
+    return pick(last) === true;
+  }, 2000);
+  assert.equal(held, true, `${what}: /settings never reached the expected state (last: ${JSON.stringify(last)})`);
+  return last;
+}
+
+/**
+ * Bounded wait for a JSON state file (the menu-bar view) to reach the expected state.
+ * @param {string} path - absolute file path.
+ * @param {(view: any) => boolean} pick - predicate on the parsed view.
+ * @param {string} what - label reported when the budget expires.
+ * @returns {Promise<any>} the parsed view that satisfied `pick`.
+ */
+async function waitForJsonFile(path, pick, what) {
+  let last = null;
+  const held = await waitFor(async () => {
+    try {
+      last = JSON.parse(await readFileAsync(path, 'utf8'));
+    } catch {
+      last = null;
+    }
+    return last !== null && pick(last) === true;
+  }, 2000);
+  assert.equal(held, true, `${what}: ${path} never reached the expected state (last: ${JSON.stringify(last)})`);
+  return last;
 }
 
 describe('routes: registration shape', () => {
@@ -307,7 +369,14 @@ describe('routes: error envelopes and input validation', () => {
       assert.deepEqual(JSON.parse(captured.body), { ok: false, error: { code: 'E_REQUEST_TIMEOUT', message: 'body was not completed within 40 ms' } });
       // A late completion after the 408 must not throw or write a second response.
       request.emit('end');
-      for (const cleanup of [...fake.cleanups].reverse()) cleanup();
+      // Disposers hand back the menu-bar quit view write; settle them before the temp
+      // home is removed so the atomic rename never races the recursive delete.
+      const pendingCleanups = [];
+      for (const cleanup of [...fake.cleanups].reverse()) {
+        const result = cleanup();
+        if (result !== null && typeof result === 'object' && typeof result.then === 'function') pendingCleanups.push(result);
+      }
+      await Promise.allSettled(pendingCleanups);
     } finally {
       await rm(home, { recursive: true, force: true });
     }
@@ -411,17 +480,25 @@ describe('routes: Long-Poll /events', () => {
   it('suspends while at the head, then wakes immediately when a new event is published', async () => {
     const health = (await api('GET', ROUTES.health)).body;
     const pending = call(harness.base, 'GET', `${ROUTES.events}?after=${String(health.seq)}&boot=${encodeURIComponent(health.bootId)}&timeout=25`, { timeoutMs: 10000 });
+    // Fixed delay kept: it only lets the hanging poll reach the server before the event is
+    // published, which is not observable through the API. The assertions below hold on the
+    // first wake or on the replay of the same event, so a late registration cannot flake.
     await new Promise((resolve) => setTimeout(resolve, 150));
+    // The wake-up budget is measured from the publish trigger, not from the request start:
+    // `call()`'s `ms` also covers the fixed delay above and the POST round trip, which would
+    // leave only ~150 ms of the 300 ms budget for the real wake-up under parallel load.
+    const wakeStartedAt = performance.now();
     const fired = await api('POST', ROUTES.test, { kind: 'completed' });
     assert.equal(fired.status, 200);
     const res = await pending;
+    const wakeMs = performance.now() - wakeStartedAt;
     assert.equal(res.status, 200);
     assert.equal(res.body.seq, fired.body.seq);
     assert.equal(res.body.events.length, 1);
     assert.equal(res.body.events[0].seq, fired.body.seq);
     assert.equal(res.body.events[0].notice, 'completed');
     assert.equal(res.body.events[0].key, 'dsh-notify-test');
-    assert.ok(res.ms < 300, `long-poll wake-up should be far below 300 ms (took ${String(res.ms)} ms)`);
+    assert.ok(wakeMs < 300, `long-poll wake-up should be far below 300 ms (took ${wakeMs.toFixed(1)} ms after the publish)`);
   });
 
   it('times out with an empty events array (short timeout)', async () => {
@@ -440,6 +517,8 @@ describe('routes: Long-Poll /events', () => {
     const url = `${ROUTES.events}?after=${String(health.seq)}&boot=${encodeURIComponent(health.bootId)}&timeout=25`;
     const a = call(harness.base, 'GET', url, { timeoutMs: 10000 });
     const b = call(harness.base, 'GET', url, { timeoutMs: 10000 });
+    // Fixed delay kept for the same reason: poll registration is not observable, and a
+    // replay of the published event satisfies the assertions identically.
     await new Promise((resolve) => setTimeout(resolve, 100));
     const fired = await api('POST', ROUTES.test, { kind: 'approval' });
     const [ra, rb] = await Promise.all([a, b]);
@@ -476,6 +555,8 @@ describe('routes: Long-Poll /events', () => {
     assert.ok(zero.ms < 500);
     // oversized timeout is accepted and clamped: verify via a wake-up well before 25 s.
     const pending = call(harness.base, 'GET', `${ROUTES.events}?after=${String(health.seq)}&timeout=999999`, { timeoutMs: 10000 });
+    // Fixed delay kept: lets the hanging poll register before the wake-up event (not
+    // observable through the API; a replay satisfies the assertion as well).
     await new Promise((resolve) => setTimeout(resolve, 80));
     const fired = await api('POST', ROUTES.test, { kind: 'failed' });
     const res = await pending;
@@ -487,6 +568,8 @@ describe('routes: Long-Poll /events', () => {
     const health = (await api('GET', ROUTES.health)).body;
     const controller = new AbortController();
     const pending = fetch(`${harness.base}${ROUTES.events}?after=${String(health.seq)}&timeout=25`, { signal: controller.signal }).catch(() => 'aborted');
+    // Fixed delay kept: the abort is only meaningful once the request reached the server;
+    // registration is not observable through the API.
     await new Promise((resolve) => setTimeout(resolve, 120));
     controller.abort();
     assert.equal(await pending, 'aborted');
@@ -535,12 +618,18 @@ describe('routes: POST /test', () => {
   it('test events are delivered to a hanging poll (the verify-phase1 wake-up path)', async () => {
     const health = (await api('GET', ROUTES.health)).body;
     const pending = call(harness.base, 'GET', `${ROUTES.events}?after=${String(health.seq)}&boot=${encodeURIComponent(health.bootId)}&timeout=25`, { timeoutMs: 10000 });
+    // Fixed delay kept: poll registration is not observable through the API and a replay
+    // of the published test event satisfies the assertions identically.
     await new Promise((resolve) => setTimeout(resolve, 120));
+    // Measured from the publish trigger (see the wake-up test above): `res.ms` also covers
+    // the fixed delay that lets the hanging poll register.
+    const wakeStartedAt = performance.now();
     const fired = await api('POST', ROUTES.test, { kind: 'approval' });
     const res = await pending;
+    const wakeMs = performance.now() - wakeStartedAt;
     assert.equal(res.body.events[0].source, 'test');
     assert.equal(res.body.events[0].seq, fired.body.seq);
-    assert.ok(res.ms < 300);
+    assert.ok(wakeMs < 300, `long-poll wake-up should be far below 300 ms (took ${wakeMs.toFixed(1)} ms after the publish)`);
   });
 });
 
@@ -780,9 +869,15 @@ describe('routes: sessionQuery enrichment and apply re-entry', () => {
       // The poll is hanging BEFORE the turn ends: its first wake is the only delivery
       // path the Phase 2 client consumes (no replay, no amend).
       const hanging = call(isolated.base, 'GET', `${ROUTES.events}?after=${String(health0.seq)}&boot=${encodeURIComponent(health0.bootId)}&timeout=25`, { timeoutMs: 8000 });
+      // Fixed delay kept: it only lets the hanging poll register before the turn ends
+      // (not observable through the API). The wake carries the event either way.
       await new Promise((resolve) => setTimeout(resolve, 60));
+      // Measured from the turn-end trigger: `firstWake.ms` also covers the fixed delay that
+      // lets the hanging poll register, so it is not the wake-up latency.
+      const wakeStartedAt = performance.now();
       sessionEvent?.({ id: 'sess-enrich', header: { id: 'sess-enrich' } }, { type: 'turn/end', seq: 1, time: Date.now(), data: { turn: 1, reason: { kind: 'completed' } } });
       const firstWake = await hanging;
+      const wakeMs = performance.now() - wakeStartedAt;
       assert.equal(firstWake.status, 200);
       assert.equal(firstWake.body.events.length, 1, 'exactly one show event is delivered on first wake');
       const event = firstWake.body.events[0];
@@ -793,7 +888,7 @@ describe('routes: sessionQuery enrichment and apply re-entry', () => {
       assert.equal(event.detail.length, 80);
       assert.ok(event.detail.startsWith('Done Fixed the login bug, see PR. more text'), `unexpected detail: ${event.detail}`);
       assert.ok(event.detail.endsWith('…'));
-      assert.ok(firstWake.ms < 300, `the wake should arrive well within 300 ms of the turn ending (waited ${String(firstWake.ms)} ms in total)`);
+      assert.ok(wakeMs < 300, `the wake should arrive well within 300 ms of the turn ending (waited ${wakeMs.toFixed(1)} ms after the turn ended)`);
     } finally {
       await isolated.dispose();
     }
@@ -814,12 +909,24 @@ describe('routes: sessionQuery enrichment and apply re-entry', () => {
       apply(fake.ctx, { dshHome: home });
       assert.equal(fake.registered.length, 6, 'second apply on the same context registers nothing');
       assert.equal(fake.listeners.get('session/event')?.length, listenersBefore, 'no duplicate listeners');
-      for (const cleanup of [...fake.cleanups].reverse()) cleanup();
+      // Settle the menu-bar quit view write before re-applying: a stale quit view landing
+      // after the fresh helper's first write would make the new helper exit.
+      const firstCleanups = [];
+      for (const cleanup of [...fake.cleanups].reverse()) {
+        const result = cleanup();
+        if (result !== null && typeof result === 'object' && typeof result.then === 'function') firstCleanups.push(result);
+      }
+      await Promise.allSettled(firstCleanups);
       assert.equal(fake.registered.length, 0, 'cleanup removes every route');
       assert.equal(fake.listeners.get('session/event')?.length, 0, 'cleanup removes every listener');
       apply(fake.ctx, { dshHome: home });
       assert.equal(fake.registered.length, 6, 're-apply after dispose mounts again');
-      for (const cleanup of [...fake.cleanups].reverse()) cleanup();
+      const pendingCleanups = [];
+      for (const cleanup of [...fake.cleanups].reverse()) {
+        const result = cleanup();
+        if (result !== null && typeof result === 'object' && typeof result.then === 'function') pendingCleanups.push(result);
+      }
+      await Promise.allSettled(pendingCleanups);
     } finally {
       await rm(home, { recursive: true, force: true });
     }
@@ -845,8 +952,7 @@ describe('routes: unread ledger and the menu-bar health field', () => {
       assert.equal(before.menubar.enabled, true);
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
       sessionEvent?.({ id: 'sess-u', header: { id: 'sess-u' } }, { type: 'tool/call', seq: 1, time: 1, data: { callId: 'c1', name: 'ask_user_question', arguments: '{"questions":[{"id":"q1","question":"Pick one","options":[{"label":"a"}]}]}' } });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      const after = (await call(h.base, 'GET', ROUTES.health)).body;
+      const after = await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the tool/call question reaches the ledger');
       assert.equal(after.menubar.unreadCount, 1);
     } finally {
       await h.dispose();
@@ -858,7 +964,7 @@ describe('routes: unread ledger and the menu-bar health field', () => {
     try {
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
       sessionEvent?.({ id: 'sess-f', header: { id: 'sess-f' } }, { type: 'turn/end', seq: 1, time: 1, data: { turn: 1, reason: { kind: 'completed' } } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the completed notice reaches the ledger');
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
       // Unfocused report: does not clear.
       const unfocused = await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w1', focused: false, activeSessionId: 'sess-f' } });
@@ -880,7 +986,7 @@ describe('routes: unread ledger and the menu-bar health field', () => {
     try {
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
       sessionEvent?.({ id: 'sess-p', header: { id: 'sess-p' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap1', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the pending approval reaches the ledger');
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
       const res = await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w2', focused: true, activeSessionId: 'sess-p' } });
       assert.equal(res.body.withdrawn, true);
@@ -896,7 +1002,7 @@ describe('routes: unread ledger and the menu-bar health field', () => {
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
       sessionEvent?.({ id: 'sess-m', header: { id: 'sess-m' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap2', toolName: 'bash' } });
       sessionEvent?.({ id: 'sess-n', header: { id: 'sess-n' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap3', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 2, 'both pending approvals reach the ledger');
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 2);
       const muted = await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: ['sess-m'] } });
       assert.equal(muted.status, 200);
@@ -957,12 +1063,13 @@ describe('routes: unread ledger and the menu-bar health field', () => {
       await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w3', focused: true, activeSessionId: 'sess-v' } });
       sessionEvent?.({ id: 'sess-v', header: { id: 'sess-v' } }, { type: 'turn/end', seq: 1, time: 1, data: { turn: 1, reason: { kind: 'completed' } } });
       sessionEvent?.({ id: 'sess-v', header: { id: 'sess-v' } }, { type: 'approval/asked', seq: 2, time: 2, data: { id: 'ap4', toolName: 'bash' } });
+      // Negative wait: this asserts that nothing was recorded, so it can only sleep.
       await new Promise((resolve) => setTimeout(resolve, 30));
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0);
       // An unfocused window with the same active session does not count as viewing.
       await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w3', focused: false, activeSessionId: 'sess-v' } });
       sessionEvent?.({ id: 'sess-v', header: { id: 'sess-v' } }, { type: 'approval/asked', seq: 3, time: 3, data: { id: 'ap5', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the unfocused approval reaches the ledger');
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
     } finally {
       await h.dispose();
@@ -978,7 +1085,9 @@ describe('routes: unread ledger and the menu-bar health field', () => {
       children.push(child);
       return child;
     };
-    const h = await startRoutes({ menubar: { spawnImpl, throttleMs: 0 } });
+    // A tiny quit grace: the mock child never exits on its own, so the SIGTERM fallback
+    // lands well inside the 30 ms wait below.
+    const h = await startRoutes({ menubar: { spawnImpl, throttleMs: 0, quitGraceMs: 10 } });
     try {
       if (process.platform === 'darwin') {
         assert.equal(spawnCalls.length, 1, 'menubarEnabled defaults to true on darwin: the helper starts once');
@@ -986,7 +1095,7 @@ describe('routes: unread ledger and the menu-bar health field', () => {
         const off = await call(h.base, 'POST', ROUTES.settings, { body: { menubarEnabled: false } });
         assert.equal(off.status, 200);
         assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.enabled, false);
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        assert.equal(await waitFor(() => children[0].killed === true, 2000), true, 'the SIGTERM fallback fires after the quit grace');
         assert.equal(children[0].killed, true, 'turning the switch off kills the helper with SIGTERM');
         const on = await call(h.base, 'POST', ROUTES.settings, { body: { menubarEnabled: true } });
         assert.equal(on.status, 200);
@@ -1002,7 +1111,7 @@ describe('routes: unread ledger and the menu-bar health field', () => {
   });
 
   it('privacyMode flips the view written for the menu bar (titles blanked)', async () => {
-    const { readFile, mkdtemp, rm } = await import('node:fs/promises');
+    const { mkdtemp, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
     const home = await mkdtemp(join(tmpdir(), 'dsh-notify-privacy-view-'));
@@ -1012,12 +1121,11 @@ describe('routes: unread ledger and the menu-bar health field', () => {
       if (process.platform !== 'darwin') return;
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
       sessionEvent?.({ id: 'sess-priv', header: { id: 'sess-priv' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'apv', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      const before = JSON.parse(await readFile(join(home, 'dsh-notify', 'menubar-view.json'), 'utf8'));
+      const viewPath = join(home, 'dsh-notify', 'menubar-view.json');
+      const before = await waitForJsonFile(viewPath, (view) => view.count === 1, 'the approval reaches the written view');
       assert.equal(before.count, 1);
       await call(h.base, 'POST', ROUTES.settings, { body: { privacyMode: true } });
-      await new Promise((resolve) => setTimeout(resolve, 40));
-      const after = JSON.parse(await readFile(join(home, 'dsh-notify', 'menubar-view.json'), 'utf8'));
+      const after = await waitForJsonFile(viewPath, (view) => view.items?.[0]?.title === '', 'privacyMode blanks the view title');
       assert.equal(after.items[0].title, '', 'privacyMode blanks titles in the view');
       assert.equal(after.items[0].kind, 'approval');
     } finally {
@@ -1032,17 +1140,19 @@ describe('routes: unread ledger and the menu-bar health field', () => {
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
       const disposed = h.host.listeners.get('agent/disposed')?.[0];
       sessionEvent?.({ id: 'sess-x', header: { id: 'sess-x' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap6', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the pending approval reaches the ledger');
       disposed?.({ agent: { id: 'sess-x', session: { header: { id: 'sess-x' } } } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 0, 'agent/disposed drops the pending-only entry');
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0, 'no attached completed/failed: the settled pending entry is removed');
       // A completed notice attached while an approval is pending survives the settle.
       sessionEvent?.({ id: 'sess-y', header: { id: 'sess-y' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap7', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the pending approval reaches the ledger');
+      const seqBeforeCompleted = (await call(h.base, 'GET', ROUTES.health)).body.seq;
       sessionEvent?.({ id: 'sess-y', header: { id: 'sess-y' } }, { type: 'turn/end', seq: 2, time: 1, data: { turn: 1, reason: { kind: 'completed' } } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      // The completed outcome is attached when its notice is published (the seq moves).
+      await waitForHealth(h.base, (health) => health.seq > seqBeforeCompleted, 'the completed notice is published and attached');
       disposed?.({ agent: { id: 'sess-y', session: { header: { id: 'sess-y' } } } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the attached completed outcome keeps the entry after dispose');
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 'the attached completed outcome keeps the session unread');
       await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'w4', focused: true, activeSessionId: 'sess-y' } });
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0);
@@ -1067,13 +1177,13 @@ describe('routes: unread ledger clearing edge cases', () => {
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
       // Pending approval: the banner is still waiting; choosing to keep it keeps the session unread.
       sessionEvent?.({ id: 'sess-k', header: { id: 'sess-k' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'apk', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the pending approval reaches the ledger');
       await call(h.base, 'POST', ROUTES.settings, { body: { keepOnReturn: true } });
       await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'wk', focused: true, activeSessionId: 'sess-k' } });
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 'keepOnReturn keeps the pending entry unread');
       // A completed outcome is marked read as soon as the focused window reports the session.
       sessionEvent?.({ id: 'sess-k2', header: { id: 'sess-k2' } }, { type: 'turn/end', seq: 2, time: 1, data: { turn: 1, reason: { kind: 'completed' } } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 2, 'the completed notice reaches the ledger');
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 2);
       await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'wk', focused: true, activeSessionId: 'sess-k2' } });
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 'the finished outcome clears, the pending one stays');
@@ -1088,6 +1198,7 @@ describe('routes: unread ledger clearing edge cases', () => {
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
       await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: ['sess-mute'] } });
       sessionEvent?.({ id: 'sess-mute', header: { id: 'sess-mute' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'apm', toolName: 'bash' } });
+      // Negative wait: the assertion is that nothing was recorded, so it can only sleep.
       await new Promise((resolve) => setTimeout(resolve, 30));
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0, 'a muted session never reaches the ledger');
     } finally {
@@ -1100,7 +1211,7 @@ describe('routes: unread ledger clearing edge cases', () => {
     try {
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
       sessionEvent?.({ id: 'sess-u2', header: { id: 'sess-u2' } }, { type: 'turn/end', seq: 1, time: 1, data: { turn: 1, reason: { kind: 'completed' } } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the completed notice reaches the ledger');
       await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'wu', focused: false, activeSessionId: 'sess-u2' } });
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
     } finally {
@@ -1133,8 +1244,7 @@ describe('routes: desktop popups vs menu-bar badge are fully decoupled', () => {
 
       // A new notice while popups are off: the unread ledger still grows, the queue stays silent.
       sessionEvent?.({ id: 'sess-off', header: { id: 'sess-off' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap-off', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      const after = (await call(h.base, 'GET', ROUTES.health)).body;
+      const after = await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the approval reaches the ledger with popups off');
       assert.equal(after.menubar.unreadCount, 1, 'the ledger counts even with popups off');
       assert.equal(after.seq, before.seq, 'no stream event is published while the popup master switch is off');
       const poll = await call(h.base, 'GET', `${ROUTES.events}?after=${String(before.seq)}&timeout=0`);
@@ -1146,8 +1256,7 @@ describe('routes: desktop popups vs menu-bar badge are fully decoupled', () => {
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 're-enabling popups does not clear the ledger');
       const cursor = (await call(h.base, 'GET', ROUTES.health)).body.seq;
       sessionEvent?.({ id: 'sess-on', header: { id: 'sess-on' } }, { type: 'approval/asked', seq: 2, time: 2, data: { id: 'ap-on', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      const on = (await call(h.base, 'GET', ROUTES.health)).body;
+      const on = await waitForHealth(h.base, (health) => health.seq === cursor + 1, 'the popup queue publishes again once popups are on');
       assert.equal(on.seq, cursor + 1, 'the queue publishes again once popups are on');
       assert.equal(on.menubar.unreadCount, 2);
       await call(h.base, 'POST', ROUTES.settings, { body: { enabled: true, menubarEnabled: true } });
@@ -1161,7 +1270,7 @@ describe('routes: desktop popups vs menu-bar badge are fully decoupled', () => {
     try {
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
       sessionEvent?.({ id: 'sess-mb1', header: { id: 'sess-mb1' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap-mb1', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the pending approval reaches the ledger');
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
 
       const menubarOff = await call(h.base, 'POST', ROUTES.settings, { body: { menubarEnabled: false } });
@@ -1176,8 +1285,7 @@ describe('routes: desktop popups vs menu-bar badge are fully decoupled', () => {
 
       // A brand-new notice with the menu bar off still goes through the popup queue.
       sessionEvent?.({ id: 'sess-mb2', header: { id: 'sess-mb2' } }, { type: 'approval/asked', seq: 2, time: 2, data: { id: 'ap-mb2', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      const afterNew = (await call(h.base, 'GET', ROUTES.health)).body;
+      const afterNew = await waitForHealth(h.base, (health) => health.seq === seqBefore + 1, 'the popup queue still publishes with the menu bar off');
       assert.equal(afterNew.seq, seqBefore + 1, 'the popup queue still publishes with the menu bar off');
       assert.equal(afterNew.pendingCount, 2, 'the blocking notices still count as pending');
       assert.equal(afterNew.menubar.unreadCount, 0, 'the ledger accepts nothing while menubarEnabled is false');
@@ -1211,14 +1319,16 @@ describe('routes: desktop popups vs menu-bar badge are fully decoupled', () => {
     try {
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
       sessionEvent?.({ id: 'sess-tg', header: { id: 'sess-tg' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap-tg', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the pending approval reaches the ledger');
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
       const before = (await call(h.base, 'GET', ROUTES.health)).body;
       assert.equal(child?.stdout instanceof Readable, true, 'the helper child carries the stdout pipe the action protocol reads');
 
       // The helper reports the toggle action over stdout.
       child.stdout.push(`${JSON.stringify({ action: 'toggle-enabled' })}\n`);
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      // The stdout line travels readline -> handleAction -> settings write -> sync hook ->
+      // broadcast; wait for the persisted state instead of sleeping a fixed 60 ms.
+      await waitForSettings(h.base, (settings) => settings.enabled === false, 'the toggle-enabled action flips settings.enabled');
       const settings = (await call(h.base, 'GET', ROUTES.settings)).body;
       assert.equal(settings.enabled, false, 'the popup master switch flips');
       assert.equal(settings.menubarEnabled, true, 'the menu-bar switch is untouched by its own pause action');
@@ -1232,14 +1342,14 @@ describe('routes: desktop popups vs menu-bar badge are fully decoupled', () => {
       assert.equal(events[0].settings.enabled, false);
       // And a new notice while paused still counts in the ledger but never reaches the queue.
       sessionEvent?.({ id: 'sess-tg2', header: { id: 'sess-tg2' } }, { type: 'approval/asked', seq: 2, time: 2, data: { id: 'ap-tg2', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 2, 'the notice while paused reaches the ledger');
       const paused = (await call(h.base, 'GET', ROUTES.health)).body;
       assert.equal(paused.menubar.unreadCount, 2, 'the ledger keeps counting while popups are paused');
       assert.equal(paused.seq, health.seq, 'no popup event is published while paused');
 
       // Toggling back resumes the popups without clearing the ledger either.
       child.stdout.push(`${JSON.stringify({ action: 'toggle-enabled' })}\n`);
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await waitForSettings(h.base, (settings) => settings.enabled === true, 'the toggle-enabled action flips settings.enabled back');
       assert.equal((await call(h.base, 'GET', ROUTES.settings)).body.enabled, true);
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 2, 'resuming never clears the ledger');
       await call(h.base, 'POST', ROUTES.settings, { body: { enabled: true, menubarEnabled: true } });
@@ -1338,20 +1448,19 @@ describe('routes: deprecated keys and the new menu-bar fields over HTTP', () => 
 
   it('menubarLeftClick / menubarShowCount reach the view.json the helper reads', async () => {
     if (process.platform !== 'darwin') return;
-    const { readFile: readFileAsync, mkdtemp, rm } = await import('node:fs/promises');
+    const { mkdtemp, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const home = await mkdtemp(join(tmpdir(), 'dsh-notify-view-options-'));
     const spawnImpl = () => ({ killed: false, kill() {}, unref() {}, on() { return this; }, once() { return this; } });
     const h = await startRoutes({ dshHome: home, menubar: { spawnImpl, throttleMs: 0 } });
     try {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      const before = JSON.parse(await readFileAsync(join(home, 'dsh-notify', 'menubar-view.json'), 'utf8'));
+      const viewPath = join(home, 'dsh-notify', 'menubar-view.json');
+      const before = await waitForJsonFile(viewPath, (view) => view.leftClick === 'open-app', 'the helper starts with the default view');
       assert.equal(before.leftClick, 'open-app');
       assert.equal(before.showCount, true);
       const res = await call(h.base, 'POST', ROUTES.settings, { body: { menubarLeftClick: 'open-menu', menubarShowCount: false } });
       assert.equal(res.status, 200);
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      const after = JSON.parse(await readFileAsync(join(home, 'dsh-notify', 'menubar-view.json'), 'utf8'));
+      const after = await waitForJsonFile(viewPath, (view) => view.leftClick === 'open-menu' && view.showCount === false, 'the helper receives the left-click choice');
       assert.equal(after.leftClick, 'open-menu', 'the helper receives the left-click choice');
       assert.equal(after.showCount, false);
       assert.equal(after.countText, '', 'showCount=false blanks the count text the helper sets as the badge title');
@@ -1418,11 +1527,9 @@ describe('routes: POST /test writes the menu-bar ledger (plan B)', () => {
       const after = (await call(h.base, 'GET', ROUTES.health)).body;
       assert.equal(after.menubar.unreadCount, 1, 'the test notice is recorded as one unread session');
       if (process.platform === 'darwin') {
-        const { readFile } = await import('node:fs/promises');
         const { join: joinPath } = await import('node:path');
         const viewPath = joinPath(h.dshHome, 'dsh-notify', 'menubar-view.json');
-        await new Promise((resolve) => setTimeout(resolve, 60));
-        const view = JSON.parse(await readFile(viewPath, 'utf8'));
+        const view = await waitForJsonFile(viewPath, (parsed) => Array.isArray(parsed.items) && parsed.items.some((item) => item.sessionId === 'dsh-notify-test'), 'the test notice reaches the written view');
         const row = view.items.find((item) => item.sessionId === 'dsh-notify-test');
         assert.ok(row !== undefined, 'the view lists the test session');
         assert.equal(row.title, '测试通知', 'the localized test title comes from the locale');
@@ -1454,8 +1561,7 @@ describe('routes: POST /test writes the menu-bar ledger (plan B)', () => {
       const fired = await call(h.base, 'POST', ROUTES.test, { body: { kind: 'approval', withdrawAfterMs: 80 } });
       assert.equal(fired.status, 200);
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 'entered the ledger immediately');
-      await new Promise((resolve) => setTimeout(resolve, 180));
-      const after = (await call(h.base, 'GET', ROUTES.health)).body;
+      const after = await waitForHealth(h.base, (health) => health.menubar.unreadCount === 0, 'the withdraw timeout clears the test entry');
       assert.equal(after.menubar.unreadCount, 0, 'the withdraw timeout clears the test entry');
     } finally {
       await h.dispose();
@@ -1467,11 +1573,10 @@ describe('routes: POST /test writes the menu-bar ledger (plan B)', () => {
     try {
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
       sessionEvent?.({ id: 'sess-real', header: { id: 'sess-real' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap-real', toolName: 'bash' } });
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the real approval reaches the ledger');
       await call(h.base, 'POST', ROUTES.test, { body: { kind: 'approval', withdrawAfterMs: 60 } });
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 2);
-      await new Promise((resolve) => setTimeout(resolve, 160));
-      const after = (await call(h.base, 'GET', ROUTES.health)).body;
+      const after = await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the withdraw timeout clears only the test entry');
       assert.equal(after.menubar.unreadCount, 1, 'only the test entry expires; the real session stays unread');
     } finally {
       await h.dispose();

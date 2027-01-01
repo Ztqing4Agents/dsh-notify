@@ -66,10 +66,11 @@ test('bundle contract: no direct new Notification, no icon key, no DOM mutation 
   assert.ok(!/\bnew Notification\b/.test(bundle));
   assert.ok(!/(^|[^A-Za-z0-9_$-])icon\s*:/.test(bundle), 'no `icon:` key in the bundle');
   assert.ok(!/"icon"\s*:/.test(bundle));
-  // The only icon occurrences are the removed legacy slot guard and the data attribute.
+  // The only icon occurrences are the removed legacy slot guard, the data attribute and
+  // the user-facing English menu-bar copy (keys `settings.menubar.*` / `settings.summary.menubar*`).
   for (const m of bundle.matchAll(/\bicon\b/g)) {
-    const around = bundle.slice(Math.max(0, m.index - 30), m.index + 30);
-    assert.ok(/settings\.section\.icon|data-dsh-notify-icon/.test(around), `unexpected icon identifier: ${around}`);
+    const around = bundle.slice(Math.max(0, m.index - 70), m.index + 40);
+    assert.ok(/settings\.section\.icon|data-dsh-notify-icon|settings\.(?:menubar|summary\.menubar)/.test(around), `unexpected icon identifier: ${around}`);
   }
   for (const api of ['MutationObserver', 'querySelector', 'getElementById', 'innerHTML', 'dangerouslySetInnerHTML', 'setInterval', 'eval(']) {
     assert.ok(!bundle.includes(api), `bundle free of ${api}`);
@@ -170,19 +171,32 @@ test('primitives contract: the whitelist is the only exit and matches PRIMITIVE_
 });
 
 test('locale contract: zh and en carry identical keys, no empty values, aligned placeholders', () => {
-  const zhKeys = Object.keys(zh).sort();
-  const enKeys = Object.keys(en).sort();
+  // The plugin `meta` block is a nested object: flatten it to dotted keys (`meta.title`)
+  // so the key-set, non-empty and placeholder checks cover it like every flat key.
+  const flatten = (raw, prefix = '') => {
+    const out = {};
+    for (const [key, value] of Object.entries(raw)) {
+      const full = prefix === '' ? key : `${prefix}.${key}`;
+      if (typeof value === 'string') out[full] = value;
+      else if (value !== null && typeof value === 'object' && !Array.isArray(value)) Object.assign(out, flatten(value, full));
+    }
+    return out;
+  };
+  const zhFlat = flatten(zh);
+  const enFlat = flatten(en);
+  const zhKeys = Object.keys(zhFlat).sort();
+  const enKeys = Object.keys(enFlat).sort();
   assert.deepEqual(zhKeys, enKeys);
   assert.ok(zhKeys.length >= 80, `settings copy is present (${zhKeys.length} keys)`);
   for (const key of zhKeys) {
-    assert.equal(typeof zh[key], 'string');
-    assert.ok(zh[key].trim().length > 0);
-    assert.ok(en[key].trim().length > 0);
+    assert.equal(typeof zhFlat[key], 'string');
+    assert.ok(zhFlat[key].trim().length > 0);
+    assert.ok(enFlat[key].trim().length > 0);
     const ph = (s) => [...s.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]).sort().join(',');
-    assert.equal(ph(zh[key]), ph(en[key]), `placeholders of ${key}`);
+    assert.equal(ph(zhFlat[key]), ph(enFlat[key]), `placeholders of ${key}`);
   }
   for (const key of ['settings.card.desktop', 'settings.card.menubar', 'settings.card.rules', 'settings.summary.desktopOn', 'settings.enabled.label', 'settings.events.approval', 'settings.muted.empty', 'settings.toolbar.developer', 'settings.toolbar.reset', 'settings.toolbar.reset.confirm', 'settings.menu.mute', 'settings.menu.unmute', 'settings.diag.permission', 'settings.diag.connection', 'settings.diag.role', 'settings.diag.last']) {
-    assert.ok(key in zh && key in en, `required key ${key}`);
+    assert.ok(key in zhFlat && key in enFlat, `required key ${key}`);
   }
   assert.equal(zh['settings.card.desktop'], '桌面通知');
   assert.equal(en['settings.card.desktop'], 'Desktop notifications');

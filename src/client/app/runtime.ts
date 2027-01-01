@@ -41,6 +41,7 @@ import type {
   NotificationCtor,
   PermissionState,
   PollPhase,
+  PresenceReport,
   Settings,
   SettingsPatch,
   StreamEvent,
@@ -599,23 +600,31 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     }
   };
 
+  /**
+   * Send one presence report, always carrying the window's current locale so the Host can
+   * hot-sync the macOS menu bar copy. Failures only land in diagnostics.
+   *
+   * @param report - focus / active-session facts (locale is attached here).
+   */
+  const reportPresence = (report: PresenceReport): void => {
+    void api.reportPresence({ ...report, locale: localeTag }).then(
+      (response) => {
+        publishState();
+        return response;
+      },
+      (error: unknown) => {
+        if (!disposed) note(`presence-report-failed:${error instanceof ApiError ? error.code : 'network'}`);
+      },
+    );
+  };
+
   // ---------------------------------------------------------------- session watcher
   const watcher = createSessionWatcher({
     ctx,
     window: options.window,
     document: options.document,
     windowId,
-    reportPresence: (report) => {
-      void api.reportPresence(report).then(
-        (response) => {
-          publishState();
-          return response;
-        },
-        (error: unknown) => {
-          if (!disposed) note(`presence-report-failed:${error instanceof ApiError ? error.code : 'network'}`);
-        },
-      );
-    },
+    reportPresence,
     onSessionChange: (key) => {
       // Local path first: returning to the session that has an active notice closes it
       // immediately, without waiting for the Host round trip. The Host's /presence answer
@@ -655,11 +664,16 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   try {
     if (typeof ctx.locale?.subscribe === 'function') {
       const off = ctx.locale.subscribe(() => {
+        if (disposed) return;
         const next = detectLocale(hostLocale(ctx), navigatorLanguage(nav()));
         if (next !== localeTag) {
           localeTag = next;
           t = createI18n(next);
           notifyListeners();
+          // Hot-sync the macOS menu bar copy right away: repeat the last reported focus /
+          // session facts through the same presence path, now carrying the new locale.
+          const last = watcher.lastPresence;
+          if (last !== null) reportPresence({ windowId, focused: last.focused, activeSessionId: last.activeSessionId });
         }
       });
       if (typeof off === 'function') unsubscribeLocale = off;

@@ -782,20 +782,67 @@ test('runtime: presence reports are sent on start and on session/focus changes, 
   const host = makeHost();
   const env = await bootRuntime(host, { sessionKey: 'session-1', windowId: 'win-p' });
   await until(() => host.state.presence.length === 1, 2000, 'initial presence');
-  assert.deepEqual(host.state.presence[0], { windowId: 'win-p', focused: true, activeSessionId: 'session-1' });
+  assert.deepEqual(host.state.presence[0], { windowId: 'win-p', focused: true, activeSessionId: 'session-1', locale: 'en' });
   env.obs.setKey('session-2');
   env.obs.fire();
   await until(() => host.state.presence.length === 2, 2000, 'session switch presence');
-  assert.deepEqual(host.state.presence[1], { windowId: 'win-p', focused: true, activeSessionId: 'session-2' });
+  assert.deepEqual(host.state.presence[1], { windowId: 'win-p', focused: true, activeSessionId: 'session-2', locale: 'en' });
   env.doc.setFocused(false);
   env.win.fire('blur');
   await until(() => host.state.presence.length === 3, 2000, 'blur presence');
-  assert.deepEqual(host.state.presence[2], { windowId: 'win-p', focused: false, activeSessionId: 'session-2' });
+  assert.deepEqual(host.state.presence[2], { windowId: 'win-p', focused: false, activeSessionId: 'session-2', locale: 'en' });
   env.win.fire('blur'); // duplicate: no new report
   env.doc.fire('visibilitychange');
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(host.state.presence.length, 3);
   runtime_dispose(env);
+});
+
+test('runtime: a UI locale switch re-reports presence with the new locale so the Host hot-syncs the menu bar', async () => {
+  const host = makeHost();
+  let localeListener = null;
+  let activeLocale = 'en-US';
+  const ctx = {
+    uiSession: { adapter: { current: fakeObservable('session-1').observable } },
+    uiWorkspace: { openSession: () => {} },
+    locale: {
+      getLocale: () => ({ active: activeLocale }),
+      subscribe: (fn) => { localeListener = fn; return () => { localeListener = null; }; },
+    },
+  };
+  const hub = makeChannelHub();
+  const clock = fakeClock();
+  const runtime = createAppRuntime({
+    ctx,
+    fetch: host.fetch,
+    getNotificationCtor: () => spyNotification().SpyNotification,
+    navigator: { locks: null, language: 'en-US' },
+    Channel: hub.HubChannel,
+    window: fakeWindow(),
+    document: fakeDoc(true),
+    now: clock.now,
+    windowId: 'win-locale',
+    locale: 'en',
+  });
+  try {
+    await until(() => host.state.presence.length === 1, 2000, 'initial presence');
+    assert.deepEqual(host.state.presence[0], { windowId: 'win-locale', focused: true, activeSessionId: 'session-1', locale: 'en' });
+    activeLocale = 'zh-CN';
+    localeListener?.();
+    await until(() => host.state.presence.length === 2, 2000, 'locale-switch presence');
+    assert.deepEqual(
+      host.state.presence[1],
+      { windowId: 'win-locale', focused: true, activeSessionId: 'session-1', locale: 'zh' },
+      'the repeated report carries the last focus/session facts and the new locale',
+    );
+    assert.equal(runtime.getSnapshot().locale, 'zh');
+    // Repeating the same locale value does not send another report.
+    localeListener?.();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(host.state.presence.length, 2, 'no duplicate report when the locale did not change');
+  } finally {
+    runtime.dispose();
+  }
 });
 
 test('runtime: health/settings failures are recorded, the runtime still starts and serves nothing stale', async () => {
