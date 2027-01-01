@@ -34,7 +34,7 @@ export function DesktopNotifyCard(props: DesktopNotifyCardProps): ReactElement {
         labelId={labelId}
         hintId={`${idPrefix}-enabled-hint`}
         label={t('settings.enabled.label')}
-        hint={t(menubarVisible ? 'settings.enabled.hint' : 'settings.enabled.hintNoMenubar')}
+        hint={menubarVisible ? t('settings.enabled.hint') : t('settings.enabled.hintNoMenubar')}
       >
         <Switch
           label={t('settings.enabled.label')}

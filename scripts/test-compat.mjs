@@ -20,9 +20,10 @@
  *   H7  GET /settings -> schema-1 document with every default field (incl. events.burst);
  *   H8  the client entry was loaded by the host (window.__dshNotify ready) and the
  *       Notification options carry no icon key (with N1);
- *   H9  Plugins -> `@ztqing4agents/dsh-notify` -> Settings renders completely: three
- *       bordered cards (desktop notifications, macOS menu bar, alert rules) plus the
- *       bottom toolbar (developer switch, restore defaults); the developer panel is
+ *   H9  Plugins -> `@ztqing4agents/dsh-notify` -> Settings renders completely: four
+ *       bordered cards (desktop notifications, menu bar on macOS, alert rules, developer
+ *       mode; only alert rules keeps an h3 title, the switch-headed cards are labelled by
+ *       their first-row switch) plus the restore-defaults footer; the developer panel is
  *       collapsed by default and expands to the 3 test buttons + 5 diagnostics rows; the
  *       global Settings dialog sidebar no longer lists a dsh-notify section;
  *   H10 toggling the master switch and privacy mode persists through POST /settings,
@@ -801,7 +802,7 @@ try {
       if (!section) return { found: false, open: ${JSON.stringify(open1)} };
       const visible = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden'; };
       const switches = [...section.querySelectorAll('[role="switch"]')].map((el) => ({ label: el.getAttribute('aria-label'), checked: el.getAttribute('aria-checked'), visible: visible(el) }));
-      const cards = [...section.querySelectorAll('[data-dsh-notify-card]')].map((el) => ({ card: el.getAttribute('data-dsh-notify-card'), title: (el.querySelector('.ntf_cardTitle')?.innerText || '').trim(), visible: visible(el) }));
+      const cards = [...section.querySelectorAll('[data-dsh-notify-card]')].map((el) => ({ card: el.getAttribute('data-dsh-notify-card'), title: (el.querySelector('.ntf_cardTitle')?.innerText || el.querySelector('.ntf_label')?.innerText || '').trim(), hasHeading: el.querySelector('.ntf_cardTitle') !== null, visible: visible(el) }));
       const cardTitles = [...section.querySelectorAll('.ntf_cardTitle')].map((el) => (el.innerText || '').trim());
       const tabs = [...section.querySelectorAll('[role="tab"]')].map((el) => ({ text: (el.innerText || '').trim(), selected: el.getAttribute('aria-selected'), visible: visible(el) }));
       const tablists = [...section.querySelectorAll('[role="tablist"]')].map((el) => ({ label: el.getAttribute('aria-label'), visible: visible(el) }));
@@ -827,23 +828,26 @@ try {
     })()`);
     verbose('H9 facts', JSON.stringify(facts));
     const labels = (facts.switches ?? []).map((s) => s.label);
-    const expectZh = labels.includes('启用桌面通知');
-    const requiredLabels = ['启用桌面通知', '启用菜单栏未读角标', '审批请求', '需要回复或选择', '任务完成', '执行失败', '隐私模式', '忽略子代理消息', '开发者与诊断'];
-    const enLabels = ['Enable desktop notifications', 'Enable menu-bar unread badge', 'Approval requests', 'Reply or choice needed', 'Task completed', 'Task failed', 'Privacy mode', 'Ignore subagent messages', 'Developer and diagnostics'];
+    const expectZh = labels.includes('桌面通知');
+    const requiredLabels = ['桌面通知', '菜单栏', '审批请求', '需要回复或选择', '回复完成', '任务中断', '隐私模式', '忽略子代理提醒', '开发者模式'];
+    const enLabels = ['Desktop notifications', 'Menu bar', 'Approval requests', 'Reply or choice needed', 'Reply ready', 'Task interrupted', 'Privacy mode', 'Ignore subagent alerts', 'Developer mode'];
     const switchesOk = facts.switches?.length >= 9 && facts.switches.every((s) => typeof s.label === 'string' && s.label.trim() !== '' && (s.checked === 'true' || s.checked === 'false') && s.visible)
       && (expectZh ? requiredLabels.every((l) => labels.includes(l)) : enLabels.every((l) => labels.includes(l)));
     check('H9.1', open1.ok === true && facts.found === true && facts.detailFound === true && facts.visible === true && open1.globalSidebar?.dialogFound === true && open1.globalSidebar?.hasDshNotify === false, 'Plugins -> @ztqing4agents/dsh-notify -> Settings is mounted and visible, and the global Settings dialog sidebar has no dsh-notify section', `plugins=${String(open1.pluginsClicked)} row=${String(open1.rowClicked)} tab=${String(open1.tabClicked)} globalSidebar=${JSON.stringify(open1.globalSidebar?.labels)}`);
     check('H9.2', switchesOk, 'every settings switch renders visibly with aria-label + aria-checked (desktop, menu bar, four events, privacy, subagent, developer)', `count=${String(facts.switches?.length)} labels=[${labels.join(' | ')}]`);
-    const requiredCards = expectZh ? ['桌面通知', 'macOS 菜单栏', '提醒规则'] : ['Desktop notifications', 'macOS menu bar', 'Alert rules'];
+    const requiredCards = expectZh ? ['桌面通知', '菜单栏', '提醒规则'] : ['Desktop notifications', 'Menu bar', 'Alert rules'];
+    const requiredHeading = expectZh ? '提醒规则' : 'Alert rules';
     const cardKeys = (facts.cards ?? []).map((c) => c.card);
-    const cardsOk = facts.cards?.length >= 2 && facts.cards.every((c) => c.visible === true && typeof c.title === 'string' && c.title !== '') && cardKeys.includes('desktop') && cardKeys.includes('rules') && requiredCards.every((t) => facts.cardTitles?.includes(t));
-    check('H9.3', cardsOk, 'the page renders as bordered cards (desktop notifications, alert rules, and the macOS menu-bar card on macOS) instead of groups/tabs', `cards=${JSON.stringify((facts.cards ?? []).map((c) => [c.card, c.title, c.visible]))}`);
+    const cardHeads = (facts.cards ?? []).map((c) => c.title);
+    const headingCards = (facts.cards ?? []).filter((c) => c.hasHeading === true).map((c) => c.card);
+    const cardsOk = facts.cards?.length >= 3 && facts.cards.every((c) => c.visible === true && typeof c.title === 'string' && c.title !== '') && cardKeys.includes('desktop') && cardKeys.includes('rules') && cardKeys.includes('developer') && requiredCards.every((t) => cardHeads.includes(t)) && headingCards.join(',') === 'rules' && facts.cardTitles?.length === 1 && facts.cardTitles[0] === requiredHeading;
+    check('H9.3', cardsOk, 'the page renders as bordered cards (desktop notifications, menu bar on macOS, alert rules, developer mode) instead of groups/tabs; only alert rules keeps an h3 title and the switch-headed cards are labelled by their first-row switch', `cards=${JSON.stringify((facts.cards ?? []).map((c) => [c.card, c.title, c.hasHeading, c.visible]))} headings=${JSON.stringify(facts.cardTitles)}`);
     // Idle threshold is a preset SegmentedControl now (four segments), never a number input.
     const idleTabs = (facts.tabs ?? []).filter((t) => ['关闭', '1 分钟', '3 分钟', '5 分钟', 'Off', '1 minute', '3 minutes', '5 minutes'].includes(t.text));
     const tabsOk = facts.idleInputs === 0 && facts.textInputs === 0 && idleTabs.length === 4 && idleTabs.every((t) => t.visible === true) && idleTabs.some((t) => t.selected === 'true');
     check('H9.4', tabsOk, 'the idle threshold renders as a four-segment preset control, and no free-text/number input remains (no manual session id entry)', `idleTabs=${JSON.stringify(idleTabs.map((t) => [t.text, t.selected]))} numberInputs=${String(facts.idleInputs)} textInputs=${String(facts.textInputs)}`);
     const toolbarOk = facts.toolbar?.exists === true && facts.toolbar.visible === true && facts.reset?.exists === true && facts.reset.visible === true && facts.reset.disabled === true && facts.mutedFound === true;
-    check('H9.5', toolbarOk, 'the bottom toolbar renders outside the cards (developer switch + a disabled restore-defaults button on defaults) and the muted-session list is present', `toolbar=${JSON.stringify(facts.toolbar)} reset=${JSON.stringify(facts.reset)} muted=${String(facts.mutedFound)}`);
+    check('H9.5', toolbarOk, 'the developer card (data-dsh-notify-toolbar) and the disabled restore-defaults footer button render on defaults, and the muted-session list is present', `toolbar=${JSON.stringify(facts.toolbar)} reset=${JSON.stringify(facts.reset)} muted=${String(facts.mutedFound)}`);
     // Developer panel is collapsed by default.
     const collapsedOk = facts.developer === false && facts.tests?.length === 0 && facts.diagFields?.length === 0;
     check('H9.6', collapsedOk, 'the developer panel is collapsed by default (no test buttons / diagnostics rows in the DOM until the switch is flipped)', `developer=${String(facts.developer)} tests=${JSON.stringify(facts.tests)} diag=${JSON.stringify(facts.diagFields)}`);
@@ -856,7 +860,7 @@ try {
     const swInfo = await page2.evaluate(`(() => {
       const section = document.querySelector('[data-dsh-notify-settings]');
       const sw = [...section.querySelectorAll('[role="switch"]')];
-      const enabled = sw.find((el) => /启用桌面通知|Enable desktop notifications/.test(el.getAttribute('aria-label') || ''));
+      const enabled = sw.find((el) => /^(桌面通知|Desktop notifications)$/.test(el.getAttribute('aria-label') || ''));
       const privacy = sw.find((el) => /隐私模式|Privacy mode/.test(el.getAttribute('aria-label') || ''));
       if (!enabled || !privacy) return null;
       return { enabledLabel: enabled.getAttribute('aria-label'), enabledChecked: enabled.getAttribute('aria-checked'), privacyLabel: privacy.getAttribute('aria-label'), privacyChecked: privacy.getAttribute('aria-checked') };
@@ -869,7 +873,7 @@ try {
       await sleep(120);
       return true;
     };
-    const clickedEnabled = await clickSwitch('^(启用桌面通知|Enable desktop notifications)$');
+    const clickedEnabled = await clickSwitch('^(桌面通知|Desktop notifications)$');
     const savedOff = await waitServerSettings(port, origin, (b) => b.enabled === false);
     const clickedPrivacy = await clickSwitch('^(隐私模式|Privacy mode)$');
     const savedPrivacy = await waitServerSettings(port, origin, (b) => b.enabled === false && b.privacyMode === true);
@@ -952,10 +956,10 @@ try {
 
     // Reopen the plugin detail Settings tab after the reload: both switches still show the persisted state.
     const open2 = await openNotificationsSettings(page2);
-    const persisted = await readJson(page2, `(() => { const sw = [...document.querySelectorAll('[data-dsh-notify-settings] [role="switch"]')]; const pick = (re) => { const el = sw.find((x) => re.test(x.getAttribute('aria-label') || '')); return el ? el.getAttribute('aria-checked') : null; }; return { enabled: pick(/^(启用桌面通知|Enable desktop notifications)$/), privacy: pick(/^(隐私模式|Privacy mode)$/) }; })()`);
+    const persisted = await readJson(page2, `(() => { const sw = [...document.querySelectorAll('[data-dsh-notify-settings] [role="switch"]')]; const pick = (re) => { const el = sw.find((x) => re.test(x.getAttribute('aria-label') || '')); return el ? el.getAttribute('aria-checked') : null; }; return { enabled: pick(/^(桌面通知|Desktop notifications)$/), privacy: pick(/^(隐私模式|Privacy mode)$/) }; })()`);
     check('H10.7', open2.ok === true && persisted.enabled === 'false' && persisted.privacy === 'true', 'after the reload, re-opening the plugin detail Settings tab shows the persisted switch states (master off, privacy on)', `opened=${String(open2.ok)} enabled=${String(persisted.enabled)} privacy=${String(persisted.privacy)}`);
     // Turn the master switch back on so the diagnostics stay meaningful for the dark/narrow checks.
-    const reenabled = await clickSwitch('^(启用桌面通知|Enable desktop notifications)$');
+    const reenabled = await clickSwitch('^(桌面通知|Desktop notifications)$');
     await waitServerSettings(port, origin, (b) => b.enabled === true && b.privacyMode === true);
     verbose('H10 re-enable', String(reenabled));
   }
@@ -1038,7 +1042,7 @@ try {
       const panel = document.querySelector('[data-plugin-panel]');
       const section = document.querySelector('[data-dsh-notify-settings]');
       if (!panel || !section) return { found: false, vw };
-      const sel = '[role="switch"], [role="tab"], input, [data-dsh-notify-test], [data-dsh-notify-reset], button, .ntf_card, .ntf_cardTitle, .ntf_row, .ntf_toolbar, .ntf_mutedItem, .ntf_mutedList, .ntf_actions, .ntf_diagValue';
+      const sel = '[role="switch"], [role="tab"], input, [data-dsh-notify-test], [data-dsh-notify-reset], button, .ntf_card, .ntf_cardTitle, .ntf_row, .ntf_footer, .ntf_mutedItem, .ntf_mutedList, .ntf_actions, .ntf_diagValue';
       const els = [...section.querySelectorAll(sel)];
       const clipped = [];
       let maxRight = 0;

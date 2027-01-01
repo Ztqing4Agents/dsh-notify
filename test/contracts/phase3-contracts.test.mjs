@@ -339,6 +339,59 @@ test('red-line contract: client sources carry no CJK, no any, no eval, no DOM pa
   assert.ok(styles.includes("STYLE_ID = 'dsh-notify/client.css'"));
 });
 
+test('cleanup contract: retired client helpers are gone, the platform hints stay statically referenced and the verification scripts match the final copy', () => {
+  // Dead code: the removed runtime helper names appear nowhere in the shipped tree, tests,
+  // scripts or docs. The needles are built at runtime so this test does not match itself.
+  const retired = ['active' + 'Runtime', 'create' + 'Runtime'];
+  const files = list('.', /\.(?:js|mjs|cjs|ts|tsx|json|md|yml|yaml)$/);
+  assert.ok(files.length > 100, `the repository scan sees the source tree (${files.length} files)`);
+  for (const name of retired) {
+    const hits = files.filter((rel) => readFileSync(join(ROOT, rel), 'utf8').includes(name));
+    assert.deepEqual(hits, [], `${name} has no remaining reference`);
+  }
+  // validate.ts keeps the two helpers internal; isVersionAboveSupported stays exported.
+  const validateSource = readFileSync(join(ROOT, 'src/client/shared/validate.ts'), 'utf8');
+  for (const fn of ['isNoticeKind', 'compareVersions']) {
+    assert.equal(validateSource.includes(`export function ${fn}`), false, `${fn} is no longer exported`);
+    assert.ok(validateSource.includes(`function ${fn}(`), `${fn} is still defined for internal callers`);
+  }
+  assert.ok(validateSource.includes('export function isVersionAboveSupported'), 'isVersionAboveSupported stays exported');
+  // The three platform subtitles pick their key with two literal t() calls each, so the
+  // check:i18n static scan sees all six keys again.
+  const hintKeys = [
+    'settings.enabled.hint',
+    'settings.enabled.hintNoMenubar',
+    'settings.rules.privacy.hint',
+    'settings.rules.privacy.hintNoMenubar',
+    'settings.rules.subagent.hint',
+    'settings.rules.subagent.hintNoMenubar',
+  ];
+  const referenced = new Set();
+  for (const rel of list('src/client', /\.(?:ts|tsx)$/)) {
+    const code = readFileSync(join(ROOT, rel), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|[^:'"`])\/\/[^\n]*/g, '$1');
+    assert.equal(code.includes('t(menubarVisible ?'), false, `${rel} selects the hint with literal t() calls`);
+    for (const match of code.matchAll(/\bt\(\s*['"]([^'"]+)['"]/g)) referenced.add(match[1]);
+  }
+  for (const key of hintKeys) assert.ok(referenced.has(key), `${key} is statically referenced through a t('...') literal`);
+  // The verification scripts follow the final v0.2.2 copy and card structure.
+  const compat = readFileSync(join(ROOT, 'scripts', 'test-compat.mjs'), 'utf8');
+  const retiredCopy = [
+    '启用桌面通知', '启用菜单栏未读角标', '任务完成', '执行失败', '忽略子代理消息', '开发者与诊断', '.ntf_toolbar', 'macOS 菜单栏',
+    'Enable desktop notifications', 'Enable menu-bar unread badge', 'Task completed', 'Task failed', 'Ignore subagent messages', 'Developer and diagnostics', 'macOS menu bar',
+  ];
+  for (const phrase of retiredCopy) assert.equal(compat.includes(phrase), false, `test-compat no longer says ${phrase}`);
+  for (const phrase of ['桌面通知', '菜单栏', '回复完成', '任务中断', '忽略子代理提醒', '开发者模式', '.ntf_footer']) {
+    assert.ok(compat.includes(phrase), `test-compat uses ${phrase}`);
+  }
+  const phase4 = readFileSync(join(ROOT, 'scripts', 'verify-phase4.mjs'), 'utf8');
+  assert.ok(phase4.includes('/开发者模式|Developer mode/'), 'verify-phase4 finds the developer switch by its final label');
+  assert.equal(phase4.includes('开发者与诊断'), false, 'verify-phase4 no longer says 开发者与诊断');
+  // B3 probes the UI language through the only card heading left on the page (alert rules).
+  assert.ok(phase4.includes("cardTitles ?? []).includes('提醒规则')"), 'verify-phase4 B3 probes the language through the rules card heading');
+});
+
 test('compat projections exist: settings page hooks for H9–H12', () => {
   // The stable attributes the real-host compat suite asserts against.
   for (const attr of ['data-dsh-notify-settings', 'data-dsh-notify-card', 'data-dsh-notify-row', 'data-dsh-notify-banner', 'data-dsh-notify-toolbar', 'data-dsh-notify-developer', 'data-dsh-notify-test', 'data-dsh-notify-diag', 'data-dsh-notify-diag-field', 'data-dsh-notify-muted-list', 'data-dsh-notify-muted-item', 'data-dsh-notify-muted-clear', 'data-dsh-notify-reset']) {

@@ -1273,6 +1273,18 @@ test('validate: asStreamEvent accepts a well-formed focus event and drops a malf
   assert.deepEqual(payload.events[0], { seq: 1, time: 10, kind: 'focus', sessionId: 'sess-a' });
 });
 
+test('validate: a show event with an unknown notice kind is dropped while a valid kind survives', () => {
+  // isNoticeKind is no longer exported; its behaviour still guards asShowEvent internally.
+  const show = { seq: 1, time: 10, kind: 'show', key: 'k', sessionId: 'sess-a', notice: 'approval', tag: 't' };
+  const valid = normalizeStreamPayload({ bootId: 'b', seq: 3, pendingCount: 0, events: [show] });
+  assert.ok(valid !== null);
+  assert.equal(valid.events.length, 1, 'a known notice kind survives normalization');
+  assert.equal(valid.events[0].notice, 'approval');
+  const bogus = normalizeStreamPayload({ bootId: 'b', seq: 3, pendingCount: 0, events: [{ ...show, notice: 'bogus' }] });
+  assert.ok(bogus !== null);
+  assert.equal(bogus.events.length, 0, 'an unknown notice kind is dropped');
+});
+
 test('validate: normalizeHealth reads the optional menubar block and ignores a malformed one', () => {
   const base = { ok: true, version: '0.1.0', platform: 'darwin', desktop: true, bootId: 'b', seq: 1, pendingCount: 0, faults: [] };
   const withMenubar = normalizeHealth({ ...base, menubar: { supported: true, enabled: true, active: true, unreadCount: 2 } });

@@ -64,7 +64,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Whether a value is a supported notice kind. */
-export function isNoticeKind(value: unknown): value is NoticeKind {
+function isNoticeKind(value: unknown): value is NoticeKind {
   return typeof value === 'string' && (NOTICE_KINDS as readonly string[]).includes(value);
 }
 
@@ -317,7 +317,7 @@ function compareIdentifiers(a: string, b: string): number {
  * @param b - second version.
  * @returns negative when a < b, 0 when equal, positive when a > b.
  */
-export function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
+function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
   for (let index = 0; index < 3; index += 1) {
     const av = a.core[index] ?? 0;
     const bv = b.core[index] ?? 0;

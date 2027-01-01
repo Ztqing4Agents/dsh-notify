@@ -15,7 +15,6 @@
  * primitives package are external to the bundle and resolved by the host module loader.
  */
 import { createAppRuntime, runtimeHolder } from './runtime.ts';
-import type { AppRuntime } from './runtime.ts';
 import type { Disposer, HostCtxLike } from '../shared/types.ts';
 import { injectStyles } from '../host-shell/styles.ts';
 import { SettingsConfigView } from '../domains/settings/SettingsSection.tsx';
@@ -43,21 +42,6 @@ export const SESSION_MUTE_ITEM_ID = 'dsh-notify:session-mute';
 
 /** Order of the mute row among the Legacy external session menu items. */
 export const SESSION_MUTE_ITEM_ORDER = 500;
-
-/** The runtime of the last successful `apply` (kept for effect cleanup). */
-let activeRuntime: AppRuntime | null = null;
-
-/**
- * Build a runtime without mounting any seat or style. Exported for the SSR tests
- * (components take it as the `runtime` prop) and for diagnostics; production always
- * goes through `apply`.
- *
- * @param ctx - host client plugin context (possibly an empty object).
- * @returns the runtime handle.
- */
-export function createRuntime(ctx: HostCtxLike = {}): AppRuntime {
-  return createAppRuntime({ ctx });
-}
 
 /**
  * Register the native UI seats through the host slot service. Each seat is
@@ -106,7 +90,6 @@ function registerSeats(ctx: HostCtxLike): Disposer[] {
  */
 export function apply(ctx: HostCtxLike): void {
   const runtime = createAppRuntime({ ctx });
-  activeRuntime = runtime;
   runtimeHolder.current = runtime;
   const removeStyles = injectStyles();
   let seatDisposers: Disposer[] = [];
@@ -126,7 +109,6 @@ export function apply(ctx: HostCtxLike): void {
           }
         }
         removeStyles();
-        if (activeRuntime === runtime) activeRuntime = null;
         if (runtimeHolder.current === runtime) runtimeHolder.current = null;
         runtime.dispose();
       }, 'dsh-notify: runtime');

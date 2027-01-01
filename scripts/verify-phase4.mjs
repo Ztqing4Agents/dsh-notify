@@ -427,8 +427,8 @@ async function closeSettings(page) {
 }
 
 /**
- * Expand the developer panel (the diagnostics rows sit behind the "developer and
- * diagnostics" switch, collapsed by default).
+ * Expand the developer panel (the diagnostics rows sit behind the "developer mode"
+ * switch, collapsed by default).
  * @param {object} page - CDP page controller.
  * @returns {Promise<boolean>} whether the panel is open.
  */
@@ -438,7 +438,7 @@ async function openDeveloperPanel(page) {
   const clicked = await page.evaluate(`(() => {
     const section = document.querySelector('[data-dsh-notify-settings]');
     if (!section) return false;
-    const sw = [...section.querySelectorAll('[role="switch"]')].find((el) => /开发者与诊断|Developer and diagnostics/.test(el.getAttribute('aria-label') || ''));
+    const sw = [...section.querySelectorAll('[role="switch"]')].find((el) => /开发者模式|Developer mode/.test(el.getAttribute('aria-label') || ''));
     if (!sw) return false;
     sw.click();
     return true;
@@ -637,7 +637,7 @@ try {
 
     const opened = await openNotificationsSettings(pageB);
     const facts = await readDiagFacts(pageB);
-    const zh = (facts.cardTitles ?? []).includes('桌面通知');
+    const zh = (facts.cardTitles ?? []).includes('提醒规则');
     const deniedCopy = facts.permission?.text === (zh ? '未授权' : 'Not authorized');
     const bannerCopy = facts.denied !== null && (facts.denied.text.includes('通知权限') || facts.denied.text.includes('Notification permission'));
     check('B3', opened.ok === true && facts.found === true && facts.permission?.visible === true && deniedCopy && bannerCopy && facts.compat === null,

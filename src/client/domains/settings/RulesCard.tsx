@@ -93,7 +93,7 @@ export function RulesCard(props: RulesCardProps): ReactElement {
         labelId={`${idPrefix}-privacy`}
         hintId={`${idPrefix}-privacy-hint`}
         label={t('settings.rules.privacy.label')}
-        hint={t(menubarVisible ? 'settings.rules.privacy.hint' : 'settings.rules.privacy.hintNoMenubar')}
+        hint={menubarVisible ? t('settings.rules.privacy.hint') : t('settings.rules.privacy.hintNoMenubar')}
       >
         <Switch
           label={t('settings.rules.privacy.label')}
@@ -108,7 +108,7 @@ export function RulesCard(props: RulesCardProps): ReactElement {
         labelId={`${idPrefix}-subagent`}
         hintId={`${idPrefix}-subagent-hint`}
         label={t('settings.rules.subagent.label')}
-        hint={t(menubarVisible ? 'settings.rules.subagent.hint' : 'settings.rules.subagent.hintNoMenubar')}
+        hint={menubarVisible ? t('settings.rules.subagent.hint') : t('settings.rules.subagent.hintNoMenubar')}
       >
         <Switch
           label={t('settings.rules.subagent.label')}
