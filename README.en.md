@@ -34,17 +34,18 @@ Native desktop notifications and macOS menu bar unread badge for DeepSeek Harnes
 | Reply ready | A turn ends normally, or a long-running task completes | Session title and a snippet of the last reply (when available) |
 | Task interrupted | A turn ends with an error, max tokens or blocked, or a long-running task is blocked | Error message or blocking reason |
 
-Within a 2-second window, consecutive completions fold into one "N background tasks completed" summary; approval, choice, input and task interrupted notices are never delayed or folded.
+Consecutive completions within a short window fold into one "N background tasks completed" summary; approval, choice, input and task interrupted notices are never delayed or folded.
 
 ### Settings and mute
 
 Open **Plugins → Native Notifications → Settings**:
+
 ![Plugin detail page Settings tab](https://raw.githubusercontent.com/Ztqing4Agents/dsh-notify/main/docs/assets/settings-page.png)
 
-- **Desktop notifications**: the master switch (off stops popups without affecting the menu bar) and foreground idle reminders (Off / 1 / 3 / 5 minutes; a blurred window always counts as away).
-- **Menu bar (macOS only)**: the master switch, the left-click action (raise the app or open the menu) and whether to show the unread count.
+- **Desktop notifications**: the master switch (off stops popups without affecting the menu bar) and foreground idle reminders (configurable idle threshold; a blurred window always counts as away).
+- **Menu bar (macOS only)**: controls the menu bar icon switch, the left-click action and the unread count (see "macOS menu bar" below).
 - **Alert rules**: the four trigger switches ("reply or choice needed" controls both choice and input), privacy mode, ignoring subagent alerts and managing muted sessions; reply ready notices by default appear only when the window is blurred or idle.
-- **Developer mode and Restore defaults**: collapsed by default; expanded it offers one-click tests (approval / reply ready / task interrupted) and runtime diagnostics; Restore defaults asks for a second confirmation and resets only preference switches, keeping muted sessions.
+- **Developer mode and Restore defaults**: collapsed by default; expanded it offers one-click tests and runtime diagnostics; Restore defaults asks for a second confirmation and resets only preference switches, keeping muted sessions.
 - **Session context-menu mute**: mute or unmute directly from a sidebar session's context menu; the state is shared across windows.
 
 ### macOS menu bar
@@ -56,23 +57,31 @@ Left click raises the main window by default (including one hidden by the red cl
 
 | Item | Value |
 | --- | --- |
-| Supported host range | `>=0.4.0-0 <0.5.0-0` |
-| Verified hosts | `0.4.0-rc.1` and `0.4.1-alpha.2` (macOS arm64) |
+| Supported host range | DeepSeek Harness 0.4.x (`>=0.4.0-0 <0.5.0-0`) |
 | Platforms | macOS Desktop verified on real hardware (including menu bar unread and click-to-raise); Windows / Linux support system notifications (Windows Desktop supports click-to-raise) |
-| Runtime dependencies | No third-party runtime dependencies |
 
-- Settings are stored on this machine only, with no telemetry and no external network access; network requests accept loopback connections only and reject cross-site or proxied requests.
+- All settings and communication stay on this machine, with no external network access and no telemetry.
 - Notification bodies come from session titles and a plain-text snippet of the last reply, and are empty in privacy mode; notification permission is managed by the operating system.
 
 <details><summary>More behavior and boundaries</summary>
 
 - **Clicking a notification**: focuses the window and opens the matching session; when the main window is minimized or hidden, macOS and Windows Desktop raise it again, while Linux focuses the window directly.
 - **Permission not granted**: the plugin neither throws nor retries; diagnostics show "Not authorized" with the reason, everything else keeps working, and delivery resumes once notifications are allowed again.
+
 </details>
 
 ## Local development
 
-Run `npm install`, `npm run build`, `npm test` and `npm pack` in the repository root, then pick this repository or the generated `.tgz` in DSH Desktop's "Add plugin" dialog and restart. Full commands and gates: [AGENTS.md](AGENTS.md); contracts: [architecture.md](docs/contracts/architecture.md); host findings: [host-baseline-notes.md](docs/reference/host-baseline-notes.md).
+Run in the repository root:
+
+```bash
+npm install
+npm run build
+npm test
+npm pack
+```
+
+Then pick this repository or the generated `.tgz` in DSH Desktop's "Add plugin" dialog and restart; rebuild and restart after editing the source. Full commands and gates: [AGENTS.md](AGENTS.md); contracts: [architecture.md](docs/contracts/architecture.md); host findings: [host-baseline-notes.md](docs/reference/host-baseline-notes.md).
 
 ## Related projects
 
