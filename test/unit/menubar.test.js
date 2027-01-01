@@ -132,7 +132,7 @@ function memoryFs(initial = {}) {
 
 /**
  * Build a controller over a temp DSH home with an unread ledger and a queue.
- * @param {{platform?: string, enabled?: boolean, masterEnabled?: boolean, privacyMode?: boolean, locale?: string}} [opts] - options.
+ * @param {{platform?: string, enabled?: boolean, masterEnabled?: boolean, privacyMode?: boolean, locale?: string, leftClick?: 'open-app'|'open-menu', showCount?: boolean}} [opts] - options.
  */
 async function fixture(opts = {}) {
   const home = await mkdtemp(join(tmpdir(), 'dsh-notify-menubar-'));
@@ -161,6 +161,8 @@ async function fixture(opts = {}) {
     masterEnabled: opts.masterEnabled ?? true,
     privacyMode: opts.privacyMode ?? false,
     locale: opts.locale ?? 'zh',
+    ...(opts.leftClick !== undefined ? { leftClick: opts.leftClick } : {}),
+    ...(opts.showCount !== undefined ? { showCount: opts.showCount } : {}),
     pid: 777,
     spawnImpl: spawn.spawnImpl,
     unreadLedger: ledger,
@@ -795,5 +797,226 @@ describe('menubar: extra edge cases (QA)', () => {
       controller.dispose();
       await rm(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe('menubar: leftClick and showCount options (view builder + controller)', () => {
+  it('buildMenubarView defaults leftClick to open-app and showCount to true', () => {
+    const view = buildMenubarView({ count: 2, items: [] }, { privacyMode: false, locale: 'zh', enabled: true, now: () => 1 });
+    assert.equal(view.leftClick, 'open-app');
+    assert.equal(view.showCount, true);
+    assert.equal(view.countText, ' 2');
+  });
+
+  it('buildMenubarView honours both leftClick values and any other value falls back to open-app', () => {
+    const openMenu = buildMenubarView({ count: 1, items: [] }, { privacyMode: false, locale: 'zh', enabled: true, leftClick: 'open-menu', now: () => 1 });
+    assert.equal(openMenu.leftClick, 'open-menu');
+    const openApp = buildMenubarView({ count: 1, items: [] }, { privacyMode: false, locale: 'zh', enabled: true, leftClick: 'open-app', now: () => 1 });
+    assert.equal(openApp.leftClick, 'open-app');
+    for (const bad of ['open-settings', '', undefined, null, 42, 'OPEN-MENU']) {
+      const view = buildMenubarView({ count: 1, items: [] }, { privacyMode: false, locale: 'zh', enabled: true, leftClick: bad, now: () => 1 });
+      assert.equal(view.leftClick, 'open-app', `leftClick ${String(bad)} falls back to open-app`);
+    }
+  });
+
+  it('showCount=false blanks countText while count, statusKey and canMarkAll stay intact', () => {
+    for (const [count, expectedCountText] of [[0, ''], [1, ' 1'], [5, ' 5'], [99, ' 99'], [100, ' 99+']]) {
+      const shown = buildMenubarView({ count, items: [] }, { privacyMode: false, locale: 'zh', enabled: true, showCount: true, now: () => 1 });
+      assert.equal(shown.countText, expectedCountText, `count ${String(count)} with showCount=true`);
+      const hidden = buildMenubarView({ count, items: [] }, { privacyMode: false, locale: 'zh', enabled: true, showCount: false, now: () => 1 });
+      assert.equal(hidden.countText, '', `count ${String(count)} with showCount=false`);
+      assert.equal(hidden.count, count, 'the numeric count is preserved for the menu');
+      assert.equal(hidden.showCount, false);
+      assert.equal(hidden.canMarkAll, count > 0, 'canMarkAll is still driven by count > 0');
+      assert.equal(hidden.statusKey, count === 0 ? 'none' : count === 1 ? 'some' : 'many');
+    }
+  });
+
+  it('paused reflects enabled===false and the view carries the localized pausedSuffix', () => {
+    const pausedZh = buildMenubarView({ count: 1, items: [] }, { privacyMode: false, locale: 'zh', enabled: false, now: () => 1 });
+    assert.equal(pausedZh.paused, true);
+    assert.equal(pausedZh.i18n.pausedSuffix, '弹窗已暂停');
+    const pausedEn = buildMenubarView({ count: 1, items: [] }, { privacyMode: false, locale: 'en', enabled: false, now: () => 1 });
+    assert.equal(pausedEn.paused, true);
+    assert.equal(pausedEn.i18n.pausedSuffix, 'desktop popups paused');
+    const running = buildMenubarView({ count: 1, items: [] }, { privacyMode: false, locale: 'zh', enabled: true, now: () => 1 });
+    assert.equal(running.paused, false);
+    assert.equal(running.i18n.pausedSuffix, '弹窗已暂停', 'the suffix copy is present even while running');
+  });
+
+  it('the shipped locale dictionaries carry the pause / resume / pausedSuffix copy', async () => {
+    const dictionaries = {};
+    for (const language of ['zh', 'en']) {
+      dictionaries[language] = JSON.parse(await readFile(new URL(`../../locale/${language}.json`, import.meta.url), 'utf8'));
+    }
+    assert.equal(dictionaries.zh['menubar.pause'], '暂停桌面弹窗');
+    assert.equal(dictionaries.zh['menubar.resume'], '恢复桌面弹窗');
+    assert.equal(dictionaries.zh['menubar.pausedSuffix'], '弹窗已暂停');
+    assert.equal(dictionaries.en['menubar.pause'], 'Pause desktop popups');
+    assert.equal(dictionaries.en['menubar.resume'], 'Resume desktop popups');
+    assert.equal(dictionaries.en['menubar.pausedSuffix'], 'desktop popups paused');
+    // Every i18n field the view builder emits is backed by a non-empty dictionary string.
+    for (const language of ['zh', 'en']) {
+      const view = buildMenubarView({ count: 2, items: [] }, { privacyMode: false, locale: language, enabled: true, now: () => 1 });
+      for (const key of ['none', 'some', 'many', 'unknownSession', 'item', 'itemAria', 'markAll', 'openApp', 'pause', 'resume', 'pausedSuffix', 'quit']) {
+        assert.equal(typeof view.i18n[key], 'string', `${language} i18n.${key}`);
+        assert.ok(view.i18n[key].length > 0, `${language} i18n.${key} is non-empty`);
+      }
+    }
+  });
+});
+
+describe('menubar: controller wiring of leftClick / showCount', () => {
+  it('constructor leftClick / showCount reach the written view.json', async () => {
+    const f = await fixture({ leftClick: 'open-menu', showCount: false });
+    try {
+      f.controller.start();
+      await f.controller.flush();
+      const view = JSON.parse(String(f.mem.files.get(f.viewPath)));
+      assert.equal(view.leftClick, 'open-menu');
+      assert.equal(view.showCount, false);
+      assert.equal(view.countText, '');
+      assert.equal(view.count, 0);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it('the constructor defaults are open-app / true', async () => {
+    const f = await fixture();
+    try {
+      f.controller.start();
+      await f.controller.flush();
+      const view = JSON.parse(String(f.mem.files.get(f.viewPath)));
+      assert.equal(view.leftClick, 'open-app');
+      assert.equal(view.showCount, true);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it('updateConfig({ leftClick, showCount, enabled }) updates the view and the pause flag', async () => {
+    const f = await fixture();
+    try {
+      f.controller.start();
+      await f.controller.flush();
+      f.controller.updateConfig({ leftClick: 'open-menu', showCount: false });
+      await f.controller.flush();
+      const menuView = JSON.parse(String(f.mem.files.get(f.viewPath)));
+      assert.equal(menuView.leftClick, 'open-menu');
+      assert.equal(menuView.showCount, false);
+      assert.equal(menuView.countText, '');
+      f.ledger.markUnread({ sessionId: 'sess-c', kind: 'approval', title: 'C' });
+      f.controller.updateConfig({ leftClick: 'open-app', showCount: true, enabled: false });
+      await f.controller.flush();
+      const pausedView = JSON.parse(String(f.mem.files.get(f.viewPath)));
+      assert.equal(pausedView.leftClick, 'open-app');
+      assert.equal(pausedView.showCount, true);
+      assert.equal(pausedView.countText, ' 1');
+      assert.equal(pausedView.paused, true, 'enabled=false in updateConfig pauses the view');
+      assert.equal(pausedView.i18n.pausedSuffix, '弹窗已暂停');
+      // Invalid values leave the previous configuration in place.
+      f.controller.updateConfig({ leftClick: 'nope', showCount: 'no' });
+      await f.controller.flush();
+      const unchanged = JSON.parse(String(f.mem.files.get(f.viewPath)));
+      assert.equal(unchanged.leftClick, 'open-app');
+      assert.equal(unchanged.showCount, true);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it('buildView() reflects the current options without writing a file', async () => {
+    const f = await fixture({ leftClick: 'open-menu', showCount: false });
+    try {
+      const view = f.controller.buildView();
+      assert.equal(view.leftClick, 'open-menu');
+      assert.equal(view.showCount, false);
+      assert.equal(view.countText, '');
+      f.controller.updateConfig({ leftClick: 'open-app', showCount: true });
+      const next = f.controller.buildView();
+      assert.equal(next.leftClick, 'open-app');
+      assert.equal(next.showCount, true);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it('toggle-enabled action only flips settings.enabled and leaves the unread ledger untouched', async () => {
+    const f = await fixture();
+    try {
+      f.controller.start();
+      await f.controller.flush();
+      f.ledger.markUnread({ sessionId: 'sess-a', kind: 'approval', title: 'A' });
+      const before = f.ledger.count();
+      await f.controller.handleAction('toggle-enabled');
+      assert.equal(f.settings.get().enabled, false, 'the popup master switch flips');
+      assert.equal(f.ledger.count(), before, 'pausing the popups never clears the unread ledger');
+      assert.equal(f.controller.status().unreadCount, before);
+      assert.equal(f.broadcasts.length, 1);
+      assert.equal(f.broadcasts[0].enabled, false, 'the updated settings document is broadcast');
+      // The Host re-applies the settings to the controller after the write (syncMenubarFromSettings):
+      // only then does the view show the paused suffix.
+      f.controller.updateConfig({ enabled: f.settings.get().enabled });
+      await f.controller.flush();
+      const pausedView = JSON.parse(String(f.mem.files.get(f.viewPath)));
+      assert.equal(pausedView.paused, true, 'the menu bar shows the paused state');
+      await f.controller.handleAction('toggle-enabled');
+      assert.equal(f.settings.get().enabled, true);
+      assert.equal(f.ledger.count(), before, 'un-pausing keeps the ledger as well');
+      f.controller.updateConfig({ enabled: f.settings.get().enabled });
+      await f.controller.flush();
+      const runningView = JSON.parse(String(f.mem.files.get(f.viewPath)));
+      assert.equal(runningView.paused, false);
+    } finally {
+      await f.cleanup();
+    }
+  });
+});
+
+describe('menubar: shipped JXA asset click and paused-suffix source guards', () => {
+  // The asset only runs inside osascript/JavaScriptCore (AppKit bridge), so the click
+  // branches are guarded at the source level instead of executing them.
+  /** @returns {Promise<string>} the shipped helper source. */
+  async function helperSource() {
+    return readFile(new URL('../../assets/menubar-darwin.js', import.meta.url), 'utf8');
+  }
+
+  it('the statusItemClicked: block reads viewState.leftClick and branches on open-menu', async () => {
+    const source = await helperSource();
+    assert.ok(source.includes("$.NSSelectorFromString($('statusItemClicked:'))"), 'the status item action selector is registered');
+    assert.ok(source.includes("viewState = { leftClick: v.leftClick === 'open-menu' ? 'open-menu' : 'open-app' };"), 'applyView narrows leftClick from the view');
+    const clickBlockStart = source.indexOf('var clickBlock = ObjC.block');
+    const clickBlockEnd = source.indexOf('var menuBlock = ObjC.block');
+    assert.ok(clickBlockStart > 0 && clickBlockEnd > clickBlockStart, 'the click block is present before the menu block');
+    const clickBlock = source.slice(clickBlockStart, clickBlockEnd);
+    // Left-click + open-menu pops the menu; plain left-click otherwise reports show-app.
+    assert.ok(clickBlock.includes("if (viewState.leftClick === 'open-menu') {"), 'the click block branches on the configured left click');
+    assert.ok(clickBlock.includes('statusItem.popUpStatusItemMenu(menu);'), 'open-menu pops the menu');
+    assert.ok(clickBlock.includes("report('show-app');"), 'open-app reports show-app');
+    // Right click and Control+left click always pop the menu.
+    assert.ok(clickBlock.includes('$.NSEventTypeRightMouseUp'), 'right mouse up is detected');
+    assert.ok(clickBlock.includes('$.NSEventTypeLeftMouseUp && ev.modifierFlags & $.NSEventModifierFlagControl'), 'Control+left click is detected');
+    assert.ok(clickBlock.includes('if (right) {'), 'the right-click branch is checked before the left-click branch');
+    const rightIndex = clickBlock.indexOf('if (right) {');
+    const leftIndex = clickBlock.indexOf("if (viewState.leftClick === 'open-menu') {");
+    assert.ok(rightIndex < leftIndex, 'a right click / Ctrl+left click always wins over leftClick');
+    // The no-event fallback keeps the same leftClick branch.
+    const noEvent = clickBlock.slice(clickBlock.indexOf('if (!ev || ev.isNil()) {'), clickBlock.indexOf('var right ='));
+    assert.ok(noEvent.includes("if (viewState.leftClick === 'open-menu' && menu !== null) {"), 'the fallback honours leftClick');
+    assert.ok(noEvent.includes("report('show-app');"), 'the fallback reports show-app');
+  });
+
+  it('applyView appends i18n.pausedSuffix to the header only while paused', async () => {
+    const source = await helperSource();
+    assert.ok(source.includes("if (v.paused === true && typeof i18n.pausedSuffix === 'string' && i18n.pausedSuffix !== '') {"), 'the suffix is gated on paused and a non-empty localized string');
+    assert.ok(source.includes("headerText = headerText === '' ? i18n.pausedSuffix : headerText + ' \\u00b7 ' + i18n.pausedSuffix;"), 'the suffix joins the status line with a middle dot');
+    assert.ok(source.includes("addRow(v.paused === true ? (i18n.resume || '') : (i18n.pause || ''), 'toggle-enabled', true);"), 'the toggle row switches between pause and resume copy');
+  });
+
+  it('the helper reads countText from the view (showCount is decided by the Host)', async () => {
+    const source = await helperSource();
+    assert.ok(source.includes("button.setTitle($(typeof v.countText === 'string' ? v.countText : ''));"), 'the badge text is exactly view.countText');
+    assert.ok(!source.includes('v.showCount'), 'the helper never re-derives the count visibility itself');
   });
 });

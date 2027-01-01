@@ -4,15 +4,15 @@
  * installed DeepSeek Harness app.asar against an ISOLATED temporary DSH_HOME
  * (`mkdtemp`), with a profile that bundles `@ztqing4agents/dsh-notify` (symlinked to
  * this repository root), opens headless Chrome through the zero-dependency CDP client,
- * injects a Notification / badge / AudioContext spy BEFORE any page script runs, and
+ * injects a Notification spy BEFORE any page script runs, and
  * asserts the Client delivery engine end to end:
  *
  *   N1  native icon red line: POST /test {kind:'approval'} -> the Notification spy
  *       records exactly one instance whose options carry keys [body, renotify, silent,
  *       tag] (no `icon` key, options.icon === undefined) and a localized title.
- *   N2  sound mutex: soundMode system -> silent === false and no AudioContext created;
- *       off -> silent === true and no audio; custom -> silent === true and exactly one
- *       chime started through the AudioContext spy.
+ *   N2  silent delivery: every notification is silent:false (the OS owns the sound), the
+ *       menu-bar options carry their defaults, and the deprecated soundMode / badgeEnabled
+ *       keys are stripped silently by POST /settings.
  *   N3  auto withdraw: (a) POST /test {kind:'approval', withdrawAfterMs} -> the spy
  *       instance's close() is called; (b) returning to the active session through the
  *       uiSession invalidation path closes the notification synchronously.
@@ -252,7 +252,7 @@ function raw(port, method, path, options = {}) {
 
 /**
  * Init script installed before any page script on every tab: replaces Notification,
- * navigator.setAppBadge / clearAppBadge and AudioContext with recording spies.
+ * Native `Notification` with a recording spy.
  * The Notification spy keeps the static `permission` / `requestPermission` shape so
  * the engine's dynamic constructor lookup sees a granted, constructible class.
  */
@@ -283,51 +283,6 @@ const SPY_INIT = `
   Object.defineProperty(window, 'Notification', { value: SpyNotification, configurable: true, writable: true });
   window.__notifySpy = spy;
 
-  const badge = { set: [], clears: 0, last: null };
-  Object.defineProperty(navigator, 'setAppBadge', {
-    configurable: true,
-    writable: true,
-    value: (count) => { badge.set.push(count); badge.last = count; return Promise.resolve(); },
-  });
-  Object.defineProperty(navigator, 'clearAppBadge', {
-    configurable: true,
-    writable: true,
-    value: () => { badge.clears += 1; badge.last = 0; return Promise.resolve(); },
-  });
-  window.__badgeSpy = badge;
-
-  const audio = { contexts: 0, oscillators: 0, started: 0, stops: 0, resumes: 0, closed: 0 };
-  class SpyAudioContext {
-    constructor() {
-      this.state = 'suspended';
-      this.currentTime = 0;
-      this.destination = {};
-      audio.contexts += 1;
-    }
-    resume() { audio.resumes += 1; this.state = 'running'; return Promise.resolve(); }
-    close() { audio.closed += 1; this.state = 'closed'; return Promise.resolve(); }
-    createOscillator() {
-      audio.oscillators += 1;
-      const counter = audio;
-      return {
-        type: 'sine',
-        frequency: { value: 0 },
-        onended: null,
-        connect() {},
-        disconnect() {},
-        start() { counter.started += 1; },
-        stop() { counter.stops += 1; },
-      };
-    }
-    createGain() {
-      return {
-        gain: { value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {} },
-        connect() {},
-      };
-    }
-  }
-  Object.defineProperty(window, 'AudioContext', { value: SpyAudioContext, configurable: true, writable: true });
-  window.__audioSpy = audio;
 })();
 `;
 
@@ -415,51 +370,24 @@ try {
     check('N1.1', res.body?.ok === true && shown && inst !== null, 'POST /test {kind:"approval"} reaches the leader and constructs one Notification', `seq=${String(res.body?.seq)} title=${JSON.stringify(inst?.title)}`);
     check('N1.2', inst !== null && inst.iconIn === false && inst.options.icon === undefined, 'options.icon === undefined and no "icon" key exists on the options object', `keys=[${inst?.keys.join(',')}] iconIn=${String(inst?.iconIn)}`);
     check('N1.3', inst !== null && JSON.stringify([...inst.keys].sort()) === JSON.stringify(['body', 'renotify', 'silent', 'tag']), 'options keys are exactly body, renotify, silent, tag', `keys=[${inst?.keys.join(',')}] renotify=${String(inst?.options?.renotify)}`);
-    check('N1.4', titleIsLocalized && inst.options.tag === 'dsh-notify:dsh-notify-test' && inst.options.silent === false && inst.hasOnclick === true, 'title is localized (kind + untitled session fallback), tag matches the Host, default soundMode=system gives silent:false', `title=${JSON.stringify(inst?.title)} tag=${String(inst?.options?.tag)} silent=${String(inst?.options?.silent)}`);
+    check('N1.4', titleIsLocalized && inst.options.tag === 'dsh-notify:dsh-notify-test' && inst.options.silent === false && inst.hasOnclick === true, 'title is localized (kind + untitled session fallback), tag matches the Host, silent is always false', `title=${JSON.stringify(inst?.title)} tag=${String(inst?.options?.tag)} silent=${String(inst?.options?.silent)}`);
     const st = await stateOf(page1);
     check('N1.5', JSON.stringify(st.activeKeys) === JSON.stringify(['dsh-notify-test']) && st.showCount === 1 && st.lastEventSeq === res.body?.seq, 'runtime tracks the active notice and the consumed sequence', `active=${JSON.stringify(st.activeKeys)} showCount=${String(st.showCount)} lastEventSeq=${String(st.lastEventSeq)}`);
   }
 
-  /* ---------------- N2 sound mutex */
+  /* ---------------- N2 silent flag + deprecated settings keys */
   {
-    // system: silent false, no AudioContext
-    let st = await stateOf(page1);
-    check('N2.1', st.settings.soundMode === 'system', 'default soundMode is system', `soundMode=${st.settings.soundMode}`);
-    await postSettings(page1, { soundMode: 'system' });
-    await page1.waitFor('window.__dshNotify.state().settings.soundMode === "system"', { timeoutMs: 5000 });
-    let before = await page1.evaluate('window.__notifySpy.constructed');
-    let audioBefore = await readJson(page1, 'window.__audioSpy');
-    let res = await trigger(page1, { kind: 'failed' });
+    const st = await stateOf(page1);
+    check('N2.1', st.settings.menubarLeftClick === 'open-app' && st.settings.menubarShowCount === true, 'default menu-bar options: left click opens the app, count shown', `leftClick=${String(st.settings.menubarLeftClick)} showCount=${String(st.settings.menubarShowCount)}`);
+    const before = await page1.evaluate('window.__notifySpy.constructed');
+    const res = await trigger(page1, { kind: 'failed' });
     await page1.waitFor(`window.__notifySpy.constructed >= ${before + 1}`, { timeoutMs: 5000 });
-    let inst = await lastInstance(page1);
-    let audioAfter = await readJson(page1, 'window.__audioSpy');
-    check('N2.2', res.body?.ok === true && inst.options.silent === false && audioAfter.started === audioBefore.started && audioAfter.contexts === audioBefore.contexts, 'soundMode=system: silent=false and no audio is synthesized', `silent=${String(inst.options.silent)} audioStarted=${String(audioAfter.started)} contexts=${String(audioAfter.contexts)}`);
-
-    // off: silent true, no audio
-    await postSettings(page1, { soundMode: 'off' });
-    const offLanded = await page1.waitFor('window.__dshNotify.state().settings.soundMode === "off"', { timeoutMs: 5000 });
-    before = await page1.evaluate('window.__notifySpy.constructed');
-    audioBefore = await readJson(page1, 'window.__audioSpy');
-    res = await trigger(page1, { kind: 'failed' });
-    await page1.waitFor(`window.__notifySpy.constructed >= ${before + 1}`, { timeoutMs: 5000 });
-    inst = await lastInstance(page1);
-    audioAfter = await readJson(page1, 'window.__audioSpy');
-    check('N2.3', offLanded && res.body?.ok === true && inst.options.silent === true && audioAfter.started === audioBefore.started && audioAfter.contexts === audioBefore.contexts, 'soundMode=off: settings broadcast lands, silent=true and no audio', `silent=${String(inst.options.silent)} audioStarted=${String(audioAfter.started)} contexts=${String(audioAfter.contexts)}`);
-
-    // custom: silent true, one chime
-    await postSettings(page1, { soundMode: 'custom' });
-    const customLanded = await page1.waitFor('window.__dshNotify.state().settings.soundMode === "custom"', { timeoutMs: 5000 });
-    before = await page1.evaluate('window.__notifySpy.constructed');
-    audioBefore = await readJson(page1, 'window.__audioSpy');
-    res = await trigger(page1, { kind: 'failed' });
-    await page1.waitFor(`window.__notifySpy.constructed >= ${before + 1}`, { timeoutMs: 5000 });
-    inst = await lastInstance(page1);
-    audioAfter = await readJson(page1, 'window.__audioSpy');
-    check('N2.4', customLanded && res.body?.ok === true && inst.options.silent === true && audioAfter.started === audioBefore.started + 1 && audioAfter.stops === audioBefore.stops + 1 && audioAfter.contexts === audioBefore.contexts + 1, 'soundMode=custom: silent=true and exactly one synthesized chime (one oscillator started and stopped)', `silent=${String(inst.options.silent)} started=${String(audioAfter.started)} stops=${String(audioAfter.stops)} contexts=${String(audioAfter.contexts)}`);
-
-    // restore default for the following checks
-    await postSettings(page1, { soundMode: 'system' });
-    await page1.waitFor('window.__dshNotify.state().settings.soundMode === "system"', { timeoutMs: 5000 });
+    const inst = await lastInstance(page1);
+    check('N2.2', res.body?.ok === true && inst.options.silent === false, 'every notification is delivered with silent=false (the OS notification settings own the sound)', `silent=${String(inst?.options?.silent)}`);
+    // An old client patch carrying the removed keys is accepted and the keys are stripped.
+    const legacy = await postSettings(page1, { soundMode: 'off', badgeEnabled: false });
+    const afterLegacy = await stateOf(page1);
+    check('N2.3', legacy.body?.ok === true && !('soundMode' in (legacy.body ?? {})) && !('badgeEnabled' in (legacy.body ?? {})) && afterLegacy.settings.enabled === true, 'deprecated keys (soundMode / badgeEnabled) are stripped silently on POST /settings', `ok=${String(legacy.body?.ok)} keys=[${Object.keys(legacy.body ?? {}).join(',')}]`);
   }
 
   /* ---------------- N3 auto withdraw */
@@ -540,26 +468,21 @@ try {
     check('N5.1', st1.role === 'leader' && st2.role === 'follower' && role2 === true, 'with two tabs open exactly one is leader and the other is a follower (real navigator.locks)', `tab1=${st1.role} tab2=${st2.role}`);
     check('N5.2', (await page2.evaluate('window.__dshNotify.parts.longPoll === null')) === true, 'the follower has no Long-Poll loop', 'tab2 longPoll === null');
 
-    // Reset badge spies and remember Notification counters.
-    await page1.evaluate('window.__badgeSpy.set = []; window.__badgeSpy.last = null;');
-    await page2.evaluate('window.__badgeSpy.set = []; window.__badgeSpy.last = null;');
     const c1Before = await page1.evaluate('window.__notifySpy.constructed');
     const c2Before = await page2.evaluate('window.__notifySpy.constructed');
 
     const res = await trigger(page1, { kind: 'approval' });
     const got1 = await page1.waitFor(`window.__notifySpy.constructed >= ${c1Before + 1}`, { timeoutMs: 5000 });
-    const badgeSynced = await page2.waitFor('window.__dshNotify.state().badgeCount === 1 && window.__badgeSpy.last === 1', { timeoutMs: 5000 });
+    const countSynced = await page2.waitFor('window.__dshNotify.state().badgeCount === 1 && window.__dshNotify.state().pendingCount === 1', { timeoutMs: 5000 });
     await sleep(250);
     const c1After = await page1.evaluate('window.__notifySpy.constructed');
     const c2After = await page2.evaluate('window.__notifySpy.constructed');
-    const b1 = await readJson(page1, 'window.__badgeSpy');
-    const b2 = await readJson(page2, 'window.__badgeSpy');
     const st1b = await stateOf(page1);
     const st2b = await stateOf(page2);
     check('N5.3', res.body?.ok === true && got1 && c1After - c1Before === 1, 'the leader delivers the single test event', `seq=${String(res.body?.seq)} leaderNew=${String(c1After - c1Before)}`);
     check('N5.4', c2After - c2Before === 0, 'the follower never constructs a Notification', `followerNew=${String(c2After - c2Before)}`);
     check('N5.5', (c1After - c1Before) + (c2After - c2Before) === 1, 'one event across two tabs triggers exactly one new Notification in total', `total=${String((c1After - c1Before) + (c2After - c2Before))}`);
-    check('N5.6', badgeSynced && b1.last === 1 && b2.last === 1 && b1.set.includes(1) && b2.set.includes(1) && st1b.badgeCount === 1 && st2b.badgeCount === 1, 'both tabs updated their badge to the same value (1) through BroadcastChannel fan-out', `tab1 set=[${b1.set.join(',')}] cleared=${String(b1.clears)} | tab2 set=[${b2.set.join(',')}] cleared=${String(b2.clears)}`);
+    check('N5.6', countSynced && st1b.badgeCount === 1 && st2b.badgeCount === 1 && st1b.pendingCount === 1 && st2b.pendingCount === 1, 'both tabs report the same pending count (1) through the BroadcastChannel state fan-out (no OS app badge)', `tab1 pending=${String(st1b.pendingCount)} badge=${String(st1b.badgeCount)} | tab2 pending=${String(st2b.pendingCount)} badge=${String(st2b.badgeCount)}`);
 
     // Closing the leader tab hands leadership to the follower (Web Locks queue).
     await page1.close();
@@ -573,9 +496,9 @@ try {
     await page2.waitFor('document.hasFocus() === true && document.visibilityState === "visible"', { timeoutMs: 5000 });
     // Clean slate: pending 0, no active notification, default background policy + system sound.
     const stClean = await stateOf(page2);
-    verbose('N6 start state', JSON.stringify({ role: stClean.role, pending: stClean.pendingCount, policy: stClean.settings.completedPolicy, idle: stClean.settings.idleAwayMinutes, sound: stClean.settings.soundMode, active: stClean.activeKeys }));
+    verbose('N6 start state', JSON.stringify({ role: stClean.role, pending: stClean.pendingCount, policy: stClean.settings.completedPolicy, idle: stClean.settings.idleAwayMinutes, active: stClean.activeKeys }));
     const focusOk = await page2.evaluate('document.hasFocus() === true');
-    check('N6.1', focusOk && stClean.settings.completedPolicy === 'background' && stClean.settings.soundMode === 'system', 'the leader tab is in the foreground, policy=background, soundMode=system', `hasFocus=${String(focusOk)} hidden=${String(await page2.evaluate('document.hidden'))}`);
+    check('N6.1', focusOk && stClean.settings.completedPolicy === 'background', 'the leader tab is in the foreground with the default completed policy (background)', `hasFocus=${String(focusOk)} hidden=${String(await page2.evaluate('document.hidden'))}`);
 
     // Pin the foreground idle threshold to 1 s through the documented test hook.
     await page2.evaluate('window.__dshNotify.setTestIdleMs(1000)');

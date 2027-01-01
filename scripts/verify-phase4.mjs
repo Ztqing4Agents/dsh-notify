@@ -4,7 +4,7 @@
  * the installed DeepSeek Harness app.asar against an ISOLATED temporary DSH_HOME
  * (`mkdtemp`), with a profile that bundles `@ztqing4agents/dsh-notify` (symlinked to
  * this repository root), opens headless Chrome through the zero-dependency CDP client,
- * injects a Notification / badge / AudioContext spy BEFORE any page script runs, and
+ * injects a Notification spy BEFORE any page script runs, and
  * drives the self-healing paths end to end:
  *
  *   A  host restart self-heal: two approvals are delivered, the isolated host is killed
@@ -290,7 +290,7 @@ function raw(port, method, path, options = {}) {
 
 /**
  * Init script installed before any page script on every tab: replaces Notification,
- * navigator.setAppBadge / clearAppBadge and AudioContext with recording spies.
+ * Native `Notification` with a recording spy.
  */
 const SPY_INIT = `
 (() => {
@@ -319,51 +319,6 @@ const SPY_INIT = `
   Object.defineProperty(window, 'Notification', { value: SpyNotification, configurable: true, writable: true });
   window.__notifySpy = spy;
 
-  const badge = { set: [], clears: 0, last: null };
-  Object.defineProperty(navigator, 'setAppBadge', {
-    configurable: true,
-    writable: true,
-    value: (count) => { badge.set.push(count); badge.last = count; return Promise.resolve(); },
-  });
-  Object.defineProperty(navigator, 'clearAppBadge', {
-    configurable: true,
-    writable: true,
-    value: () => { badge.clears += 1; badge.last = 0; return Promise.resolve(); },
-  });
-  window.__badgeSpy = badge;
-
-  const audio = { contexts: 0, oscillators: 0, started: 0, stops: 0, resumes: 0, closed: 0 };
-  class SpyAudioContext {
-    constructor() {
-      this.state = 'suspended';
-      this.currentTime = 0;
-      this.destination = {};
-      audio.contexts += 1;
-    }
-    resume() { audio.resumes += 1; this.state = 'running'; return Promise.resolve(); }
-    close() { audio.closed += 1; this.state = 'closed'; return Promise.resolve(); }
-    createOscillator() {
-      audio.oscillators += 1;
-      const counter = audio;
-      return {
-        type: 'sine',
-        frequency: { value: 0 },
-        onended: null,
-        connect() {},
-        disconnect() {},
-        start() { counter.started += 1; },
-        stop() { counter.stops += 1; },
-      };
-    }
-    createGain() {
-      return {
-        gain: { value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {} },
-        connect() {},
-      };
-    }
-  }
-  Object.defineProperty(window, 'AudioContext', { value: SpyAudioContext, configurable: true, writable: true });
-  window.__audioSpy = audio;
 })();
 `;
 
@@ -472,23 +427,51 @@ async function closeSettings(page) {
 }
 
 /**
- * Read the diagnostics card facts from the open settings section.
+ * Expand the developer panel (the diagnostics rows sit behind the "developer and
+ * diagnostics" switch, collapsed by default).
+ * @param {object} page - CDP page controller.
+ * @returns {Promise<boolean>} whether the panel is open.
+ */
+async function openDeveloperPanel(page) {
+  const already = await page.evaluate('document.querySelector(\'[data-dsh-notify-developer]\') !== null');
+  if (already === true) return true;
+  const clicked = await page.evaluate(`(() => {
+    const section = document.querySelector('[data-dsh-notify-settings]');
+    if (!section) return false;
+    const sw = [...section.querySelectorAll('[role="switch"]')].find((el) => /开发者与诊断|Developer and diagnostics/.test(el.getAttribute('aria-label') || ''));
+    if (!sw) return false;
+    sw.click();
+    return true;
+  })()`);
+  if (clicked !== true) return false;
+  await sleep(200);
+  return page.evaluate('document.querySelector(\'[data-dsh-notify-developer]\') !== null');
+}
+
+/**
+ * Read the diagnostics facts from the open settings section (the developer panel is
+ * expanded first; the unknown-host hint is now a top banner, not a diagnostics row).
  * @param {object} page - CDP page controller.
  * @returns {Promise<object>} facts.
  */
 async function readDiagFacts(page) {
+  const expanded = await openDeveloperPanel(page);
   return readJson(page, `(() => {
     const section = document.querySelector('[data-dsh-notify-settings]');
-    if (!section) return { found: false };
+    if (!section) return { found: false, expanded: ${String(expanded)} };
     const visible = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden'; };
-    const groupTitles = [...section.querySelectorAll('.ntf_groupTitle')].map((el) => (el.innerText || '').trim());
+    const cardTitles = [...section.querySelectorAll('.ntf_cardTitle')].map((el) => (el.innerText || '').trim());
     const permission = section.querySelector('[data-dsh-notify-diag-field="permission"]');
-    const compat = section.querySelector('[data-dsh-notify-diag-compat]');
+    const compat = section.querySelector('[data-dsh-notify-banner="unknown-host"]');
+    const denied = section.querySelector('[data-dsh-notify-banner="permission-denied"]');
+    const bannerFacts = (el) => el ? { text: (el.innerText || '').trim(), visible: visible(el), role: el.getAttribute('role'), tag: el.tagName } : null;
     return {
       found: true,
-      groupTitles,
+      expanded: ${String(expanded)},
+      cardTitles,
       permission: permission ? { text: (permission.innerText || '').trim(), visible: visible(permission) } : null,
-      compat: compat ? { text: (compat.innerText || '').trim(), visible: visible(compat), role: compat.getAttribute('role'), tag: compat.tagName } : null,
+      compat: bannerFacts(compat),
+      denied: bannerFacts(denied),
     };
   })()`);
 }
@@ -654,10 +637,11 @@ try {
 
     const opened = await openNotificationsSettings(pageB);
     const facts = await readDiagFacts(pageB);
-    const zh = (facts.groupTitles ?? []).includes('通知行为');
+    const zh = (facts.cardTitles ?? []).includes('桌面通知');
     const deniedCopy = facts.permission?.text === (zh ? '未授权' : 'Not authorized');
-    check('B3', opened.ok === true && facts.found === true && facts.permission?.visible === true && deniedCopy && facts.compat === null,
-      'the settings diagnostics card shows the friendly not-authorized copy (未授权 / Not authorized) and no compat hint', `groups=${JSON.stringify(facts.groupTitles)} permission=${JSON.stringify(facts.permission?.text)} compat=${JSON.stringify(facts.compat)}`);
+    const bannerCopy = facts.denied !== null && (facts.denied.text.includes('通知权限') || facts.denied.text.includes('Notification permission'));
+    check('B3', opened.ok === true && facts.found === true && facts.permission?.visible === true && deniedCopy && bannerCopy && facts.compat === null,
+      'a denied permission shows the top banner, the diagnostics row shows the friendly not-authorized copy (未授权 / Not authorized), and no compat banner appears', `cards=${JSON.stringify(facts.cardTitles)} permission=${JSON.stringify(facts.permission?.text)} banner=${JSON.stringify(facts.denied?.text)} compat=${JSON.stringify(facts.compat)}`);
     await closeSettings(pageB);
 
     // Restore the permission: notifications flow again.
@@ -719,8 +703,8 @@ try {
       'the real 0.4.0-rc.1 host: hostVersion === supported, compatHint null, malformedEvents 0', `hostVersion=${JSON.stringify(st.hostVersion)} supportedHosts=${JSON.stringify(st.supportedHosts)} compatHint=${JSON.stringify(st.compatHint)} malformedEvents=${String(st.malformedEvents)}`);
     const opened = await openNotificationsSettings(pageC);
     const facts = await readDiagFacts(pageC);
-    check('D2', opened.ok === true && facts.found === true && facts.compat === null && facts.permission !== null && facts.permission.text !== '',
-      'the diagnostics card on the real host renders no compat element (no false positive)', `groups=${JSON.stringify(facts.groupTitles)} compat=${JSON.stringify(facts.compat)} permission=${JSON.stringify(facts.permission?.text)}`);
+    check('D2', opened.ok === true && facts.found === true && facts.expanded === true && facts.compat === null && facts.permission !== null && facts.permission.text !== '',
+      'the developer panel expands on the real host and renders no unknown-host banner (no false positive)', `expanded=${String(facts.expanded)} cards=${JSON.stringify(facts.cardTitles)} compat=${JSON.stringify(facts.compat)} permission=${JSON.stringify(facts.permission?.text)}`);
     await closeSettings(pageC);
   }
   await pageC.close();
@@ -782,7 +766,7 @@ try {
     const hintOk = facts.compat !== null && facts.compat.visible === true && facts.compat.role === 'status'
       && (facts.compat.text.includes('较新的 DSH 宿主版本') || facts.compat.text.includes('A newer DSH host version'));
     check('D4', opened.ok === true && facts.found === true && hintOk && !facts.compat.text.includes('settings.'),
-      'the diagnostics card renders the gentle unknown-host compatibility hint', `groups=${JSON.stringify(facts.groupTitles)} compat=${JSON.stringify(facts.compat?.text)} role=${String(facts.compat?.role)}`);
+      'the top banner renders the gentle unknown-host compatibility hint', `cards=${JSON.stringify(facts.cardTitles)} compat=${JSON.stringify(facts.compat?.text)} role=${String(facts.compat?.role)}`);
     await closeSettings(pageD);
   }
   await pageD.send('Fetch.disable');

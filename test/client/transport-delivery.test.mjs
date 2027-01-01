@@ -3,7 +3,6 @@ import { test } from 'node:test';
 
 import { createLeaderElector, LEADER_LOCK } from '../../src/client/domains/transport/leader.ts';
 import { backoffDelay, createLongPoll, DEFAULT_BACKOFF_MS, MAX_BACKOFF_MS } from '../../src/client/domains/transport/longpoll.ts';
-import { createAppBadge } from '../../src/client/domains/delivery/app-badge.ts';
 import { createClickHandler } from '../../src/client/domains/delivery/click-handler.ts';
 import { ApiError, createApi, toApiError } from '../../src/client/shared/api.ts';
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../../src/client/shared/storage.ts';
@@ -707,7 +706,7 @@ test('api: builds same-origin URLs with cache no-store, parses errors into ApiEr
       return new Response(JSON.stringify({ ok: false, error: { code: 'E_NOT_IMPLEMENTED', message: 'focus assist is only available on Windows Desktop (Phase 4)' } }), { status: 501 });
     }
     if (url === '/api/dsh-notify/settings') {
-      if (init.method === 'POST') return new Response(JSON.stringify({ ...makeSettings(), soundMode: 'off' }), { status: 200 });
+      if (init.method === 'POST') return new Response(JSON.stringify({ ...makeSettings(), privacyMode: true }), { status: 200 });
       return new Response(JSON.stringify(makeSettings()), { status: 200 });
     }
     return new Response('nope', { status: 500 });
@@ -739,12 +738,12 @@ test('api: builds same-origin URLs with cache no-store, parses errors into ApiEr
   assert.equal(eventsCall.init.signal.aborted, true);
   await pending;
 
-  const updated = await api.updateSettings({ soundMode: 'off' });
-  assert.equal(updated.soundMode, 'off');
+  const updated = await api.updateSettings({ privacyMode: true });
+  assert.equal(updated.privacyMode, true);
   const post = calls[calls.length - 1];
   assert.equal(post.init.method, 'POST');
   assert.equal(post.init.headers['content-type'], 'application/json');
-  assert.deepEqual(JSON.parse(post.init.body), { soundMode: 'off' });
+  assert.deepEqual(JSON.parse(post.init.body), { privacyMode: true });
 
   const error = await api.focus().catch((e) => e);
   assert.ok(error instanceof ApiError);
@@ -798,65 +797,6 @@ test('api: request timeout aborts an ordinary call (15 s) and clears its timer a
   mode = 'ok';
   await api.getSettings();
   assert.equal(timers.pending(), 0);
-});
-
-/* ------------------------------------------------------------------ app badge */
-
-test('badge: set/clear call navigator APIs with try/catch and swallow rejections', async () => {
-  let reject = false;
-  const calls = [];
-  let mode = 'ok';
-  const nav = {
-    setAppBadge: (n) => {
-      calls.push(['set', n]);
-      if (mode === 'throw') throw new Error('badge denied');
-      if (reject) return Promise.reject(new Error('rejected'));
-      return Promise.resolve();
-    },
-    clearAppBadge: () => {
-      calls.push(['clear']);
-      if (mode === 'throw') throw new Error('badge denied');
-      return Promise.resolve();
-    },
-  };
-  let unhandled = 0;
-  const onUnhandled = () => { unhandled += 1; };
-  process.on('unhandledRejection', onUnhandled);
-  const badge = createAppBadge({ getNavigator: () => nav });
-  assert.equal(badge.set(2), true);
-  assert.equal(badge.lastCount, 2);
-  reject = true;
-  assert.equal(badge.set(3), true);
-  assert.equal(badge.lastCount, 3);
-  assert.equal(badge.set(0), true);
-  assert.equal(badge.lastCount, 0);
-  assert.equal(badge.clear(), true);
-  reject = false;
-  await sleepReal(20);
-  process.off('unhandledRejection', onUnhandled);
-  assert.equal(unhandled, 0, 'rejected badge promises must never leak');
-  assert.deepEqual(calls, [['set', 2], ['set', 3], ['clear'], ['clear']]);
-
-  mode = 'throw';
-  assert.equal(badge.set(1), false);
-  assert.equal(badge.clear(), false);
-  assert.doesNotThrow(() => badge.set(5));
-});
-
-test('badge: negative/NaN counts clear, missing navigator or methods are a silent no-op', () => {
-  const calls = [];
-  const nav = { setAppBadge: (n) => { calls.push(['set', n]); }, clearAppBadge: () => { calls.push(['clear']); } };
-  const badge = createAppBadge({ getNavigator: () => nav });
-  badge.set(-3);
-  badge.set(Number.NaN);
-  badge.set(2.9);
-  assert.deepEqual(calls, [['clear'], ['clear'], ['set', 2]]);
-  const none = createAppBadge({ getNavigator: () => undefined });
-  assert.equal(none.set(1), false);
-  assert.equal(none.clear(), false);
-  const partial = createAppBadge({ getNavigator: () => ({}) });
-  assert.equal(partial.set(1), false);
-  assert.equal(partial.clear(), false);
 });
 
 /* ------------------------------------------------------------------ click handler */

@@ -36,7 +36,7 @@ import { createRequire } from 'node:module';
 import { withTimeout } from './lib/http.js';
 import { createFocusService } from './lib/focus.js';
 import { createMenubarController } from './lib/menubar.js';
-import { NoticeQueue, isNoticeAllowed } from './lib/notices.js';
+import { NoticeQueue, isUnreadAllowed } from './lib/notices.js';
 import { createRoutes } from './lib/routes.js';
 import { createSettingsStore, resolveDshHome } from './lib/settings-store.js';
 import {
@@ -54,6 +54,12 @@ import { createUnreadLedger } from './lib/unread.js';
 
 /** How many session logs the goal-phase backfill reads at once. */
 const BACKFILL_READ_CONCURRENCY = 4;
+
+/** How many muted session ids one /health title lookup resolves at most. */
+const MAX_MUTED_TITLE_LOOKUPS = 32;
+
+/** How long a resolved muted-session title is cached, in milliseconds. */
+const MUTED_TITLE_CACHE_TTL_MS = 10000;
 
 const require = createRequire(import.meta.url);
 const pkg = require('./package.json');
@@ -298,6 +304,51 @@ export function apply(ctx, config, options) {
     }
   };
 
+  /** Cache of resolved muted-session titles: sessionId -> { title, expiresAt }. */
+  /** @type {Map<string, {title: string, expiresAt: number}>} */
+  const mutedTitleCache = new Map();
+
+  /**
+   * Resolve display titles for the currently muted session ids (read-only /health field
+   * `mutedSessionTitles`). Best effort: a short TTL cache avoids hitting `sessionQuery` on
+   * every /health call, a failed or empty lookup simply omits the id, and nothing throws.
+   * @returns {Promise<Record<string, string>>} id -> title for the ids that resolved.
+   */
+  const resolveSessionTitles = async () => {
+    const ids = settings.get().mutedSessionIds ?? [];
+    if (ids.length === 0) return {};
+    const now = Date.now();
+    /** @type {Record<string, string>} */
+    const out = {};
+    /** @type {string[]} */
+    const pending = [];
+    for (const id of ids.slice(0, MAX_MUTED_TITLE_LOOKUPS)) {
+      const cached = mutedTitleCache.get(id);
+      if (cached !== undefined && cached.expiresAt > now) {
+        if (cached.title !== '') out[id] = cached.title;
+        continue;
+      }
+      pending.push(id);
+    }
+    if (pending.length === 0) return out;
+    const query = sessionQuery();
+    const resolved = await Promise.all(pending.map(async (id) => {
+      try {
+        const outcome = await withTimeout(readSessionTitle(query, id), deps.enrichTimeoutMs);
+        const title = !outcome.timedOut && typeof outcome.value === 'string' ? cleanMarkdown(outcome.value, 120) : '';
+        return /** @type {[string, string]} */ ([id, title]);
+      } catch {
+        return /** @type {[string, string]} */ ([id, '']);
+      }
+    }));
+    for (const [id, title] of resolved) {
+      if (mutedTitleCache.size > MAX_MUTED_TITLE_LOOKUPS * 4) mutedTitleCache.clear();
+      mutedTitleCache.set(id, { title, expiresAt: now + MUTED_TITLE_CACHE_TTL_MS });
+      if (title !== '') out[id] = title;
+    }
+    return out;
+  };
+
   /**
    * Read the session title and reply snippet for a completed notice.
    * Always resolves (never rejects): a missing sessionQuery or a failing reader yields
@@ -359,9 +410,10 @@ export function apply(ctx, config, options) {
     if (kind === undefined) return;
     // Whether the ledger accepts this notice is decided BEFORE any enrichment wait, from
     // the settings and the presence table at notice time (a later focus must not
-    // retroactively mark it read; an earlier filter must not be bypassed).
+    // retroactively mark it read; an earlier filter must not be bypassed). The ledger is
+    // decoupled from the desktop-popup master switch: it follows `menubarEnabled` only.
     const unreadAllowed = effect.sessionId !== TEST_SESSION_ID
-      && isNoticeAllowed(settings.get(), { sessionId: effect.sessionId, kind, subagent: effect.subagent === true })
+      && isUnreadAllowed(settings.get(), { sessionId: effect.sessionId, kind, subagent: effect.subagent === true })
       && !isViewingSession(effect.sessionId);
     const detail = plain(effect.detail ?? '');
     const needsEnrichment = kind === 'completed'
@@ -627,6 +679,7 @@ export function apply(ctx, config, options) {
     focus: options?.focus ?? focus,
     unreadLedger,
     menubar: menubarStatus,
+    resolveSessionTitles,
     onSettingsUpdated: (updated) => {
       syncMenubarFromSettings(updated);
     },
@@ -635,17 +688,23 @@ export function apply(ctx, config, options) {
 
   /**
    * Re-apply the settings-driven parts of the menu bar after a settings write (from
-   * POST /settings or the menu bar's own toggle): mute list clearing, privacy / locale /
-   * master-switch view facts, and start/stop following `menubarEnabled`.
+   * POST /settings or the menu bar's own toggle): mute list clearing, menu-bar enable
+   * clearing, privacy / master-switch view facts, and start/stop following
+   * `menubarEnabled`. The desktop-popup switch `enabled` never clears the ledger.
    * @param {import('./lib/settings-store.js').Settings} updated - the persisted settings.
    * @returns {void}
    */
   function syncMenubarFromSettings(updated) {
     unreadLedger.clearByMuted(updated.mutedSessionIds ?? []);
-    unreadLedger.clearWhenDisabled(updated.enabled);
+    unreadLedger.clearWhenDisabled(updated.menubarEnabled);
     if (menubar === null) return;
     menubar.setEnabled(updated.menubarEnabled !== false);
-    menubar.updateConfig({ privacyMode: updated.privacyMode === true, enabled: updated.enabled !== false });
+    menubar.updateConfig({
+      privacyMode: updated.privacyMode === true,
+      enabled: updated.enabled !== false,
+      leftClick: updated.menubarLeftClick === 'open-menu' ? 'open-menu' : 'open-app',
+      showCount: updated.menubarShowCount !== false,
+    });
   }
 
   const menubarOptions = options?.menubar ?? {};
@@ -656,6 +715,8 @@ export function apply(ctx, config, options) {
     privacyMode: settings.get().privacyMode === true,
     masterEnabled: settings.get().enabled !== false,
     enabled: settings.get().menubarEnabled !== false,
+    leftClick: settings.get().menubarLeftClick === 'open-menu' ? 'open-menu' : 'open-app',
+    showCount: settings.get().menubarShowCount !== false,
     ...(menubarOptions.spawnImpl !== undefined ? { spawnImpl: menubarOptions.spawnImpl } : {}),
     ...(menubarOptions.helperPath !== undefined ? { helperPath: menubarOptions.helperPath } : {}),
     ...(menubarOptions.osascriptPath !== undefined ? { osascriptPath: menubarOptions.osascriptPath } : {}),
@@ -668,8 +729,8 @@ export function apply(ctx, config, options) {
     toggleEnabled: async () => {
       const current = settings.get();
       const updated = await settings.update({ enabled: !(current.enabled !== false) });
-      // Same post-write sync as POST /settings: the master switch turning off clears the
-      // unread ledger and the view's pause label follows.
+      // Same post-write sync as POST /settings: the popup master switch only flips the
+      // view's pause label / the pause item; the unread ledger stays untouched.
       syncMenubarFromSettings(updated);
       return updated;
     },

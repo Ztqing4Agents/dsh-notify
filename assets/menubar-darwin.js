@@ -9,10 +9,11 @@
  * NSTimer (0.5 s, common run-loop modes) checks the view file's mtime+size and redraws
  * only when it changed, and checks that the Host process is still alive.
  *
- * Interaction: the status item button has no persistent menu. A left click raises the
- * DSH window (`show-app`); a right click (or Control + left click) pops the menu with
- * `popUpStatusItemMenu`. Menu actions are reported back to the Host as one JSON line
- * on stdout: `{"action":"<action>"}\n`.
+ * Interaction: the status item button has no persistent menu. A right click (or Control +
+ * left click) always pops the menu with `popUpStatusItemMenu`; a plain left click either
+ * pops the menu (view.leftClick === 'open-menu') or raises the DSH window
+ * (`show-app`, the default). Menu actions are reported back to the Host as one JSON
+ * line on stdout: `{"action":"<action>"}\n`.
  *
  * Bridge notes (verified on macOS 26 / JavaScriptCore on this machine):
  *   - `ObjC.import('AppKit')` and `ObjC.import('objc')` are required before `$.NS…`.
@@ -181,6 +182,8 @@ function run(args) {
   var lastKey = '';
   var signature = '';
   var menu = null;
+  /** Current view facts the click block reads (kept outside applyView). */
+  var viewState = { leftClick: 'open-app' };
 
   /** Bound C kill(pid, 0): 0 while the Host process exists. */
   var killBound = false;
@@ -263,11 +266,19 @@ function run(args) {
         try {
           var ev = app.currentEvent;
           if (!ev || ev.isNil()) {
+            if (viewState.leftClick === 'open-menu' && menu !== null) {
+              statusItem.popUpStatusItemMenu(menu);
+              return;
+            }
             report('show-app');
             return;
           }
           var right = ev.type === $.NSEventTypeRightMouseUp || (ev.type === $.NSEventTypeLeftMouseUp && ev.modifierFlags & $.NSEventModifierFlagControl);
           if (right) {
+            if (menu !== null) statusItem.popUpStatusItemMenu(menu);
+            return;
+          }
+          if (viewState.leftClick === 'open-menu') {
             if (menu !== null) statusItem.popUpStatusItemMenu(menu);
             return;
           }
@@ -325,6 +336,7 @@ function run(args) {
     var sig = JSON.stringify(v);
     if (sig === signature) return;
     signature = sig;
+    viewState = { leftClick: v.leftClick === 'open-menu' ? 'open-menu' : 'open-app' };
     var i18n = v.i18n || {};
     var kinds = i18n.kinds || {};
     var items = Array.isArray(v.items) ? v.items : [];
@@ -341,6 +353,9 @@ function run(args) {
     // 1) top read-only status line: a disabled regular NSMenuItem (attributed title dims
     //    to the system secondary colour on light and dark menu bars alike).
     var headerText = count <= 0 ? (i18n.none || '') : count === 1 ? (i18n.some || '') : (i18n.many || '').replace('{count}', String(count));
+    if (v.paused === true && typeof i18n.pausedSuffix === 'string' && i18n.pausedSuffix !== '') {
+      headerText = headerText === '' ? i18n.pausedSuffix : headerText + ' \u00b7 ' + i18n.pausedSuffix;
+    }
     var header = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($(headerText), $(), $(''));
     header.setEnabled(false);
     try {
@@ -394,7 +409,7 @@ function run(args) {
     applyView(initial);
     lastKey = statKey(viewPath);
   } else {
-    applyView({ count: 0, items: [], i18n: {}, countText: '' });
+    applyView({ count: 0, items: [], i18n: {}, countText: '', leftClick: 'open-app' });
   }
 
   var timer = $.NSTimer.timerWithTimeIntervalRepeatsBlock(POLL_SECONDS, true, function () {

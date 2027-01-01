@@ -35,7 +35,7 @@ test('bus: messages are validated, posted to the same channel, and closed cleanl
 
   b.post({ type: 'notification-shown', key: 'k', sessionId: 's', tag: 'dsh-notify:k' });
   b.post({ type: 'notification-withdrawn', key: 'k', reason: 'return' });
-  b.post({ type: 'settings', settings: makeSettings({ soundMode: 'off' }) });
+  b.post({ type: 'settings', settings: makeSettings({ privacyMode: true }) });
   assert.deepEqual(seenA.map((m) => m.type), ['state', 'notification-shown', 'notification-withdrawn', 'settings']);
   a.close();
   a.close();
@@ -327,6 +327,7 @@ function makeHost() {
     hostVersion: undefined,
     supportedHosts: undefined,
     menubar: undefined,
+    mutedSessionTitles: undefined,
   };
   const waiters = [];
   const queued = [];
@@ -357,6 +358,7 @@ function makeHost() {
           ...(state.hostVersion !== undefined ? { hostVersion: state.hostVersion } : {}),
           ...(state.supportedHosts !== undefined ? { supportedHosts: state.supportedHosts } : {}),
           ...(state.menubar !== undefined ? { menubar: state.menubar } : {}),
+          ...(state.mutedSessionTitles !== undefined ? { mutedSessionTitles: state.mutedSessionTitles } : {}),
         });
       }
       if (url === '/api/dsh-notify/settings') {
@@ -406,11 +408,8 @@ async function bootRuntime(host, options = {}) {
   const doc = options.document ?? fakeDoc(true);
   // `navLocks: null` explicitly means "this navigator has no locks manager".
   const navLocks = options.navLocks === undefined ? locks : options.navLocks;
-  const badgeCalls = { set: [], cleared: 0 };
   const navigator = {
     locks: navLocks,
-    setAppBadge: (n) => { badgeCalls.set.push(n); return Promise.resolve(); },
-    clearAppBadge: () => { badgeCalls.cleared += 1; return Promise.resolve(); },
     language: options.language ?? 'en-US',
   };
   const obs = options.observable ?? fakeObservable(options.sessionKey ?? 'session-1');
@@ -425,7 +424,6 @@ async function bootRuntime(host, options = {}) {
     getNotificationCtor: () => spy.SpyNotification,
     navigator,
     Channel: hub.HubChannel,
-    getAudioContextCtor: options.getAudioContextCtor,
     window: win,
     document: doc,
     timers: options.timers,
@@ -433,7 +431,7 @@ async function bootRuntime(host, options = {}) {
     windowId: options.windowId ?? 'win-1',
     locale: options.locale ?? 'en',
   });
-  return { runtime, hub, spy, locks, clock, win, doc, badgeCalls, navigator, obs, opened, ctx };
+  return { runtime, hub, spy, locks, clock, win, doc, navigator, obs, opened, ctx };
 }
 
 /** A Web Locks fake whose request resolves when the lock is free; dispose aborts. */
@@ -469,7 +467,7 @@ test('runtime: handshake reads health+settings, becomes leader, shows one approv
   await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'runtime ready and leader');
   assert.equal(env.runtime.diag.state().bootId, BOOT_A);
   assert.equal(env.runtime.diag.state().seq, 10);
-  assert.equal(env.runtime.diag.settings.soundMode, 'system');
+  assert.equal(env.runtime.diag.settings.menubarLeftClick, 'open-app');
   // The long-poll started from the baseline cursor with the boot id.
   await until(() => host.state.calls.some((c) => c.url.startsWith('/api/dsh-notify/events')), 2000, 'first poll');
   const poll = host.state.calls.find((c) => c.url.startsWith('/api/dsh-notify/events'));
@@ -487,8 +485,7 @@ test('runtime: handshake reads health+settings, becomes leader, shows one approv
   assert.equal(env.runtime.diag.state().showCount, 1);
   assert.deepEqual(env.runtime.diag.state().activeKeys, ['session-a']);
   assert.equal(env.runtime.diag.state().pendingCount, 1);
-  assert.equal(env.runtime.diag.state().badgeCount, 1);
-  assert.deepEqual(env.badgeCalls.set, [1]);
+  assert.equal(env.runtime.diag.state().badgeCount, 1, 'the derived pending counter follows the pending count');
   runtime_dispose(env);
 });
 
@@ -505,7 +502,7 @@ test('runtime: a cold start with queued history at the same cursor emits nothing
   const env = await bootRuntime(host);
   await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
   await until(() => host.state.calls.some((c) => c.url.startsWith('/api/dsh-notify/events')), 2000, 'first poll');
-  assert.deepEqual(env.badgeCalls.set, [2], 'the baseline pending count syncs the badge');
+  assert.equal(env.runtime.diag.state().badgeCount, 2, 'the baseline pending count syncs the derived counter');
   assert.equal(env.spy.state.constructed.length, 0, 'no historical notification is replayed');
   assert.equal(env.runtime.diag.state().showCount, 0);
   runtime_dispose(env);
@@ -547,41 +544,35 @@ test('runtime: menubar status from /health is exposed in the state snapshot, and
   runtime_dispose(env2);
 });
 
-test('runtime: withdraw event closes the shown notification and clears the badge', async () => {
+test('runtime: withdraw event closes the shown notification and clears the pending counter', async () => {
   const host = makeHost();
   const env = await bootRuntime(host);
   await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
   host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11 })] });
   await until(() => env.spy.state.constructed.length === 1, 2000, 'shown');
   const n = env.spy.state.constructed[0];
-  const clearedBefore = env.badgeCalls.cleared;
   host.pushEvent({ bootId: BOOT_A, seq: 12, pendingCount: 0, events: [{ seq: 12, time: 1, kind: 'withdraw', key: 'session-a', sessionId: 'session-a', tag: 'dsh-notify:session-a', reason: 'settled' }] });
   await until(() => n.closed, 2000, 'closed by withdraw');
   assert.equal(n.closeCalls, 1);
   assert.deepEqual(env.runtime.diag.state().activeKeys, []);
   assert.equal(env.runtime.diag.state().badgeCount, 0);
-  assert.equal(env.badgeCalls.cleared, clearedBefore + 1);
   runtime_dispose(env);
 });
 
-test('runtime: settings event updates local settings and badgeEnabled false clears the badge', async () => {
+test('runtime: settings event updates local settings; the delivered notice stays silent:false', async () => {
   const host = makeHost();
   const env = await bootRuntime(host);
   await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
   host.pushEvent({ bootId: BOOT_A, seq: 11, pendingCount: 1, events: [makeShow({ seq: 11 })] });
   await until(() => env.spy.state.constructed.length === 1, 2000, 'shown');
-  assert.deepEqual(env.badgeCalls.set, [1]);
-  const clearedBefore = env.badgeCalls.cleared;
-  host.pushEvent({ bootId: BOOT_A, seq: 12, pendingCount: 1, events: [{ seq: 12, time: 2, kind: 'settings', settings: makeSettings({ soundMode: 'custom', badgeEnabled: false }) }] });
-  await until(() => env.runtime.diag.settings.soundMode === 'custom', 2000, 'settings updated');
-  assert.equal(env.runtime.diag.settings.badgeEnabled, false);
-  assert.equal(env.badgeCalls.cleared, clearedBefore + 1);
-  // Next show uses silent:true (custom) and plays the chime.
-  let audioStarts = 0;
+  assert.equal(env.runtime.diag.state().badgeCount, 1);
+  host.pushEvent({ bootId: BOOT_A, seq: 12, pendingCount: 1, events: [{ seq: 12, time: 2, kind: 'settings', settings: makeSettings({ privacyMode: true }) }] });
+  await until(() => env.runtime.diag.settings.privacyMode === true, 2000, 'settings updated');
+  // A later notice is formatted with the new settings and is never silenced by the plugin.
   host.pushEvent({ bootId: BOOT_A, seq: 13, pendingCount: 1, events: [makeShow({ seq: 13, notice: 'failed' })] });
   await until(() => env.spy.state.constructed.length === 2, 2000, 'second shown');
-  assert.equal(env.spy.state.constructed[1].options.silent, true);
-  void audioStarts;
+  assert.equal(env.spy.state.constructed[1].options.silent, false);
+  assert.equal(env.spy.state.constructed[1].options.body, '', 'privacyMode empties the body');
   runtime_dispose(env);
 });
 
@@ -718,8 +709,7 @@ test('runtime: follower windows never construct Notification and mirror the lead
   const hub = makeChannelHub();
   // Leader runtime.
   const leaderSpy = spyNotification();
-  const leaderBadge = { set: [], cleared: 0 };
-  const leaderNav = { locks: undefined, setAppBadge: (n) => { leaderBadge.set.push(n); }, clearAppBadge: () => { leaderBadge.cleared += 1; }, language: 'en-US' };
+  const leaderNav = { locks: undefined, language: 'en-US' };
   // Instead of navigator locks, drive the leader elector manually through an injected locks object.
   const leaderLocks = makeSingleLocks();
   leaderNav.locks = leaderLocks;
@@ -739,12 +729,11 @@ test('runtime: follower windows never construct Notification and mirror the lead
   // Follower: its navigator.locks is a manager that never grants until the leader releases.
   const blockedLocks = { request: () => new Promise(() => {}) };
   const followerSpy = spyNotification();
-  const followerBadge = { set: [], cleared: 0 };
   const follower = createAppRuntime({
     ctx: { uiSession: { adapter: { current: fakeObservable('s').observable } }, uiWorkspace: { openSession: () => {} } },
     fetch: host.fetch,
     getNotificationCtor: () => followerSpy.SpyNotification,
-    navigator: { locks: blockedLocks, setAppBadge: (n) => { followerBadge.set.push(n); }, clearAppBadge: () => { followerBadge.cleared += 1; }, language: 'en-US' },
+    navigator: { locks: blockedLocks, language: 'en-US' },
     Channel: hub.HubChannel,
     window: fakeWindow(),
     document: fakeDoc(true),
@@ -762,8 +751,8 @@ test('runtime: follower windows never construct Notification and mirror the lead
   await until(() => follower.diag.state().badgeCount === 1, 2000, 'follower badge updated');
   assert.equal(leaderSpy.state.constructed.length + followerSpy.state.constructed.length, 1, 'exactly one Notification across both windows');
   assert.equal(followerSpy.state.constructed.length, 0, 'the follower never constructs Notification');
-  assert.deepEqual(leaderBadge.set, [1]);
-  assert.deepEqual(followerBadge.set, [1]);
+  assert.equal(leader.diag.state().badgeCount, 1, 'the leader derives the pending counter from the stream');
+  assert.equal(follower.diag.state().badgeCount, 1, 'the follower mirrors it over the bus');
   assert.equal(follower.diag.state().pendingCount, 1);
   // Only the leader's loop ever requested /events: after the event it issued its next
   // (blocked) poll, so the total equals the leader's own request count.
@@ -946,7 +935,8 @@ test('runtime: diagnostics snapshot carries permission, pollPhase, locale and st
     assert.equal(snap.pollPhase, 'connected');
     assert.equal(snap.locale, 'en');
     assert.equal(typeof env.runtime.translate('notice.approval.title', { session: 'X' }), 'string');
-    assert.equal(env.runtime.translate('settings.summary.status'), 'Notifications {enabled} · Sound: {sound}');
+    assert.equal(env.runtime.translate('settings.summary.desktopOn'), 'Desktop notifications on');
+    assert.equal(env.runtime.translate('settings.summary.join'), ' · ');
     // A local subscription lets the runtime translator change with the locale.
     let localeListener = null;
     let activeLocale = 'en-US';
@@ -970,7 +960,7 @@ test('runtime: diagnostics snapshot carries permission, pollPhase, locale and st
       localeListener?.();
       assert.ok(seen.length >= 1);
       assert.equal(r2.getSnapshot().locale, 'zh');
-      assert.equal(r2.translate('settings.summary.status'), '通知{enabled} · 提示音：{sound}');
+      assert.equal(r2.translate('settings.summary.desktopOff'), '桌面通知已关闭');
       assert.notEqual(before, r2.getSnapshot());
     } finally {
       r2.dispose();
@@ -1252,6 +1242,74 @@ test('validate: menubarEnabled defaults to true when missing and rejects a non-b
   assert.equal(normalizeSettings(base).menubarEnabled, true, 'older Host settings without the field normalize to the default');
   assert.equal(normalizeSettings(makeSettings({ menubarEnabled: false })).menubarEnabled, false);
   assert.equal(normalizeSettings(makeSettings({ menubarEnabled: 'off' })), null);
+});
+
+test('validate: normalizeHealth narrows mutedSessionTitles and drops malformed entries', () => {
+  const base = { ok: true, version: '0.1.0', platform: 'darwin', desktop: true, bootId: 'b', seq: 1, pendingCount: 0, faults: [] };
+  // Missing field: an older Host still parses, and the map normalizes to empty.
+  assert.deepEqual(normalizeHealth(base).mutedSessionTitles, {});
+  // Well-formed map survives intact.
+  assert.deepEqual(
+    normalizeHealth({ ...base, mutedSessionTitles: { 'sess-a': 'Refactor build', 'sess-b': 'Docs' } }).mutedSessionTitles,
+    { 'sess-a': 'Refactor build', 'sess-b': 'Docs' },
+  );
+  // Non-object payloads collapse to an empty map (never a parse failure).
+  for (const bad of ['x', 42, null, true, [], ['a'], undefined]) {
+    const health = normalizeHealth({ ...base, mutedSessionTitles: bad });
+    assert.notEqual(health, null, `payload ${JSON.stringify(bad)} still parses`);
+    assert.deepEqual(health.mutedSessionTitles, {}, `payload ${JSON.stringify(bad)} drops to empty`);
+  }
+  // Individual entries: non-string, empty and whitespace-only titles are dropped; the id itself is kept verbatim.
+  const mixed = normalizeHealth({
+    ...base,
+    mutedSessionTitles: { keep: 'Title', numeric: 5, nullish: null, empty: '', blank: '   ', object: { a: 1 }, array: ['x'], '': 'empty id' },
+  });
+  assert.deepEqual(mixed.mutedSessionTitles, { keep: 'Title' });
+  // A non-empty id mapping to a title with surrounding spaces is kept as shipped (the Host already cleaned it).
+  assert.deepEqual(normalizeHealth({ ...base, mutedSessionTitles: { s: ' Padded ' } }).mutedSessionTitles, { s: ' Padded ' });
+});
+
+test('validate: normalizeSettings defaults and validates menubarLeftClick / menubarShowCount', () => {
+  const withLeftClick = makeSettings();
+  delete withLeftClick.menubarLeftClick;
+  delete withLeftClick.menubarShowCount;
+  const normalized = normalizeSettings(withLeftClick);
+  assert.equal(normalized.menubarLeftClick, 'open-app', 'an older Host settings without the field takes the default');
+  assert.equal(normalized.menubarShowCount, true);
+  assert.equal(normalizeSettings(makeSettings({ menubarLeftClick: 'open-menu' })).menubarLeftClick, 'open-menu');
+  assert.equal(normalizeSettings(makeSettings({ menubarShowCount: false })).menubarShowCount, false);
+  // Both values are accepted for the enum; anything else rejects the whole document.
+  for (const bad of ['open-settings', 'OPEN-MENU', '', 1, true, null, {}]) {
+    assert.equal(normalizeSettings(makeSettings({ menubarLeftClick: bad })), null, `menubarLeftClick=${JSON.stringify(bad)}`);
+  }
+  for (const bad of ['yes', 1, null, 0, {}]) {
+    assert.equal(normalizeSettings(makeSettings({ menubarShowCount: bad })), null, `menubarShowCount=${JSON.stringify(bad)}`);
+  }
+  // The deprecated keys are simply unknown fields: they never break normalization, they are dropped.
+  const legacy = makeSettings();
+  legacy.soundMode = 'off';
+  legacy.badgeEnabled = false;
+  const fromLegacy = normalizeSettings(legacy);
+  assert.notEqual(fromLegacy, null, 'an old Host settings document still normalizes');
+  assert.equal('soundMode' in fromLegacy, false, 'the removed keys do not survive normalization');
+  assert.equal('badgeEnabled' in fromLegacy, false);
+  // Every field survives the round trip.
+  assert.deepEqual(normalizeSettings(makeSettings()), makeSettings());
+});
+
+test('runtime: mutedSessionTitles from /health reach the state snapshot and default to an empty map', async () => {
+  const host = makeHost();
+  host.state.mutedSessionTitles = { 'sess-m': 'Muted build' };
+  const env = await bootRuntime(host);
+  await until(() => env.runtime.diag.ready, 2000, 'ready');
+  assert.deepEqual(env.runtime.diag.state().mutedSessionTitles, { 'sess-m': 'Muted build' });
+  runtime_dispose(env);
+
+  const host2 = makeHost();
+  const env2 = await bootRuntime(host2);
+  await until(() => env2.runtime.diag.ready, 2000, 'ready');
+  assert.deepEqual(env2.runtime.diag.state().mutedSessionTitles, {}, 'an older Host without the field yields an empty map');
+  runtime_dispose(env2);
 });
 
 test('runtime: handleEvent(focus) goes through the click handler path: window.focus + openSession, never a Notification', async () => {

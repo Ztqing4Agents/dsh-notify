@@ -55,5 +55,6 @@ export function fallbackState(): RuntimeState {
     compatHint: null,
     malformedEvents: 0,
     menubar: null,
+    mutedSessionTitles: {},
   };
 }

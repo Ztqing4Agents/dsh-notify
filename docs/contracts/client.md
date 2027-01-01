@@ -14,7 +14,7 @@
 
 `src/client/app/index.tsx` 是浏览器入口（`client.js` 以包名 `@ztqing4agents/dsh-notify` 注册到 `window.__ModuleLoader__`）。`apply(ctx)` 每次页面加载执行一次：`createAppRuntime({ ctx })` 建运行时，`injectStyles()` 注入样式，`registerSeats()` 注册两个槽位；`ctx.effect` 清理时释放槽位、移除样式并调用 `runtime.dispose()`。
 
-`createAppRuntime(options)` 组装 API 客户端、投递与传输子系统：启动时读 `GET /health`（采纳 `bootId`、`seq`、`pendingCount`、`hostVersion`、`supportedHosts` 基线）与 `GET /settings`，然后 `ready = true` 并 `leader.start()`；`dispose()` 幂等，中止 Long-Poll、释放 leader 锁、退订监听、关闭通知、释放音频上下文、移除诊断全局。
+`createAppRuntime(options)` 组装 API 客户端、投递与传输子系统：启动时读 `GET /health`（采纳 `bootId`、`seq`、`pendingCount`、`hostVersion`、`supportedHosts`、`mutedSessionTitles` 基线）与 `GET /settings`，然后 `ready = true` 并 `leader.start()`；`dispose()` 幂等，中止 Long-Poll、释放 leader 锁、退订监听、关闭通知、移除诊断全局。
 
 ## 传输层
 
@@ -24,7 +24,7 @@
 
 **Long-Poll 循环**（仅 Leader 启动）：
 
-- 启动读 `GET /health`，以 `bootId` 与 `seq` 为基线，历史永不重放，只用 `pendingCount` 同步角标；每次请求 `GET /events?after=<cursor>&boot=<bootId>&timeout=25`，35s 一次性超时兜底。
+- 启动读 `GET /health`，以 `bootId` 与 `seq` 为基线，历史永不重放，只用 `pendingCount` 同步活跃通知数；每次请求 `GET /events?after=<cursor>&boot=<bootId>&timeout=25`，35s 一次性超时兜底。
 - 响应 `bootId` 变化时重置为新基线并通知 `onBaseline`，不触发通知；同一启动内 `seq > cursor` 的事件按 `seq` 升序交给 `onEvents` 并更新游标；空 `events` 是正常心跳，立即发下一次请求。
 - 网络失败或超时进入退避：基数 `DEFAULT_BACKOFF_MS`（`[500, 1000, 2000, 5000]`，最后一步重复），每次加 ±20% jitter；成功后计数归零。`nudge()` 只在退避期间生效：结束等待、清零计数后重试；`online` 与 `focus` 调用它，在途 Long-Poll 不被中断；Follower 为空操作。
 - 响应结构异常经 `onMalformed` 计数供未知宿主自检，成功解析后重置。`pollPhase` 为 `idle` → `polling` → `connected` ↔ `reconnecting`，诊断卡与 `window.__dshNotify.state().pollPhase` 读取它。
@@ -32,18 +32,15 @@
 ## 投递层
 
 **Notifier**：每次 `show` 动态解析 `Notification` 构造器，权限 `denied` 时返回 `null` 并记 `notification-denied`。构造固定为 `new Ctor(formatted.title, { body, tag, renotify: true, silent })`，**绝不传 `icon`**（[AGENTS.md](../../AGENTS.md) 硬约束 1）。活跃通知按 `key` 存于 `activeMap`；同 `key` 先 `close()` 旧实例；`close(key)` / `closeAll()` 幂等。
+**提示音与角标归属**：`Formatter` 固定 `silent: false`，提示音完全交由操作系统通知设置控制，客户端不含音频模块；应用角标（`navigator.setAppBadge`）不在本插件的职责内，未读会话数只体现在菜单栏角标。
 
 **AttentionGate**：活动监听只有 `pointerdown`、`keydown`、`wheel`，`lastActiveAt` 写入 1 秒节流；无 `setInterval`，闲置状态按需计算。窗口失焦，或 `idleAwayMinutes > 0` 且距上次活动达到阈值，即视为 away；`0` 关闭前台闲置规则。
 
 **投递判定**（`suppressionReason`）顺序固定：`disabled` → `kind-off` → `muted`（按 `sessionId` 或 `key`）→ `subagent-muted` → 非 `completed` 放行 → 完成策略：`never` → `policy-never`；`other-session` 仅非当前会话放行（当前会话 → `policy-other-session-current`）；`always` 放行；`background`（默认）仅 away 时放行，否则 `policy-background-active`。`/test` 合成通知同样经过判定。
 
-**提示音与 `silent` 互斥**：`system` 时 `silent: false` 由系统播放；`off` / `custom` 时 `silent: true`，`custom` 另由 `AudioPlayer` 用 WebAudio 合成一次轻音，失败吞掉并记诊断。
-
-**AppBadge**：值 `badgeEnabled ? pendingCount : 0`，只在变化时调用 `setAppBadge` / `clearAppBadge`；`try/catch` + `.catch`。
-
 **ClickHandler**：点击后依次 `window.focus()`、`ctx.uiWorkspace.openSession(sessionId)`（签名见 [host-support.md](host-support.md)）；仅当页面看起来是 Windows 时发起 `POST /api/dsh-notify/focus`，错误吞掉并记 `focus-request-failed`；macOS / Linux 不发起。`handleEvent` 收到 `focus` 事件（菜单栏点击某会话）时复用同一路径：`clickHandler.onClick(event.sessionId)`，不构造通知。
 
-**Formatter**：纯函数 `formatNotice(event, settings, t)`；标题来自 i18n（键见 `locale/*.json`，空标题用 `notice.unknownSession`）。`completed` 的 `source === 'burst'`、`key === 'summary'` 或 `meta.summaryCount` 为正数任一成立即判为摘要；正文取 `event.detail`，`privacyMode` 为真时为空串；`silent = settings.soundMode !== 'system'`；`tag` 沿用 `dsh-notify:<key>`。
+**Formatter**：纯函数 `formatNotice(event, settings, t)`；标题来自 i18n（键见 `locale/*.json`，空标题用 `notice.unknownSession`）。`completed` 的 `source === 'burst'`、`key === 'summary'` 或 `meta.summaryCount` 为正数任一成立即判为摘要；正文取 `event.detail`，`privacyMode` 为真时为空串；`silent` 恒为 `false`；`tag` 沿用 `dsh-notify:<key>`。
 
 ## 会话跟随与 Presence
 
@@ -53,14 +50,26 @@
 
 ## 设置页与右键静音
 
-**入口与槽位**：插件 → `@ztqing4agents/dsh-notify` → 设置。配置界面只挂 `plugins.bundle.config`（`key: '@ztqing4agents/dsh-notify'`）；状态只保存在 `$DSH_HOME/dsh-notify/settings.json`，经 `POST /api/dsh-notify/settings` 写入。组件适配 `PluginConfigViewProps`（`view: 'summary' | 'page'`、忽略 `form`）：`summary` 输出一行紧凑状态摘要，`page` 渲染完整分组配置。
+**入口与槽位**：插件 → `@ztqing4agents/dsh-notify` → 设置。配置界面只挂 `plugins.bundle.config`（`key: '@ztqing4agents/dsh-notify'`）；状态只保存在 `$DSH_HOME/dsh-notify/settings.json`，经 `POST /api/dsh-notify/settings` 写入。组件适配 `PluginConfigViewProps`（`view: 'summary' | 'page'`、忽略 `form`）：`summary`（`SettingsSummaryView`）输出一行紧凑状态摘要，`page` 渲染完整设置页。
 
-**完整设置页**无自身业务状态：读运行时快照、写经 `runtime.updateSettings(patch)`、测试经 `runtime.triggerTest(kind)`。五个内嵌分组：通知行为（`enabled`、`menubarEnabled`、`soundMode` 三选、`idleAwayMinutes` 0–60）、事件类型（`approval`、`question`、`completed`、`failed`、`burst`；`question` 合并 `choice` 与 `input`，两者都真才开、切换双写）、免打扰与静音（`privacyMode`、`mutedSessionIds`）、
-一键测试（`POST /test`，状态行显示最近结果）、运行诊断（权限、`pollPhase`、窗口身份、最近投递或抑制、菜单栏角标状态；`compatHint === 'unknown-host'` 时显示提示）。
+**完整设置页**无自身业务状态：读运行时快照、写经 `runtime.updateSettings(patch)`、测试经 `runtime.triggerTest(kind)`。`SettingsSection.tsx` 拆为 `DesktopNotifyCard` / `MenubarCard` / `RulesCard` / `DeveloperPanel` 四个小组件；体例对齐宿主「包含的组件」卡片规范——纯 `--dsw-*` token、`1px solid var(--dsw-alias-border-l2)` 边框、`10px` 圆角、`4px 16px` 内边距、标题 13px/600，不用页签，一屏可见全部核心配置。
+顶部异常提示横幅只在 `Notification.permission === 'denied'`、`compatHint === 'unknown-host'`、`settingsError`（保存失败）时条件渲染，健康时零占位。
 
-**菜单栏角标开关**：`settings.group.behavior` 卡片里的「macOS 菜单栏未读角标」开关，绑定 `settings.menubarEnabled`（默认 `true`），标签 `settings.menubar.label`、提示 `settings.menubar.hint`；非 macOS 上只是保存一个布尔值，Host 不会拉起助手。
+- **桌面通知卡片**：`启用桌面通知` Switch → `enabled`；`离开多久后仍提醒` SegmentedControl → `idleAwayMinutes`（关闭 0 / 1 / 3 / 5 分钟四档），`enabled === false` 时该档位弱化禁用。
+- **macOS 菜单栏卡片**（仅 `health.menubar.supported !== false` 时渲染，非 macOS 整卡隐藏）：`启用菜单栏未读角标` Switch → `menubarEnabled`；
+  `左键点击行为` SegmentedControl → `menubarLeftClick`（唤起应用 / 展开菜单，副文案注明右键始终展开菜单）；`在图标旁显示未读数` Switch → `menubarShowCount`；`menubarEnabled === false` 时后两项禁用。
+- **提醒规则卡片**：触发事件紧凑 2×2 网格（审批请求 `approval` / 需要回复或选择 `choice` + `input` 联动 / 任务完成 `completed` / 执行失败 `failed`；`events.burst` 默认开启，设置页不再提供开关）；
+  `隐私模式` Switch → `privacyMode`；`忽略子代理消息` Switch → `muteSubagents`；`已静音会话` 列表 → `mutedSessionIds`：无输入框与「静音当前会话」按钮，为空显示一行轻提示，
+  非空时优先显示 `mutedSessionTitles[id]`，查不到时截断 ID 并以 `title` 悬浮完整 ID，每项右侧「取消静音」，数量 ≥2 时标题右侧「全部取消静音」。
+- **底部工具栏**（卡片之外）：左侧 `开发者与诊断` Switch（纯前端本地态，默认关闭）展开 `DeveloperPanel`——一键测试（审批请求 / 回复完成 / 任务中断三个按钮，
+  `enabled === false && menubarEnabled === true` 时提示测试结果仅写入菜单栏未读）与运行诊断（6px 语义状态点，通知权限、`pollPhase`、窗口身份、最近一次投递、菜单栏角标状态，非 macOS 该行显示「当前平台不支持」）；
+  右侧 `恢复默认`（`Button variant="ghost"`，与默认值一致时禁用，首次点击变行内二次确认「确认恢复默认？」3 秒自动复原，二次点击提交默认配置补丁）。
+
+**设置摘要**：`SettingsSummaryView`（`view === 'summary'`）不再展示提示音，改为反映桌面通知与菜单栏状态（如「桌面通知已开启 · 菜单栏角标已开启」），非 macOS 只显示桌面通知状态。
 
 **诊断卡菜单栏字段**：`describeDiagnostics` 读 `state.menubar`（来自 `/health` 的可选 `menubar` 块，Host 不提供时为 `null` → 空串）：`!supported` → 「当前平台不支持」，`!enabled` → 「已关闭」，`active` → 「运行中 · {count} 个未读会话」，否则「未运行 · {count} 个未读会话」（键见 `settings.diag.menubar.*`）。
+
+**只读宿主原语**：客户端只导出 `Button`、`SegmentedControl`、`Switch`（`host-shell/primitives.ts` 的 `PRIMITIVE_NAMES` 与 [architecture.md](architecture.md) 一致）；`Input` 原语在本版移除，静音会话不再手工输入 ID。
 
 **会话右键静音**（`SessionMenuMuteItem.tsx`，Legacy 槽位 `sidebar.workspaces.session.menu.item`，id `dsh-notify:session-mute`，order 500）：宿主传入 `{ sessionId, displayTitle, useMenuOpenState }`；组件渲染 `role="menuitem"` 按钮，标签在「静音此会话 / 取消静音」间切换，点击先 `setMenuOpen(false)`，再切换 `mutedSessionIds` 中的 `sessionId` 并整体提交。
 

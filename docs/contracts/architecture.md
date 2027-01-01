@@ -28,12 +28,12 @@ Host 入口导出 `name`、`inject = ['webServer', 'agents', 'sessions']`、`app
 | `lib/**` | `tracker` 状态机、`notices` 队列、`unread` 未读账本、`menubar` 菜单栏控制器、`snippet` 清洗、`settings-store` 校验与原子写、`focus` 抬窗、`loopback`/`http` 围栏、`routes` 装配、`shared/*` | 只依赖 `node:*` 与彼此 |
 | `assets/menubar-darwin.js` | macOS 菜单栏 JXA 助手（`osascript -l JavaScript` 解释执行）；文案来自 Host 写入的 `menubar-view.json` | 只经 `lib/menubar.js` 拉起 |
 | `src/client/app/**` | 组合根 `apply`、`createAppRuntime()`、`dispose()`、槽位注册、诊断全局 | 依赖 `domains/**`、`shared/**`、`host-shell/**` |
-| `src/client/domains/{transport,delivery,settings}/**` | 传输（leader、bus、long-poll）、投递（notifier、gate、audio、badge、click、formatter、watcher）、设置页与右键静音 | 组间不互 import |
+| `src/client/domains/{transport,delivery,settings}/**` | 传输（leader、bus、long-poll）、投递（notifier、gate、click、formatter、watcher）、设置页与右键静音；提示音交系统、无应用角标，故不含 audio / badge 模块 | 组间不互 import |
 | `src/client/shared/**` | `api`、`validate`、`types`、`i18n`、`timeout`、`storage` | 无 domain 依赖 |
 | `src/client/host-shell/**` | `primitives.ts` 宿主原语唯一出口；`styles.ts` 样式唯一注入器；`tokens.css` 静态参考 | 只有 `primitives.ts` import 宿主原语包 |
 | `locale/{zh,en}.json` | 文案唯一真源，单层扁平点号键 | 构建期内联进 `client.js` |
 
-`host-shell/primitives.ts` 白名单只导出 `Button`、`Input`、`SegmentedControl`、`Switch`（C11）。`host-shell/styles.ts` 是唯一允许创建与挂载 `<style>` 的模块（C8 白名单）。
+`host-shell/primitives.ts` 白名单只导出 `Button`、`SegmentedControl`、`Switch`（C11；`Input` 已随静音手工输入框一并移除）。`host-shell/styles.ts` 是唯一允许创建与挂载 `<style>` 的模块（C8 白名单）。
 `tokens.css` 不被 import，只是 `.ntf_tokens` 作用域下的静态参考表（C14 校验其与 `scripts/sync-host-tokens.mjs` 一致）。
 
 ## 构建流水线
@@ -68,12 +68,13 @@ GET /api/dsh-notify/events（Long-Poll）或 GET /health（基线 bootId + seq�
         │
         ▼
 Client longpoll.ts（仅 Leader）──► runtime.ts handleEvent()
-        ├─ AttentionGate / Formatter / Notifier / Audio / AppBadge
+        ├─ AttentionGate / Formatter / Notifier
         ▼
 BroadcastChannel('dsh-notify-bus')：state / notification-shown / notification-withdrawn / settings 扇出
 ```
 
 反向链路两条：`POST /presence`（焦点或当前会话变化时上报；`focused && activeSessionId && keepOnReturn !== true` 时对会话执行 `withdraw('return')` 并触发未读聚焦清零）与 `POST /settings`（写盘并 `broadcastSettings`，Long-Poll 立即推 `settings` 给所有窗口，同时同步未读账本与菜单栏）。
+双开关在此解耦：`enabled` 只作用于弹窗（含 `isNoticeAllowed` 总开关与菜单栏的暂停桌面弹窗动作），`menubarEnabled` 独立作用于菜单栏助手与未读账本，`syncMenubarFromSettings` 只在 `menubarEnabled === false` 时清空账本。`/health` 额外经 `resolveSessionTitles` 回调提供只读派生字段 `mutedSessionTitles`，不改路由表与 schema。
 Client 切回会话时还先在本地 `notifier.close(key)`，Host 的 `withdraw` 到达后再关一次，幂等。
 
 ## macOS 菜单栏助手生命周期
@@ -83,7 +84,8 @@ Client 切回会话时还先在本地 `notifier.close(key)`，Host 的 `withdraw
 
 - Host → 助手：`view.json` 以 `writeFileAtomic` 原子替换（临时文件 + `rename`），按 200 ms 节流合并，只落最新快照；失败记 warn 等下次刷新。文案（状态行、菜单项、类型标签）由 `lib/menubar.js` 从 `locale/{zh,en}.json` 生成并随 `privacyMode` 置空标题。
 - 助手 → Host：每完成一个动作向 stdout 写一行 JSON `{"action":"<key>"}`；Host 用 readline 逐行解析并分发：`show-app`（`/usr/bin/open dsh://open`）、`open:<sessionId>`（`dsh://open` + `queue.focusSession()` 下发 `focus` 事件 + 清该会话未读）、`mark-all-read`（清空账本）、`toggle-enabled`（翻转 `settings.enabled` 并广播 `settings`）；stderr 按块截断记 warn。
-- 交互：状态栏按钮不常驻菜单——左键直接 `show-app`，右键（或 Control + 左键）用 `popUpStatusItemMenu` 弹菜单；菜单项经 `representedObject` 携带动作键；图标为内联官方鲸鱼轮廓（CoreGraphics `CGPath` + `CGBitmapContext` 渲染 1x/2x template `NSImage`），自动适配浅/深色。
+- 交互：状态栏按钮不常驻菜单——左键按 `view.leftClick === 'open-menu'` 弹菜单、否则上报 `show-app`，右键（或 Control + 左键）始终用 `popUpStatusItemMenu` 弹菜单；菜单项经 `representedObject` 携带动作键；图标为内联官方鲸鱼轮廓（CoreGraphics `CGPath` + `CGBitmapContext` 渲染 1x/2x template `NSImage`），自动适配浅/深色。
+  `view.showCount === false` 时只画图标不写数字（`countText` 为空串），`view.paused === true` 时菜单顶部状态行追加「 · 弹窗已暂停」后缀，暂停/恢复项文案为「暂停桌面弹窗 / 恢复桌面弹窗」。
 - 防孤儿：助手用 `app.run()` 原生事件循环，NSTimer 每 500 ms 用 `$.kill(hostPid, 0)` 检查宿主存活，宿主消失即 `terminate`；`stop()`/`dispose()` 直接 `kill('SIGTERM')`。
 - 异常退出：线性退避重启，最多 5 次后熔断降级（记 `menubar_crashed` 故障），此后不再 spawn；`code 0` 不算崩溃，稳定运行后退出重置计数。
 
@@ -124,4 +126,4 @@ Client 的 `apply(ctx)` 创建运行时、注入样式，再通过 `ctx.slots.in
 - `npm run build` 退出 0（两次构建逐字节一致）；`npm run check`、`npm test` 退出 0。
 - `node scripts/test-compat.mjs --host 0.4.0-rc.1` 与 `node scripts/verify-phase4.mjs` 退出 0。
 - 构建后 `git diff --exit-code -- client.js` 为空，入库产物与源码一致。
-- 打开插件详情页，设置分组渲染完整；全局设置弹窗侧栏无本插件分区。
+- 打开插件详情页，单页三卡片（桌面通知 / macOS 菜单栏 / 提醒规则）与底部工具栏渲染完整；全局设置弹窗侧栏无本插件分区。

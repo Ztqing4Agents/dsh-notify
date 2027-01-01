@@ -11,8 +11,8 @@ export type NoticeKind = 'approval' | 'choice' | 'input' | 'completed' | 'failed
 /** What to do when a `completed` notice arrives. */
 export type CompletedPolicy = 'background' | 'other-session' | 'always' | 'never';
 
-/** How the notification sound is produced. */
-export type SoundMode = 'system' | 'off' | 'custom';
+/** What a plain left click on the macOS menu-bar icon does. */
+export type MenubarLeftClick = 'open-app' | 'open-menu';
 
 /** Supported UI locales. */
 export type Locale = 'zh' | 'en';
@@ -56,12 +56,14 @@ export interface Settings {
   idleAwayMinutes: number;
   keepOnReturn: boolean;
   privacyMode: boolean;
-  soundMode: SoundMode;
-  badgeEnabled: boolean;
   muteSubagents: boolean;
   mutedSessionIds: string[];
   /** Whether the macOS menu-bar unread badge is on (default true; other platforms ignore it). */
   menubarEnabled: boolean;
+  /** Whether a plain left click raises DSH (`open-app`) or pops the unread menu (`open-menu`). */
+  menubarLeftClick: MenubarLeftClick;
+  /** Whether the icon shows the unread count next to the whale mark (default true). */
+  menubarShowCount: boolean;
 }
 
 /** A `show` stream event. */
@@ -135,6 +137,8 @@ export interface HealthResponse {
   supportedHosts?: readonly string[] | undefined;
   /** macOS menu-bar badge status; optional so an older Host without the field still parses. */
   menubar?: MenubarStatus | undefined;
+  /** Display titles for the muted session ids (read-only, optional, best effort). */
+  mutedSessionTitles?: Record<string, string> | undefined;
 }
 
 /** Menu-bar badge status reported by `GET /health`. */
@@ -323,8 +327,6 @@ export interface StorageLike {
 /** Minimal navigator contract (locks, badge, language). */
 export interface NavigatorLike {
   readonly locks?: LockManagerLike | undefined;
-  setAppBadge?: ((contents?: number) => Promise<void> | void) | undefined;
-  clearAppBadge?: (() => Promise<void> | void) | undefined;
   readonly language?: string | undefined;
 }
 

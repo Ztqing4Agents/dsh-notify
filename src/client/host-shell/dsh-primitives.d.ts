@@ -2,8 +2,8 @@
  * Ambient declarations for the host UI primitives this plugin imports from
  * `@deepseek-ai/dsh-client-ui-primitives/client`. The real package is a browser module
  * whose own imports do not resolve during type checking; these declarations transcribe
- * the props of the four primitives re-exported by `host-shell/primitives.ts` from the
- * host 0.4.0-rc.1 sources (Switch.tsx, SegmentedControl.tsx, Button.tsx, Input.tsx).
+ * the props of the three primitives re-exported by `host-shell/primitives.ts` from the
+ * host 0.4.0-rc.1 sources (Switch.tsx, SegmentedControl.tsx, Button.tsx).
  *
  * This is an ambient script file: it has no top-level import or export.
  */
@@ -14,7 +14,7 @@ declare module '*.css' {
 }
 
 declare module '@deepseek-ai/dsh-client-ui-primitives/client' {
-  import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
+  import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
   /** Two-state toggle: `label` is the required accessible name. */
   export function Switch(props: {
@@ -55,8 +55,4 @@ declare module '@deepseek-ai/dsh-client-ui-primitives/client' {
     children?: ReactNode;
   } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className'>): ReactNode;
 
-  /** Single-line input atom: wrapper span with a native input inside. */
-  export function Input(props: {
-    className?: string;
-  } & InputHTMLAttributes<HTMLInputElement>): ReactNode;
 }

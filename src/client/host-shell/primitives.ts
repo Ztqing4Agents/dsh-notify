@@ -8,7 +8,6 @@
  */
 export {
   Button,
-  Input,
   SegmentedControl,
   Switch,
 } from '@deepseek-ai/dsh-client-ui-primitives/client';
@@ -16,7 +15,6 @@ export {
 /** The host primitive names this plugin is allowed to use, in a stable order. */
 export const PRIMITIVE_NAMES: readonly string[] = Object.freeze([
   'Button',
-  'Input',
   'SegmentedControl',
   'Switch',
 ]);

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { NoticeQueue, isNoticeAllowed } from '../../lib/notices.js';
+import { NoticeQueue, isNoticeAllowed, isUnreadAllowed } from '../../lib/notices.js';
 import { BURST_WINDOW_MS, RING_CAPACITY, TAG_PREFIX } from '../../lib/shared/constants.js';
 
 /**
@@ -469,5 +469,61 @@ describe('NoticeQueue: waitForEvents', () => {
     queue.dispose();
     assert.equal(await pending, null);
     assert.equal(queue.waiterCount, 0);
+  });
+});
+
+describe('notices: isNoticeAllowed / isUnreadAllowed decoupled master switches', () => {
+  it('isNoticeAllowed consults the desktop-popup master switch `enabled`', () => {
+    const notice = { sessionId: 'sess-a', kind: 'approval' };
+    assert.equal(isNoticeAllowed({ enabled: true }, notice), true);
+    assert.equal(isNoticeAllowed({ enabled: false }, notice), false);
+    assert.equal(isNoticeAllowed({}, notice), true, 'a missing master switch defaults to allowed');
+    assert.equal(isNoticeAllowed(null, notice), true, 'a non-object settings value never suppresses');
+  });
+
+  it('isNoticeAllowed ignores menubarEnabled: the two switches are independent', () => {
+    const notice = { sessionId: 'sess-a', kind: 'completed' };
+    assert.equal(isNoticeAllowed({ enabled: true, menubarEnabled: false }, notice), true);
+    assert.equal(isNoticeAllowed({ enabled: false, menubarEnabled: true }, notice), false);
+  });
+
+  it('isUnreadAllowed consults menubarEnabled and ignores the popup master switch', () => {
+    const notice = { sessionId: 'sess-a', kind: 'approval' };
+    assert.equal(isUnreadAllowed({ menubarEnabled: true }, notice), true);
+    assert.equal(isUnreadAllowed({ menubarEnabled: false }, notice), false);
+    assert.equal(isUnreadAllowed({}, notice), true, 'a missing menubarEnabled defaults to allowed');
+    assert.equal(isUnreadAllowed({ enabled: false, menubarEnabled: true }, notice), true, 'popups off keeps the ledger counting');
+    assert.equal(isUnreadAllowed({ enabled: true, menubarEnabled: false }, notice), false);
+    assert.equal(isUnreadAllowed(null, notice), true);
+  });
+
+  it('both gates share the per-kind, muted-session and subagent rules', () => {
+    const cases = [
+      [{ events: { approval: false }, enabled: true, menubarEnabled: true }, { sessionId: 's', kind: 'approval' }, false],
+      [{ events: { approval: true }, enabled: true, menubarEnabled: true }, { sessionId: 's', kind: 'approval' }, true],
+      [{ events: { completed: false }, enabled: true, menubarEnabled: true }, { sessionId: 's', kind: 'completed' }, false],
+      [{ mutedSessionIds: ['muted'], enabled: true, menubarEnabled: true }, { sessionId: 'muted', kind: 'failed' }, false],
+      [{ mutedSessionIds: ['muted'], enabled: true, menubarEnabled: true }, { sessionId: 'other', kind: 'failed' }, true],
+      [{ muteSubagents: true, enabled: true, menubarEnabled: true }, { sessionId: 's', kind: 'approval', subagent: true }, false],
+      [{ muteSubagents: false, enabled: true, menubarEnabled: true }, { sessionId: 's', kind: 'approval', subagent: true }, true],
+      [{ muteSubagents: true, enabled: true, menubarEnabled: true }, { sessionId: 's', kind: 'approval' }, true],
+    ];
+    for (const [settings, notice, expected] of cases) {
+      assert.equal(isNoticeAllowed(settings, notice), expected, `isNoticeAllowed ${JSON.stringify(notice)}`);
+      assert.equal(isUnreadAllowed(settings, notice), expected, `isUnreadAllowed ${JSON.stringify(notice)}`);
+    }
+  });
+
+  it('turning the popup switch off suppresses queue.show while menubarEnabled=false never does', () => {
+    const { queue, settings } = make();
+    settings.value.enabled = false;
+    assert.equal(queue.show({ sessionId: 'sess-a', kind: 'approval' }), null, 'popups off: the notice is not published');
+    assert.equal(queue.currentSeq, 0);
+    settings.value.enabled = true;
+    settings.value.menubarEnabled = false;
+    const shown = queue.show({ sessionId: 'sess-a', kind: 'approval' });
+    assert.notEqual(shown, null, 'menu-bar switch off must not suppress the desktop popup');
+    assert.equal(queue.currentSeq, 1);
+    assert.equal(queue.activeNotices().length, 1);
   });
 });

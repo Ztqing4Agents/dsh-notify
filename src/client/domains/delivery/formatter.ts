@@ -58,7 +58,8 @@ export function sessionNameOf(event: ShowEvent, t: Translate): string {
  * - title: localized kind title with the session name; burst summary uses its own key;
  * - body: the pre-sanitized detail, unless `privacyMode` empties it;
  * - tag: the Host tag (`dsh-notify:<key>`); key and sessionId carried for bookkeeping;
- * - silent: true unless `soundMode === 'system'` (the only mode using the system sound).
+ * - silent: always false — the OS notification settings own the sound, the plugin never
+ *   asks for a silent banner.
  *
  * @param event - show event from the stream.
  * @param settings - current settings snapshot.
@@ -86,7 +87,7 @@ export function formatNotice(event: ShowEvent, settings: Settings, t: Translate,
     title,
     body,
     tag: event.tag,
-    silent: settings.soundMode !== 'system',
+    silent: false,
     sessionId: event.sessionId,
     key: event.key,
   };

@@ -12,11 +12,11 @@ import type {
   HealthResponse,
   Locale,
   MenubarStatus,
+  MenubarLeftClick,
   NoticeKind,
   Settings,
   SettingsEvent,
   ShowEvent,
-  SoundMode,
   StreamEvent,
   StreamPayload,
   WithdrawEvent,
@@ -31,8 +31,8 @@ export const EVENT_SWITCH_KEYS: readonly (keyof EventSwitches)[] = [...NOTICE_KI
 /** Allowed completed policies. */
 export const COMPLETED_POLICIES: readonly CompletedPolicy[] = ['background', 'other-session', 'always', 'never'];
 
-/** Allowed sound modes. */
-export const SOUND_MODES: readonly SoundMode[] = ['system', 'off', 'custom'];
+/** Allowed menu-bar left-click behaviours. */
+export const MENUBAR_LEFT_CLICK_VALUES: readonly MenubarLeftClick[] = ['open-app', 'open-menu'];
 
 /** Supported locales. */
 export const LOCALES: readonly Locale[] = ['zh', 'en'];
@@ -50,11 +50,11 @@ export function defaultSettings(): Settings {
     idleAwayMinutes: 3,
     keepOnReturn: false,
     privacyMode: false,
-    soundMode: 'system',
-    badgeEnabled: true,
     muteSubagents: true,
     mutedSessionIds: [],
     menubarEnabled: true,
+    menubarLeftClick: 'open-app',
+    menubarShowCount: true,
   };
 }
 
@@ -92,14 +92,18 @@ export function normalizeSettings(value: unknown): Settings | null {
   if (typeof idle !== 'number' || !Number.isInteger(idle) || idle < 0 || idle > 60) return null;
   if (typeof value.keepOnReturn !== 'boolean') return null;
   if (typeof value.privacyMode !== 'boolean') return null;
-  const sound = value.soundMode;
-  if (typeof sound !== 'string' || !(SOUND_MODES as readonly string[]).includes(sound)) return null;
-  if (typeof value.badgeEnabled !== 'boolean') return null;
   if (typeof value.muteSubagents !== 'boolean') return null;
   // `menubarEnabled` was added after schemaVersion 1 shipped: a Host that predates it may
   // omit the field, which normalizes to the schema default (true). A present field must be boolean.
   if (value.menubarEnabled !== undefined && typeof value.menubarEnabled !== 'boolean') return null;
   const menubarEnabled = value.menubarEnabled === undefined ? true : value.menubarEnabled;
+  // Same backward-compatible rule for the two menu-bar options added with the decoupled
+  // switches: a missing field takes its schema default, a present one must type-check.
+  const leftClickRaw = value.menubarLeftClick;
+  if (leftClickRaw !== undefined && (typeof leftClickRaw !== 'string' || !(MENUBAR_LEFT_CLICK_VALUES as readonly string[]).includes(leftClickRaw))) return null;
+  const menubarLeftClick = leftClickRaw === undefined ? 'open-app' : leftClickRaw as MenubarLeftClick;
+  if (value.menubarShowCount !== undefined && typeof value.menubarShowCount !== 'boolean') return null;
+  const menubarShowCount = value.menubarShowCount === undefined ? true : value.menubarShowCount;
   if (!Array.isArray(value.mutedSessionIds)) return null;
   if (!value.mutedSessionIds.every((item): item is string => typeof item === 'string')) return null;
   return {
@@ -110,11 +114,11 @@ export function normalizeSettings(value: unknown): Settings | null {
     idleAwayMinutes: idle,
     keepOnReturn: value.keepOnReturn,
     privacyMode: value.privacyMode,
-    soundMode: sound as SoundMode,
-    badgeEnabled: value.badgeEnabled,
     muteSubagents: value.muteSubagents,
     mutedSessionIds: value.mutedSessionIds.slice(0, MAX_MUTED_SESSION_IDS),
     menubarEnabled,
+    menubarLeftClick,
+    menubarShowCount,
   };
 }
 
@@ -214,6 +218,24 @@ export function asStreamEvent(value: unknown): StreamEvent | null {
 }
 
 /**
+ * Narrow the optional `/health` `mutedSessionTitles` map: an id -> non-empty title
+ * record. Non-object payloads and non-string / empty values are dropped.
+ *
+ * @param value - untrusted payload field.
+ * @returns the cleaned map (possibly empty).
+ */
+function asSessionTitles(value: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!isRecord(value)) return out;
+  // The map is untrusted: only non-empty string titles under non-empty ids survive.
+  for (const [id, title] of Object.entries(value)) {
+    if (id === '' || typeof title !== 'string' || title.trim() === '') continue;
+    out[id] = title;
+  }
+  return out;
+}
+
+/**
  * Validate and normalize a `GET /health` payload.
  *
  * @param value - untrusted payload.
@@ -233,6 +255,7 @@ export function normalizeHealth(value: unknown): HealthResponse | null {
     ? value.supportedHosts.filter((item): item is string => typeof item === 'string')
     : [];
   const menubar = asMenubarStatus(value.menubar);
+  const mutedSessionTitles = asSessionTitles(value.mutedSessionTitles);
   return {
     ok: value.ok === true,
     version: typeof value.version === 'string' ? value.version : '',
@@ -245,6 +268,7 @@ export function normalizeHealth(value: unknown): HealthResponse | null {
     hostVersion,
     supportedHosts,
     ...(menubar !== undefined ? { menubar } : {}),
+    mutedSessionTitles,
   };
 }
 

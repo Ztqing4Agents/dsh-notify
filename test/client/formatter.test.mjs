@@ -96,11 +96,11 @@ test('formatter: burst summary uses its own title with the summary count', () =>
   assert.equal(isBurstSummary(makeShow({ notice: 'failed', meta: { summaryCount: '2' } })), false);
 });
 
-test('formatter: soundMode maps to silent (system -> false, off/custom -> true)', () => {
+test('formatter: silent is always false (the OS notification settings own the sound)', () => {
   const event = makeShow();
-  assert.equal(formatNotice(event, makeSettings({ soundMode: 'system' }), en).silent, false);
-  assert.equal(formatNotice(event, makeSettings({ soundMode: 'off' }), en).silent, true);
-  assert.equal(formatNotice(event, makeSettings({ soundMode: 'custom' }), en).silent, true);
+  assert.equal(formatNotice(event, makeSettings(), en).silent, false);
+  assert.equal(formatNotice(makeShow({ notice: 'failed' }), makeSettings({ privacyMode: true }), zh).silent, false);
+  assert.equal(formatNotice(makeShow({ notice: 'completed' }), makeSettings(), en).silent, false);
 });
 
 test('formatter: body is defensively truncated to maxBodyLength', () => {

@@ -2,7 +2,8 @@
  * Every colour references a host --dsw-* token; no colour literal exists in this file.
  * The panel uses the host's own surface and label tokens, so the host's dark palette
  * (body[data-ds-dark-theme]) switches every surface and foreground automatically.
- * All classes are ntf_*. Group titles carry a thin bottom rule and rows stay compact.
+ * All classes are ntf_*. The layout mirrors the host's "included components" cards:
+ * bordered cards, one screen, no tabs.
  */
 
 .ntf_active {
@@ -30,30 +31,58 @@
   overflow-wrap: anywhere;
 }
 
-.ntf_group {
+/* ------------------------------------------------------------------ anomaly banners */
+
+.ntf_banners {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 
-.ntf_groupTitle {
+.ntf_banner {
   margin: 0;
-  padding: 6px 0 5px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  padding: 8px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-card-fill);
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 18px;
-  font-weight: 500;
+  overflow-wrap: anywhere;
 }
+
+.ntf_bannerError {
+  border-color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* ------------------------------------------------------------------ cards */
 
 .ntf_card {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 0;
-  border: none;
+  padding: 4px 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
   background: transparent;
+  box-sizing: border-box;
+}
+
+.ntf_cardTitle {
+  margin: 0;
+  padding: 10px 0 6px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.ntf_cardBody {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .ntf_row {
@@ -65,8 +94,16 @@
   padding: 8px 0;
 }
 
-.ntf_row + .ntf_row {
+/* A hairline between consecutive blocks of one card. The event grid stays joined to its
+ * head and the muted list draws its own per-row hairlines instead. */
+.ntf_cardBody > * + *:not(.ntf_eventGrid):not(.ntf_mutedList) {
   border-top: 0.5px solid var(--dsw-alias-border-l1);
+}
+
+.ntf_rowDisabled .ntf_label,
+.ntf_rowDisabled .ntf_hint,
+.ntf_rowDisabled .ntf_control {
+  opacity: 0.5;
 }
 
 .ntf_rowText {
@@ -98,55 +135,49 @@
   display: flex;
   align-items: center;
   min-width: 0;
+  max-width: 100%;
 }
 
-.ntf_idleRow {
+/* ------------------------------------------------------------------ event grid */
+
+.ntf_gridHead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 0 4px;
+}
+
+.ntf_eventGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 0 0 8px;
+}
+
+.ntf_eventCell {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  min-width: 0;
-  padding: 8px 0;
-}
-
-.ntf_idleRow + .ntf_row,
-.ntf_row + .ntf_idleRow,
-.ntf_soundRow + .ntf_idleRow {
-  border-top: 0.5px solid var(--dsw-alias-border-l1);
-}
-
-.ntf_idleInput {
-  flex: 0 0 auto;
-  width: 96px;
-  max-width: 100%;
-}
-
-.ntf_soundRow {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  min-width: 0;
-  padding: 8px 0;
-}
-
-.ntf_soundRow + .ntf_row,
-.ntf_row + .ntf_soundRow {
-  border-top: 0.5px solid var(--dsw-alias-border-l1);
-}
-
-.ntf_soundRow .ntf_control,
-.ntf_soundControl {
-  max-width: 100%;
+  gap: 8px;
   min-width: 0;
 }
+
+.ntf_eventLabel {
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------ muted sessions */
 
 .ntf_mutedList {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  padding-bottom: 4px;
 }
 
 .ntf_mutedItem {
@@ -167,30 +198,55 @@
   line-height: 20px;
   color: var(--dsw-alias-label-secondary);
   overflow-wrap: anywhere;
-  word-break: break-all;
 }
 
 .ntf_mutedEmpty {
-  padding: 8px 0 12px;
+  padding: 6px 0 10px;
   color: var(--dsw-alias-label-tertiary);
   font-size: 13px;
   line-height: 20px;
 }
 
-.ntf_addRow {
+/* ------------------------------------------------------------------ bottom toolbar */
+
+.ntf_toolbar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 12px;
   min-width: 0;
-  padding: 8px 0 6px;
-  border-top: 0.5px solid var(--dsw-alias-border-l1);
+  padding: 4px 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  box-sizing: border-box;
 }
 
-.ntf_addInput {
-  flex: 1 1 180px;
+.ntf_toolbarLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
   min-width: 0;
-  max-width: 100%;
+  padding: 6px 0;
+}
+
+.ntf_toolbarRight {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------------ developer panel */
+
+.ntf_devPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 16px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  box-sizing: border-box;
 }
 
 .ntf_actions {
@@ -199,11 +255,12 @@
   flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
-  padding: 6px 0 8px;
+  padding: 6px 0 4px;
 }
 
 .ntf_status {
   min-width: 0;
+  padding-bottom: 6px;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 18px;
@@ -219,9 +276,18 @@
 }
 
 .ntf_diag {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  min-width: 0;
+  padding-top: 4px;
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
+}
+
+.ntf_diagRow {
   display: grid;
   grid-template-columns: minmax(0, 160px) minmax(0, 1fr);
-  margin: 0;
+  align-items: center;
   min-width: 0;
 }
 
@@ -231,55 +297,61 @@
   color: var(--dsw-alias-label-secondary);
   font-size: 13px;
   line-height: 20px;
-  border-top: 0.5px solid var(--dsw-alias-border-l1);
+  overflow-wrap: anywhere;
 }
 
 .ntf_diagValue {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin: 0;
   padding: 6px 0;
   min-width: 0;
   color: var(--dsw-alias-label-primary);
   font-size: 13px;
   line-height: 20px;
-  overflow-wrap: anywhere;
-  border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
-.ntf_diagTerm:first-of-type,
-.ntf_diagTerm:first-of-type + .ntf_diagValue {
-  border-top: none;
+.ntf_diagText {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.ntf_error {
-  margin: 0;
-  padding: 8px 0;
-  color: var(--dsw-alias-state-error-primary);
-  font-size: 13px;
-  line-height: 20px;
-  overflow-wrap: anywhere;
+.ntf_dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.ntf_dotOk {
+  background: var(--dsw-alias-state-success-primary);
+}
+
+.ntf_dotError {
+  background: var(--dsw-alias-state-error-primary);
 }
 
 @media (max-width: 767px) {
   .ntf_active {
-    gap: 18px;
+    gap: 14px;
   }
 
-  .ntf_diag {
+  .ntf_eventGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ntf_diagRow {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .ntf_diagTerm {
-    padding: 10px 0 0;
-    border-top: none;
+    padding: 8px 0 0;
   }
 
   .ntf_diagValue {
-    padding: 0 0 8px;
-    border-top: none;
-  }
-
-  .ntf_diagTerm + .ntf_diagValue {
-    border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+    padding: 0 0 6px;
   }
 }
 

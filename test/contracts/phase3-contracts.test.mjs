@@ -131,13 +131,18 @@ test('css contract: every class is ntf_*, no colour literal, no !important, ever
   const settingsCss = readFileSync(join(ROOT, 'src/client/domains/settings/settings.css'), 'utf8');
   assert.ok(settingsCss.includes('background: var(--dsw-alias-bg-base)'));
   assert.ok(settingsCss.includes('color: var(--dsw-alias-label-primary)'));
+  // Cards follow the host "included components" surface contract.
+  assert.ok(/\.ntf_card\s*\{[^}]*border: 1px solid var\(--dsw-alias-border-l2\)/.test(settingsCss), 'card border uses the host border token');
+  assert.ok(/\.ntf_card\s*\{[^}]*border-radius: 10px/.test(settingsCss), 'card radius is 10px');
+  assert.ok(/\.ntf_card\s*\{[^}]*padding: 4px 16px/.test(settingsCss), 'card padding is 4px 16px');
+  assert.ok(/\.ntf_dot\s*\{[^}]*width: 6px/.test(settingsCss), 'status dots are 6px');
   // The panel is never transparent and never a white literal.
   const active = /\.ntf_active\s*\{([^}]*)\}/.exec(settingsCss);
   assert.ok(active !== null);
   assert.ok(/color:\s*var\(--dsw-alias-label-primary\)/.test(active[1]));
   assert.ok(/background:\s*var\(--dsw-alias-bg-base\)/.test(active[1]));
   assert.ok(!/\.ntf_title\b/.test(settingsCss), 'no heavyweight top heading in the inline layout');
-  assert.ok(/\.ntf_groupTitle\s*\{[^}]*border-bottom/.test(settingsCss), 'group titles carry a thin bottom rule');
+  assert.ok(/\.ntf_cardTitle\s*\{[^}]*font-weight: 600/.test(settingsCss), 'card titles are 13px / 600');
   // The CSS block is inlined into the bundle as text.
   assert.ok(bundle.includes('.ntf_active'));
   assert.ok(bundle.includes('data-dsh-notify-settings'));
@@ -148,7 +153,7 @@ test('primitives contract: the whitelist is the only exit and matches PRIMITIVE_
   const reexport = /export\s*\{([^}]*)\}\s*from\s*['"]@deepseek-ai\/dsh-client-ui-primitives\/client['"]/.exec(file);
   assert.ok(reexport !== null);
   const names = reexport[1].split(',').map((s) => s.trim()).filter(Boolean).sort();
-  assert.deepEqual(names, ['Button', 'Input', 'SegmentedControl', 'Switch']);
+  assert.deepEqual(names, ['Button', 'SegmentedControl', 'Switch']);
   const frozen = /PRIMITIVE_NAMES[^=]*=\s*Object\.freeze\(\[([^\]]*)\]\)/.exec(file);
   assert.ok(frozen !== null);
   const declared = [...frozen[1].matchAll(/['"]([A-Za-z0-9_]+)['"]/g)].map((m) => m[1]).sort();
@@ -176,11 +181,11 @@ test('locale contract: zh and en carry identical keys, no empty values, aligned 
     const ph = (s) => [...s.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]).sort().join(',');
     assert.equal(ph(zh[key]), ph(en[key]), `placeholders of ${key}`);
   }
-  for (const key of ['settings.summary.status', 'settings.group.behavior', 'settings.group.events', 'settings.group.quiet', 'settings.group.test', 'settings.group.diag', 'settings.enabled.label', 'settings.events.burst', 'settings.events.burstHint', 'settings.menu.mute', 'settings.menu.unmute', 'settings.diag.permission', 'settings.diag.connection', 'settings.diag.role', 'settings.diag.last']) {
+  for (const key of ['settings.card.desktop', 'settings.card.menubar', 'settings.card.rules', 'settings.summary.desktopOn', 'settings.enabled.label', 'settings.events.approval', 'settings.muted.empty', 'settings.toolbar.developer', 'settings.toolbar.reset', 'settings.toolbar.reset.confirm', 'settings.menu.mute', 'settings.menu.unmute', 'settings.diag.permission', 'settings.diag.connection', 'settings.diag.role', 'settings.diag.last']) {
     assert.ok(key in zh && key in en, `required key ${key}`);
   }
-  assert.equal(zh['settings.group.behavior'], '通知行为');
-  assert.equal(en['settings.group.behavior'], 'Notification behavior');
+  assert.equal(zh['settings.card.desktop'], '桌面通知');
+  assert.equal(en['settings.card.desktop'], 'Desktop notifications');
   assert.equal(zh['settings.menu.mute'], '静音此会话');
   assert.equal(en['settings.menu.unmute'], 'Unmute this session');
 });
@@ -214,7 +219,7 @@ test('red-line contract: client sources carry no CJK, no any, no eval, no DOM pa
 
 test('compat projections exist: settings page hooks for H9–H12', () => {
   // The stable attributes the real-host compat suite asserts against.
-  for (const attr of ['data-dsh-notify-settings', 'data-dsh-notify-row', 'data-dsh-notify-test', 'data-dsh-notify-diag', 'data-dsh-notify-diag-field', 'data-dsh-notify-muted-list', 'data-dsh-notify-muted-item']) {
+  for (const attr of ['data-dsh-notify-settings', 'data-dsh-notify-card', 'data-dsh-notify-row', 'data-dsh-notify-banner', 'data-dsh-notify-toolbar', 'data-dsh-notify-developer', 'data-dsh-notify-test', 'data-dsh-notify-diag', 'data-dsh-notify-diag-field', 'data-dsh-notify-muted-list', 'data-dsh-notify-muted-item', 'data-dsh-notify-muted-clear', 'data-dsh-notify-reset']) {
     assert.ok(bundle.includes(attr), `bundle carries ${attr}`);
   }
   assert.ok(bundle.includes('data-dsh-notify-mute-item'));

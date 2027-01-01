@@ -6,11 +6,12 @@
  *   - elects a single Leader per browser profile via `navigator.locks`;
  *   - the Leader alone runs the Long-Poll and constructs `Notification`, fans state out
  *     over `BroadcastChannel('dsh-notify-bus')`;
- *   - every window mirrors the badge (`navigator.setAppBadge`) and settings;
+ *   - every window mirrors the pending count and the settings (no OS app badge: unread
+ *     sessions live in the macOS menu bar, not in `navigator.setAppBadge`);
  *   - every window follows the currently viewed session and reports presence.
  *
  * Cold start: the first `bootId`/`seq` from `/health` is the baseline. Events older
- * than the baseline are never shown; only `pendingCount` syncs the badge.
+ * than the baseline are never shown; only `pendingCount` syncs the derived count.
  *
  * Diagnostics: `runtime.diag` is the observable surface used by the automated gate
  * (see scripts/verify-phase2.mjs) and exposed on `window.__dshNotify`.
@@ -55,12 +56,8 @@ import { createLeaderElector } from '../domains/transport/leader.ts';
 import type { LeaderElector } from '../domains/transport/leader.ts';
 import { createLongPoll } from '../domains/transport/longpoll.ts';
 import type { LongPoll, PollStatus } from '../domains/transport/longpoll.ts';
-import { createAppBadge } from '../domains/delivery/app-badge.ts';
-import type { AppBadge } from '../domains/delivery/app-badge.ts';
 import { createAttentionGate, suppressionReason } from '../domains/delivery/attention-gate.ts';
 import type { AttentionGate } from '../domains/delivery/attention-gate.ts';
-import { createAudioPlayer } from '../domains/delivery/audio.ts';
-import type { AudioContextCtor, AudioPlayer } from '../domains/delivery/audio.ts';
 import { createClickHandler } from '../domains/delivery/click-handler.ts';
 import type { ClickHandler } from '../domains/delivery/click-handler.ts';
 import { formatNotice } from '../domains/delivery/formatter.ts';
@@ -130,6 +127,8 @@ export interface RuntimeState {
   malformedEvents: number;
   /** macOS menu-bar badge status reported by /health, or null when the Host has none. */
   menubar: MenubarStatus | null;
+  /** Best-effort display titles for the muted session ids (from /health). */
+  mutedSessionTitles: Record<string, string>;
 }
 
 /** Injectable dependencies of the runtime (all optional except `ctx`). */
@@ -140,12 +139,10 @@ export interface RuntimeOptions {
   fetch?: FetchLike | undefined;
   /** Notification constructor resolver (defaults to the ambient one, resolved per delivery). */
   getNotificationCtor?: (() => NotificationCtor | undefined) | undefined;
-  /** navigator-like object (locks, badge, language). */
+  /** navigator-like object (locks, language). */
   navigator?: NavigatorLike | undefined;
   /** BroadcastChannel constructor. */
   Channel?: ChannelCtor | undefined;
-  /** AudioContext constructor resolver. */
-  getAudioContextCtor?: (() => AudioContextCtor | undefined) | undefined;
   /** window-like object (activity listeners, focus). */
   window?: WindowLike | undefined;
   /** document-like object (hasFocus, visibilitychange). */
@@ -189,8 +186,6 @@ export interface RuntimeParts {
   readonly leader: LeaderElector;
   readonly notifier: Notifier;
   readonly gate: AttentionGate;
-  readonly badge: AppBadge;
-  readonly audio: AudioPlayer;
   readonly watcher: SessionWatcher;
   readonly bus: Bus;
   readonly longPoll: LongPoll | null;
@@ -384,6 +379,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   let compatHint: string | null = null;
   let malformedEvents = 0;
   let menubar: MenubarStatus | null = null;
+  let mutedSessionTitles: Record<string, string> = {};
   const listeners = new Set<() => void>();
 
   let localeTag = options.locale ?? detectLocale(hostLocale(ctx), navigatorLanguage(nav()));
@@ -402,10 +398,6 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   };
 
   const api = createApi({ fetch: options.fetch, timers });
-
-  const badge = createAppBadge({ getNavigator: nav, onDiagnostic: note });
-
-  const audio = createAudioPlayer({ getAudioContextCtor: options.getAudioContextCtor, onDiagnostic: note });
 
   const gate = createAttentionGate({
     target: options.window,
@@ -445,19 +437,17 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     notifyListeners();
   };
 
-  let lastAppliedBadge: number | null = null;
-  const applyBadge = (): void => {
-    const desired = settings.badgeEnabled ? Math.max(0, pendingCount) : 0;
-    badgeCount = desired;
-    if (desired === lastAppliedBadge) return;
-    lastAppliedBadge = desired;
-    if (desired > 0) badge.set(desired);
-    else badge.clear();
+  /**
+   * Derive the diagnostics counter from the pending count. There is no OS app-badge call
+   * any more: the macOS menu bar is the only unread surface.
+   */
+  const syncBadgeCount = (): void => {
+    badgeCount = Math.max(0, pendingCount);
   };
 
   const setSettings = (next: Settings): void => {
     settings = cloneSettings(next);
-    applyBadge();
+    syncBadgeCount();
     notifyListeners();
   };
 
@@ -520,10 +510,9 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     }
     showCount += 1;
     lastNotification = formatted;
-    if (settings.soundMode === 'custom') audio.play(settings.soundMode);
     bus.post({ type: 'notification-shown', key: formatted.key, sessionId: formatted.sessionId, tag: formatted.tag });
     pendingCount = status.pendingCount;
-    applyBadge();
+    syncBadgeCount();
     publishState();
   };
 
@@ -536,7 +525,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       resetMalformed();
       notifier.close(event.key);
       pendingCount = status.pendingCount;
-      applyBadge();
+      syncBadgeCount();
       bus.post({ type: 'notification-withdrawn', key: event.key, reason: event.reason });
       publishState();
     } else if (event.kind === 'focus') {
@@ -564,7 +553,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     bootId = status.bootId;
     seq = status.seq;
     pendingCount = status.pendingCount;
-    applyBadge();
+    syncBadgeCount();
     publishState();
   };
 
@@ -572,7 +561,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     for (const event of events) handleEvent(event, status);
     seq = status.seq;
     pendingCount = status.pendingCount;
-    applyBadge();
+    syncBadgeCount();
     publishState();
   };
 
@@ -580,7 +569,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     const changed = seq !== status.seq || pendingCount !== status.pendingCount;
     seq = status.seq;
     pendingCount = status.pendingCount;
-    applyBadge();
+    syncBadgeCount();
     if (changed) notifyListeners();
   };
 
@@ -635,7 +624,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       pendingCount = message.pendingCount;
       bootId = message.bootId;
       seq = message.seq;
-      applyBadge();
+      syncBadgeCount();
     } else if (message.type === 'notification-withdrawn') {
       if (role === 'leader') return;
       if (notifier.activeKeys.includes(message.key)) notifier.close(message.key);
@@ -736,6 +725,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     compatHint,
     malformedEvents,
     menubar,
+    mutedSessionTitles: { ...mutedSessionTitles },
   });
 
   const getSnapshot = (): RuntimeState => {
@@ -747,8 +737,6 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     leader,
     notifier,
     gate,
-    badge,
-    audio,
     watcher,
     bus,
     clickHandler,
@@ -830,8 +818,9 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
         hostVersion = health.hostVersion ?? null;
         supportedHosts = [...(health.supportedHosts ?? [])];
         menubar = health.menubar ?? null;
+        mutedSessionTitles = health.mutedSessionTitles ?? {};
         refreshCompatHint();
-        applyBadge();
+        syncBadgeCount();
         publishState();
       } else {
         note('malformed-health');
@@ -951,7 +940,6 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       watcher.dispose();
       gate.dispose();
       notifier.closeAll();
-      audio.dispose();
       try {
         const scope = globalThis as unknown as Record<string, unknown>;
         if (scope[DEBUG_GLOBAL] === diag) delete scope[DEBUG_GLOBAL];

@@ -51,12 +51,15 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 
 `menubar` 是 macOS 菜单栏角标状态对象 `{ supported, enabled, active, unreadCount }`：`supported` 恒为 `platform === 'darwin'`，`enabled` 取 `settings.menubarEnabled`，`active` 表示助手子进程正在运行，`unreadCount` 为未读会话数。未注入 `menubar` getter 时回退为 `{ supported: platform==='darwin', enabled: false, active: false, unreadCount: 账本计数 }`。
 
+`mutedSessionTitles` 是可选只读字段 `Record<string, string>`：`index.js` 注入 `resolveSessionTitles` 回调，借现有 tracker 与 `sessionQuery` 尽力反查 `mutedSessionIds` 对应会话标题，查不到的 ID 直接省略，`GET /settings` 结构保持纯净（`mutedSessionIds` 仍只存 ID 数组）。客户端拿不到标题时降级显示截断 ID 并以 `title` 悬浮完整 ID。本字段不新增路由、不改 schema。
+
 ## GET / POST /settings
 
 `GET` 返回内存中的当前设置克隆（每次新对象，调用方改不到内部状态）。`POST` 接受 Settings 的任意子集作为补丁：顶层键逐个替换，`events` 只做键级合并；空对象是合法 no-op，返回当前设置。未知顶层键、未知 `events` 键、类型不符、枚举越界、数值或列表越界都回 `422 E_INVALID_SETTINGS`，`message` 形如 `events.burst: must be a boolean`；校验边界以 `lib/settings-store.js` 的 schema 为准，字段含义见 [data-model.md](data-model.md)。
+`DEPRECATED_KEYS`（`soundMode`、`badgeEnabled`）在补丁与旧盘 `settings.json` 进入校验前静默剥离，故旧客户端提交这两个键回 `200`、回包不含它们，其余未知键仍 `422`。
 
 持久化、写锁与原子写语义见 [data-model.md](data-model.md) 的 Settings 节；写失败回 `500 E_SETTINGS_IO` 且内存状态不变。写成功后返回更新后的设置，并调用 `queue.broadcastSettings(updated)` 追加一条 `settings` 流事件（唤醒挂起的 Long-Poll）。
-写成功还会先调用注入的 `onSettingsUpdated(updated)` 钩子：清空 `mutedSessionIds` 对应未读、总开关关闭时清空全部未读，并把 `menubarEnabled` / `privacyMode` / `enabled` 同步到菜单栏控制器（含 start/stop）。
+写成功还会先调用注入的 `onSettingsUpdated(updated)` 钩子：清空 `mutedSessionIds` 对应未读，并在 `menubarEnabled === false` 时清空全部未读（`clearWhenDisabled`），再把 `menubarEnabled` / `privacyMode` / `enabled` 与菜单栏两项配置同步到菜单栏控制器（含 start/stop）；`enabled` 只影响弹窗与菜单栏暂停项，不清空未读账本。
 
 ## GET /events（Long-Poll 主链）
 
@@ -111,4 +114,4 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 - `npm test` 退出 0；`node scripts/verify-phase1.mjs` 退出 0。
 - `node scripts/test-compat.mjs --host 0.4.0-rc.1` 退出 0。
 - 带 `X-Forwarded-For` 的请求返回 `403 E_FORBIDDEN`；`DELETE /api/dsh-notify/events` 返回 `405` 且带 `Allow`。
-- `POST /api/dsh-notify/settings` 提交未知键返回 `422 E_INVALID_SETTINGS`，空对象返回当前设置；`GET /api/dsh-notify/events?boot=stale&after=0` 立即返回空 `events` 与新 `bootId`。
+- `POST /api/dsh-notify/settings` 提交未知键返回 `422 E_INVALID_SETTINGS`，提交 `soundMode` 返回 `200` 且回包无该键；空对象返回当前设置；`GET /api/dsh-notify/events?boot=stale&after=0` 立即返回空 `events` 与新 `bootId`。

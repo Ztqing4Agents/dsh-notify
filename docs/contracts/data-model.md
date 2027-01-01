@@ -15,11 +15,13 @@ Host 与 Client 的数据形状：Settings、StreamEvent、NoticeQueue、Session
 字段、默认值与校验以 `lib/settings-store.js` 的 `DEFAULT_SETTINGS` 与 schema 为真源，客户端镜像在 `src/client/shared/types.ts`；两端默认值一致。
 
 - 持久化路径 `$DSH_HOME/dsh-notify/settings.json`。
-- `schemaVersion` 恒为 `1`；未知键、类型不符、枚举越界一律 422。
+- `schemaVersion` 恒为 `1`；新增字段不升版本，旧 `settings.json` 缺省时由 `mergeDefaults` 补默认值。
+- 废弃字段白名单 `DEPRECATED_KEYS`（`soundMode`、`badgeEnabled`）在读取旧盘 `settings.json` 与处理 `POST /settings` 补丁时静默剥离后再校验落盘，其余未知键仍拒绝；v0.1.0 旧配置升级零报错。
 - `events` 恒有 `EventSwitches` 全部布尔键；补丁可只给子集，合并后校验。
 - `idleAwayMinutes` 为 `0..60` 整数，`0` 关闭前台闲置；`mutedSessionIds` 上限与长度见 `MAX_MUTED_SESSION_IDS` / `MAX_SESSION_ID_LENGTH`，去重、`trim()` 后非空，按 `sessionId` 或 `key` 匹配。
-- `completedPolicy` 只约束 `completed`；`keepOnReturn === false` 时回到有活跃通知的会话会撤回它；`privacyMode` 置空正文；`soundMode` 只有 `system` 让 `silent: false`；其余开关语义以 `lib/settings-store.js` 为准。
-- `menubarEnabled`（默认 `true`，向后兼容新增，不升 `schemaVersion`）控制 macOS 菜单栏助手是否拉起；老 `settings.json` 缺省时由 `mergeDefaults` 补默认值。
+- `completedPolicy` 只约束 `completed`；`keepOnReturn === false` 时回到有活跃通知的会话会撤回它；`privacyMode` 置空正文；其余开关语义以 `lib/settings-store.js` 为准。
+- 双开关解耦：`enabled`（默认 `true`）只控制桌面弹窗通知，且仍是 `isNoticeAllowed` 的总开关（守护弹窗队列与队列投递）；`menubarEnabled`（默认 `true`）独立控制 macOS 菜单栏助手与未读账本。
+- 菜单栏两项：`menubarLeftClick` 取 `open-app` / `open-menu`（默认 `open-app`）；`menubarShowCount` 默认为 `true`，`false` 时菜单栏只显示纯色鲸鱼模板图标、不显示数字角标。
 - 缺省文件视为首次运行；JSON 损坏或校验失败回退默认值并记 `settings_corrupt_json` / `settings_invalid_schema` 到 `/health` 的 `faults`；其它读错记 `settings_unreadable`。
 - 写入走 `dsh-notify:settings` 写锁 + 临时文件 + `rename` 原子替换，失败回 500 且内存不变；合并语义见 [backend-api.md](backend-api.md)。
 
@@ -37,12 +39,12 @@ Host 与 Client 的数据形状：Settings、StreamEvent、NoticeQueue、Session
 
 ## 未读会话账本（`lib/unread.js`）
 
-`Map<sessionId, UnreadEntry>`，字段以 `lib/unread.js` 为真源。入账条件（`index.js` deliver 先判定、再经 `unreadLedger.markUnread` 写入）：未被 总开关 / 类型开关 / 会话静音 / 子代理静音 拦截（与 `isNoticeAllowed` 同规则），且用户未聚焦查看该 `sessionId`（`isViewingSession` 读 presence 表），且不是合成测试会话。
+`Map<sessionId, UnreadEntry>`，字段以 `lib/unread.js` 为真源。入账条件（`index.js` deliver 先判定、再经 `unreadLedger.markUnread` 写入）：`settings.menubarEnabled !== false`，且未被 类型开关 / 会话静音 / 子代理静音 拦截（与 `isNoticeAllowed` 的 `events` / `mutedSessionIds` / `muteSubagents` 三条同规则，不再看 `enabled`），且用户未聚焦查看该 `sessionId`（`isViewingSession` 读 presence 表），且不是合成测试会话。
 同会话只占一条；优先级见 `KIND_RANK`，低优先级不覆盖高，`kind` 仅在更高优先级或新待处理项取代时变化；`completed` / `failed` 在待处理项未结时只作为 `attached` 结果附着，结清后成为该结果的 `kind`。
 
 清零：`clearPending`（结算 / 回合结束 / 会话销毁，`withdraw` 路径）无附带 `completed`/`failed` 则删除条目，有则保留并降级为该结果。
 `clearOnFocus`（`/presence` 聚焦且 `activeSessionId === sessionId`）整条清；`clearFinished`（`keepOnReturn === true` 且仍有待处理项）只清已完成部分。
-`clearByMuted` / `clearWhenDisabled` / `clearSession`（`open:<id>`）与 `clearAll`（全部已读）分别清对应条目。
+`clearByMuted` / `clearSession`（`open:<id>`）与 `clearAll`（全部已读）分别清对应条目；`clearWhenDisabled(menubarEnabled)` 只在 `menubarEnabled === false` 时清空整本账本，`syncMenubarFromSettings` 是它的唯一调用点。
 
 `updateTitle(sessionId, title)` 仅在会话仍在账本且非空标题变化时更新并触发 `onChange`（高优先级标题异步补齐）。
 `getSnapshot(privacyMode)` 返回 `{ count, items }`：`count` 为未读总数，`items` 按 `updatedAt` 倒序最多 8 条；`privacyMode` 时 `title` 置空只留 `kind`；`onChange(listener)` 在变化时回调（快照不带标题），返回退订函数。
@@ -98,15 +100,16 @@ Promise 结算以 `answered` 结算 token，`signal` 中止或 `next()` 拒绝�
 
 ## 菜单栏视图（`$DSH_HOME/dsh-notify/`）
 
-- `menubar-view.json`（Host 原子写）：形状以 `lib/menubar.js` 的 `buildMenubarView` 为真源；`countText` 为 `''` / `' N'` / `' 99+'`；`privacyMode` 时 `items[].title` 为空串；节流 200 ms、原子替换。
+- `menubar-view.json`（Host 原子写）：形状以 `lib/menubar.js` 的 `buildMenubarView` 为真源；`countText` 为 `''` / `' N'` / `' 99+'`（`showCount === false` 时为 `''`，真实 `count` 仍保留供菜单头部与「全部已读」可用性判断）；`leftClick` 取 `menubarLeftClick`、`showCount` 取 `menubarShowCount`；`privacyMode` 时 `items[].title` 为空串；节流 200 ms、原子替换。
+- 交互语义：左键按 `view.leftClick === 'open-menu'` 展开菜单，否则上报 `show-app`；右键与 Control + 左键始终展开菜单。`paused`（`settings.enabled === false`）时菜单顶部状态行追加「 · 弹窗已暂停」后缀，暂停/恢复项文案为「暂停桌面弹窗 / 恢复桌面弹窗」。
 - 助手 → Host 无动作文件：动作以 stdout 单行 JSON 上报 `{"action":"<key>"}`（取值以 `normalizeAction` 为真源）；Host 按行解析，未知或畸形行忽略。
 
 ## Presence / Test / Health 契约
 
-形状指针：`PresenceReport` / `PresenceResponse`、`TestTrigger` / `TestResponse`、`HealthResponse`（含可选 `menubar` 与 `FocusEvent`）均在 `src/client/shared/types.ts`；语义与校验见 [backend-api.md](backend-api.md)。
-`HealthResponse` 的 `hostVersion`、`supportedHosts`、`menubar` 均可缺省；`normalizeSettings` 对缺省 `menubarEnabled` 取默认 `true`；版本比较与 `unknown-host` 自检见 [client.md](client.md)。
+形状指针：`PresenceReport` / `PresenceResponse`、`TestTrigger` / `TestResponse`、`HealthResponse`（含可选 `menubar`、`mutedSessionTitles` 与 `FocusEvent`）均在 `src/client/shared/types.ts`；语义与校验见 [backend-api.md](backend-api.md)。
+`HealthResponse` 的 `hostVersion`、`supportedHosts`、`menubar`、`mutedSessionTitles` 均可缺省；`normalizeSettings` 对缺省 `menubarEnabled` / `menubarLeftClick` / `menubarShowCount` 取默认值；`mutedSessionTitles` 是只读派生字段，`settings.mutedSessionIds` 仍只存 ID 数组；版本比较与 `unknown-host` 自检见 [client.md](client.md)。
 
 ## 验收
 
 - `npm test` 退出 0；`node scripts/verify-phase1.mjs` 与 `node scripts/test-compat.mjs --host 0.4.0-rc.1` 退出 0。
-- `GET /api/dsh-notify/settings` 返回 `schemaVersion: 1` 且 `events` 含 `EventSwitches` 全部键；提交未知键返回 422。
+- `GET /api/dsh-notify/settings` 返回 `schemaVersion: 1` 且 `events` 含 `EventSwitches` 全部键；提交未知键返回 422，提交 `soundMode` / `badgeEnabled` 回 200 且回包不含该键。

@@ -22,11 +22,11 @@ export function makeSettings(patch = {}) {
     idleAwayMinutes: 3,
     keepOnReturn: false,
     privacyMode: false,
-    soundMode: 'system',
-    badgeEnabled: true,
     muteSubagents: true,
     mutedSessionIds: [],
     menubarEnabled: true,
+    menubarLeftClick: 'open-app',
+    menubarShowCount: true,
     ...patch,
     events: { approval: true, choice: true, input: true, failed: true, completed: true, burst: true, ...(patch.events ?? {}) },
   };

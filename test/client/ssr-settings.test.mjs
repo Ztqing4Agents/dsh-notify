@@ -60,13 +60,76 @@ function baseState(patch = {}) {
     compatHint: null,
     malformedEvents: 0,
     menubar: null,
+    mutedSessionTitles: {},
     ...patch,
   };
 }
 
-const mods = await loadClientModules(['section', 'menuItem', 'pure', 'entry']);
+const mods = await loadClientModules(['section', 'menuItem', 'pure', 'entry', 'developer', 'desktopCard', 'menubarCard', 'rulesCard']);
 const { SettingsSection, SettingsConfigView, SettingsSummaryView } = mods.section;
 const { SessionMenuMuteItem } = mods.menuItem;
+const { DeveloperPanel } = mods.developer;
+const { DesktopNotifyCard } = mods.desktopCard;
+const { MenubarCard } = mods.menubarCard;
+const { RulesCard } = mods.rulesCard;
+
+/**
+ * Walk a React element tree (not rendered markup) so a card's pure props and callbacks
+ * can be exercised without a DOM: cards hold no state of their own.
+ * @param node - element / array / primitive.
+ * @param out - accumulator.
+ * @returns every element node reachable from `node`.
+ */
+function elements(node, out = []) {
+  if (node === null || node === undefined || typeof node === 'boolean') return out;
+  if (Array.isArray(node)) {
+    for (const child of node) elements(child, out);
+    return out;
+  }
+  if (typeof node !== 'object') return out;
+  out.push(node);
+  if (node.props) {
+    for (const value of Object.values(node.props)) {
+      if (Array.isArray(value)) elements(value, out);
+      else if (value !== null && typeof value === 'object') elements(value, out);
+    }
+  }
+  return out;
+}
+
+/** Display name of one element node's type (`Switch`, `div`, ...). */
+const typeName = (node) => (typeof node.type === 'function' ? node.type.name : node.type);
+
+/** Every element node of one given type under `tree`. */
+function findByType(tree, name) {
+  return elements(tree).filter((node) => typeName(node) === name);
+}
+
+/**
+ * Render the developer panel over a state snapshot (the panel sits behind the
+ * "developer and diagnostics" switch on the real page).
+ * @param state - runtime state snapshot.
+ * @returns the rendered markup.
+ */
+function renderDeveloper(state) {
+  return renderToStaticMarkup(createElement(DeveloperPanel, {
+    diagnostics: {
+      permission: state.permission,
+      pollPhase: state.pollPhase,
+      role: state.role,
+      settings: state.settings,
+      lastNotification: state.lastNotification,
+      lastSuppressed: state.lastSuppressed,
+      testOutcome: state.testOutcome,
+      settingsError: state.settingsError,
+      compatHint: state.compatHint,
+      menubar: state.menubar,
+    },
+    testOutcome: state.testOutcome,
+    onTest: () => {},
+    t: state.locale === 'en' ? en : zh,
+  }));
+}
 
 /** Count occurrences of a substring. */
 const count = (haystack, needle) => haystack.split(needle).length - 1;
@@ -78,18 +141,24 @@ test('ssr: bundle config view dispatches view=summary to the compact status line
   assert.equal(count(html, 'role="switch"'), 0, 'summary never renders the form');
   assert.ok(!html.includes('data-dsh-notify-settings'));
   assert.ok(!html.includes('data-dsh-notify-diag'));
-  assert.ok(html.includes('通知已启用 · 提示音：跟随系统'));
+  assert.ok(html.includes('桌面通知已开启 · 菜单栏角标已开启'));
   const off = renderToStaticMarkup(createElement(SettingsSummaryView, {
-    runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), enabled: false, soundMode: 'off' } })),
+    runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), enabled: false, menubarEnabled: false } })),
   }));
-  assert.ok(off.includes('通知已关闭 · 提示音：静音'));
+  assert.ok(off.includes('桌面通知已关闭 · 菜单栏角标已关闭'));
+  // Off a supporting platform only the desktop state is shown.
+  const unsupported = renderToStaticMarkup(createElement(SettingsSummaryView, {
+    runtime: makeRuntime(baseState({ menubar: { supported: false, enabled: true, active: false, unreadCount: 0 } })),
+  }));
+  assert.ok(unsupported.includes('桌面通知已开启'));
+  assert.ok(!unsupported.includes('菜单栏角标'));
   const runtimeEn = makeRuntime(baseState({ locale: 'en' }));
   runtimeEn.t = en;
   const htmlEn = renderToStaticMarkup(createElement(SettingsConfigView, { view: 'summary', runtime: runtimeEn }));
-  assert.ok(htmlEn.includes('Notifications on · Sound: System'));
+  assert.ok(htmlEn.includes('Desktop notifications on'));
 });
 
-test('ssr: settings page renders the grouped form, all controls and diagnostics', () => {
+test('ssr: settings page renders the three cards and the bottom toolbar', () => {
   const runtime = makeRuntime(baseState());
   const html = renderToStaticMarkup(createElement(SettingsConfigView, { view: 'page', runtime, form: undefined }));
   // Root hook for the compat suite.
@@ -97,81 +166,85 @@ test('ssr: settings page renders the grouped form, all controls and diagnostics'
   assert.ok(html.includes('aria-label="通知设置"'));
   assert.ok(!html.includes('role="region"'), 'no heavyweight section shell inside the plugin detail tab');
   assert.ok(!html.includes('<h2'), 'no top heading inside the plugin detail tab');
-  // Inline group titles with thin bottom rules.
-  for (const title of ['通知行为', '事件类型', '免打扰与静音', '一键测试', '运行诊断']) {
-    assert.ok(html.includes(`class="ntf_groupTitle"`), 'group title uses the inline class');
-    assert.ok(html.includes(`>${title}</h3>`), `group title ${title}`);
+  // Three bordered cards in order.
+  assert.ok(html.includes('data-dsh-notify-card="desktop"'));
+  assert.ok(html.includes('data-dsh-notify-card="menubar"'));
+  assert.ok(html.includes('data-dsh-notify-card="rules"'));
+  assert.ok(html.indexOf('data-dsh-notify-card="desktop"') < html.indexOf('data-dsh-notify-card="rules"'));
+  for (const title of ['桌面通知', 'macOS 菜单栏', '提醒规则']) {
+    assert.ok(html.includes(`class="ntf_cardTitle"`), 'card title uses the card class');
+    assert.ok(html.includes(`>${title}</h3>`), `card title ${title}`);
   }
-  // Switches: enabled + menubarEnabled + 5 event switches + privacyMode = 8 switches, each with aria-label + aria-checked.
-  assert.equal(count(html, 'role="switch"'), 8);
-  assert.equal(count(html, 'aria-checked="true"'), 7, 'enabled + menubar + five event switches are on by default; privacyMode is off');
+  // Switches: enabled + menubarEnabled + menubarShowCount + 4 event switches + privacyMode
+  // + muteSubagents + the collapsed developer switch = 10; the developer switch is off.
+  assert.equal(count(html, 'role="switch"'), 10);
   assert.ok(html.includes('aria-checked="false" aria-label="隐私模式"'));
-  for (const label of ['启用桌面通知', 'macOS 菜单栏未读角标', '审批请求', '选择或输入请求', '回复完成', '任务中断', '多任务合并摘要', '隐私模式']) {
+  for (const label of ['启用桌面通知', '启用菜单栏未读角标', '在图标旁显示未读数', '审批请求', '需要回复或选择', '任务完成', '执行失败', '隐私模式', '忽略子代理消息', '开发者与诊断']) {
     assert.ok(html.includes(`aria-label="${label}"`), `switch labelled ${label}`);
   }
-  for (const view of ['enabled', 'menubarEnabled', 'event-approval', 'event-question', 'event-completed', 'event-failed', 'event-burst', 'privacyMode', 'soundMode', 'idleAwayMinutes', 'muted']) {
+  for (const view of ['enabled', 'idleAwayMinutes', 'menubarEnabled', 'menubarLeftClick', 'menubarShowCount', 'event-approval', 'event-question', 'event-completed', 'event-failed', 'privacyMode', 'muteSubagents', 'muted']) {
     assert.ok(html.includes(`data-dsh-notify-row="${view}"`), `row ${view}`);
   }
-  // SegmentedControl: tablist + three tabs.
+  // Idle threshold is a four-segment preset control (no number input any more).
   assert.ok(html.includes('role="tablist"'));
-  assert.ok(html.includes('aria-label="提示音模式"'));
-  assert.equal(count(html, 'role="tab"'), 3);
-  for (const label of ['跟随系统', '静音', '轻提示音']) assert.ok(html.includes(`>${label}</button>`));
+  assert.ok(html.includes('aria-label="离开多久后仍提醒"'));
+  for (const label of ['关闭', '1 分钟', '3 分钟', '5 分钟']) assert.ok(html.includes(`>${label}</button>`), `idle preset ${label}`);
   assert.ok(html.includes('aria-selected="true"'));
-  // Idle input: number input 0..60 with accessible name.
-  assert.ok(html.includes('type="number"'));
-  assert.ok(html.includes('min="0"') && html.includes('max="60"'));
-  assert.ok(html.includes('aria-label="闲置分钟数（0–60，0 表示关闭）"'));
-  // Muted list + add controls.
+  assert.ok(!html.includes('type="number"'), 'the idle number input is gone');
+  // Muted list: empty hint only, no id input and no add / mute-current buttons.
   assert.ok(html.includes('data-dsh-notify-muted-list=""'));
-  assert.ok(html.includes('尚未静音任何会话'));
-  assert.ok(html.includes('>添加</button>'));
-  assert.ok(html.includes('>静音当前会话</button>'));
-  // Test buttons.
-  for (const kind of ['approval', 'completed', 'failed']) assert.ok(html.includes(`data-dsh-notify-test="${kind}"`), `test button ${kind}`);
-  assert.ok(html.includes('data-dsh-notify-test-status=""'));
-  assert.ok(html.includes('aria-live="polite"'));
-  // Diagnostics fields.
-  assert.ok(html.includes('data-dsh-notify-diag=""'));
-  for (const field of ['permission', 'connection', 'role', 'last', 'menubar']) assert.ok(html.includes(`data-dsh-notify-diag-field="${field}"`), `diag field ${field}`);
-  assert.ok(html.includes('>已授权<'));
-  assert.ok(html.includes('>已连接<'));
-  assert.ok(html.includes('>主窗口（Leader）<'));
-  assert.ok(html.includes('>暂无投递记录<'));
+  assert.ok(html.includes('暂无静音会话，可在左侧会话列表右键静音'));
+  assert.ok(!html.includes('静音当前会话'));
+  assert.ok(!html.includes('>添加</button>'));
+  // Bottom toolbar: developer switch + restore defaults (disabled on defaults).
+  assert.ok(html.includes('data-dsh-notify-toolbar=""'));
+  assert.ok(html.includes('data-dsh-notify-reset=""'));
+  assert.ok(html.includes('>恢复默认</button>'));
+  // The developer panel is collapsed by default: no test buttons, no diagnostics rows.
+  assert.ok(!html.includes('data-dsh-notify-developer'));
+  assert.ok(!html.includes('data-dsh-notify-diag=""'));
+  assert.ok(!html.includes('data-dsh-notify-test-status=""'));
   // No raw locale key leaked into the markup.
   assert.ok(!html.includes('settings.'), 'no raw settings.* locale key in markup');
 });
 
 test('ssr: diagnostics reflect permission, connection phase, role and suppression reason', () => {
-  const runtime = makeRuntime(baseState({
+  const state = baseState({
     permission: 'denied',
     pollPhase: 'reconnecting',
     role: 'follower',
     lastSuppressed: { seq: 9, notice: 'completed', reason: 'policy-background-active' },
     testOutcome: { kind: 'approval', ok: true, seq: 12 },
-  }));
-  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime }));
+  });
+  const html = renderDeveloper(state);
   assert.ok(html.includes('>未授权<'));
   assert.ok(!html.includes('>已拒绝<'), 'the denied permission label is the friendly not-authorized copy');
   assert.ok(html.includes('>重连中<'));
   assert.ok(html.includes('>跟随窗口（Follower）<'));
   assert.ok(html.includes('已抑制：回复完成 · 窗口在前台且未闲置'));
   assert.ok(html.includes('已触发 审批请求（序号 12）'));
+  // Status dots carry the semantic tone of each row.
+  assert.ok(html.includes('data-dsh-notify-diag-tone="error"'), 'denied / reconnecting / suppressed rows are error-toned');
+  assert.ok(html.includes('class="ntf_dot ntf_dotError"'));
+  assert.ok(!html.includes('data-dsh-notify-diag-tone="ok"'));
   // Unsupported permission and failed test outcome.
-  const runtime2 = makeRuntime(baseState({ permission: 'unsupported', testOutcome: { kind: 'failed', ok: false, error: 'E_INTERNAL' }, settingsError: 'E_SETTINGS_IO' }));
-  const html2 = renderToStaticMarkup(createElement(SettingsSection, { runtime: runtime2 }));
+  const state2 = baseState({ permission: 'unsupported', testOutcome: { kind: 'failed', ok: false, error: 'E_INTERNAL' }, settingsError: 'E_SETTINGS_IO' });
+  const html2 = renderDeveloper(state2);
   assert.ok(html2.includes('>当前环境不支持<'));
   assert.ok(html2.includes('触发失败（E_INTERNAL）'));
-  assert.ok(html2.includes('设置保存失败（E_SETTINGS_IO）'));
-  assert.ok(html2.includes('role="alert"'));
+  // A settings save failure is a top banner, not a diagnostics row.
+  const page2 = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(state2) }));
+  assert.ok(page2.includes('data-dsh-notify-banner="settings-error"'));
+  assert.ok(page2.includes('设置保存失败（E_SETTINGS_IO）'));
+  assert.ok(page2.includes('role="alert"'));
 });
 
 test('ssr: privacyMode hides the last delivered title in diagnostics; normal mode shows it without any body', () => {
   const lastNotification = { title: '回复完成 · Secret project', body: 'secret body text', tag: 't', silent: false, sessionId: 's', key: 'k' };
-  const normal = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ lastNotification })) }));
+  const normal = renderDeveloper(baseState({ lastNotification }));
   assert.ok(normal.includes('已投递：回复完成 · Secret project'));
   assert.ok(!normal.includes('secret body text'), 'diagnostics never show a notification body');
-  const privateHtml = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), privacyMode: true }, lastNotification })) }));
+  const privateHtml = renderDeveloper(baseState({ settings: { ...defaultSettings(), privacyMode: true }, lastNotification }));
   assert.ok(privateHtml.includes('隐私模式下不显示摘要内容'));
   assert.ok(!privateHtml.includes('Secret project'), 'privacyMode redacts the session title from diagnostics');
   assert.ok(!privateHtml.includes('secret body text'));
@@ -180,26 +253,41 @@ test('ssr: privacyMode hides the last delivered title in diagnostics; normal mod
 test('ssr: english locale renders the english copy', () => {
   const runtime = makeRuntime(baseState({ locale: 'en' }));
   runtime.t = en;
-  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime }));
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime, view: 'page' }));
   assert.ok(html.includes('aria-label="Notification settings"'));
   assert.ok(html.includes('aria-label="Enable desktop notifications"'));
   assert.ok(html.includes('aria-label="Privacy mode"'));
-  assert.ok(html.includes('>Test: approval</button>'));
+  assert.ok(html.includes('>Desktop notifications</h3>'));
+  assert.ok(html.includes('>Restore defaults</button>'));
 });
 
-test('ssr: muted sessions list shows each id with its unmute button and the current-session action', () => {
+test('ssr: muted sessions list shows each id with its unmute button, and titles when /health resolved them', () => {
   const settings = { ...defaultSettings(), mutedSessionIds: ['session-alpha', 'session-beta'] };
   const html = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ settings })) }));
   assert.ok(html.includes('data-dsh-notify-muted-item="session-alpha"'));
   assert.ok(html.includes('data-dsh-notify-muted-item="session-beta"'));
+  // Unresolved ids fall back to a truncated label with the full id as tooltip.
+  assert.ok(html.includes('title="session-alpha"'));
+  assert.ok(html.includes('>session-…</span>'));
   assert.ok(html.includes('aria-label="取消静音 session-alpha"'));
   assert.ok(html.includes('aria-label="取消静音 session-beta"'));
-  // Current session is session-current (not muted): the "mute current" button is enabled; with it muted it is disabled.
-  assert.ok(html.includes('>静音当前会话</button>'));
-  const settingsMutedCurrent = { ...defaultSettings(), mutedSessionIds: ['session-current'] };
-  const html2 = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ settings: settingsMutedCurrent })) }));
-  const disabledCurrent = /<button[^>]*disabled=""[^>]*>静音当前会话<\/button>/.test(html2);
-  assert.ok(disabledCurrent, 'mute-current is disabled when the current session is already muted');
+  // Two or more muted sessions expose the bulk unmute button.
+  assert.ok(html.includes('data-dsh-notify-muted-clear=""'));
+  assert.ok(html.includes('>全部取消静音</button>'));
+  // Resolved titles replace the truncated id; no tooltip is needed for them.
+  const titled = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ settings, mutedSessionTitles: { 'session-alpha': 'Refactor build' } })),
+  }));
+  assert.ok(titled.includes('>Refactor build</span>'));
+  assert.ok(titled.includes('aria-label="取消静音 Refactor build"'));
+  // A single muted session has no bulk unmute button.
+  const single = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), mutedSessionIds: ['session-alpha'] } })),
+  }));
+  assert.ok(!single.includes('data-dsh-notify-muted-clear'));
+  // No "mute current session" action and no id input remain.
+  assert.ok(!html.includes('静音当前会话'));
+  assert.ok(!html.includes('type="text"'));
 });
 
 test('ssr: SessionMenuMuteItem renders a real role=menuitem button in both states', () => {
@@ -224,17 +312,15 @@ test('ssr: SessionMenuMuteItem renders a real role=menuitem button in both state
   assert.equal(openCalls.length, 0, 'SSR renders do not invoke callbacks');
 });
 
-test('pure: event switch mapping, mute toggles, idle parse, diagnostics view', () => {
+test('pure: event switch mapping, mute toggles, idle presets, reset diff, diagnostics view', () => {
   const pure = mods.pure;
-  assert.deepEqual(pure.EVENT_SWITCH_VIEWS, ['approval', 'question', 'completed', 'failed', 'burst']);
+  assert.deepEqual(pure.EVENT_SWITCH_VIEWS, ['approval', 'question', 'completed', 'failed']);
   assert.deepEqual(pure.eventSwitchKeys('question'), ['choice', 'input']);
   assert.deepEqual(pure.eventSwitchKeys('approval'), ['approval']);
-  assert.deepEqual(pure.eventSwitchKeys('burst'), ['burst']);
   const events = { ...defaultSettings().events, choice: true, input: false };
   assert.equal(pure.isEventSwitchOn(events, 'question'), false, 'question reads on only when both choice and input are on');
   assert.deepEqual(pure.eventSwitchPatch('question', true), { choice: true, input: true });
   assert.deepEqual(pure.eventSwitchPatch('question', false), { choice: false, input: false });
-  assert.deepEqual(pure.eventSwitchPatch('burst', false), { burst: false });
   assert.deepEqual(pure.patchEventSwitch('completed', false), { events: { completed: false } });
 
   assert.deepEqual(pure.addMutedSession(['a'], 'b'), ['a', 'b']);
@@ -246,16 +332,38 @@ test('pure: event switch mapping, mute toggles, idle parse, diagnostics view', (
   assert.equal(pure.isSessionMuted(['a'], 'a'), true);
   assert.equal(pure.isSessionMuted(['a'], 'b'), false);
 
-  assert.equal(pure.parseIdleMinutes('3'), 3);
-  assert.equal(pure.parseIdleMinutes(' 0 '), 0);
-  assert.equal(pure.parseIdleMinutes('60'), 60);
-  assert.equal(pure.parseIdleMinutes('61'), null);
-  assert.equal(pure.parseIdleMinutes('-1'), null);
-  assert.equal(pure.parseIdleMinutes('3.5'), null);
-  assert.equal(pure.parseIdleMinutes('abc'), null);
-  assert.equal(pure.parseIdleMinutes(''), null);
-  assert.deepEqual(pure.patchIdleMinutes('12'), { idleAwayMinutes: 12 });
-  assert.equal(pure.patchIdleMinutes('99'), null);
+  // Idle presets: four segments, unknown stored values kept selectable.
+  assert.deepEqual(pure.IDLE_PRESET_MINUTES, [0, 1, 3, 5]);
+  assert.deepEqual(pure.idleOptions(3).map((o) => o.value), ['0', '1', '3', '5']);
+  assert.deepEqual(pure.idleOptions(7).map((o) => o.value), ['0', '1', '3', '5', '7']);
+  assert.equal(pure.idleOptions(7)[4].labelKey, 'settings.idle.option.custom');
+  assert.equal(pure.isIdlePreset(3), true);
+  assert.equal(pure.isIdlePreset(7), false);
+  assert.deepEqual(pure.patchIdleOption('5'), { idleAwayMinutes: 5 });
+  assert.deepEqual(pure.patchIdleOption('0'), { idleAwayMinutes: 0 });
+  assert.equal(pure.patchIdleOption('abc'), null);
+  assert.equal(pure.patchIdleOption('61'), null);
+
+  // Muted-session rows: resolved title wins, otherwise a truncated id with a tooltip.
+  assert.equal(pure.SESSION_ID_SHORT_CHARS, 8);
+  assert.equal(pure.shortSessionId('session-alpha'), 'session-…');
+  assert.equal(pure.shortSessionId('abc'), 'abc');
+  assert.deepEqual(pure.mutedRows(['session-alpha'], {}), [{ sessionId: 'session-alpha', label: 'session-…', title: 'session-alpha', resolved: false }]);
+  assert.deepEqual(pure.mutedRows(['session-alpha'], { 'session-alpha': 'Refactor build' }), [{ sessionId: 'session-alpha', label: 'Refactor build', title: '', resolved: true }]);
+  assert.deepEqual(pure.mutedRows(['s'], { s: '   ' }), [{ sessionId: 's', label: 's', title: 's', resolved: false }]);
+
+  // Restore-defaults diff: null on defaults, minimal patch otherwise.
+  assert.equal(pure.isDefaultSettings(defaultSettings()), true);
+  assert.equal(pure.defaultsPatch(defaultSettings()), null);
+  const changed = { ...defaultSettings(), enabled: false, idleAwayMinutes: 1, menubarLeftClick: 'open-menu', mutedSessionIds: ['s1'], events: { ...defaultSettings().events, approval: false } };
+  assert.equal(pure.isDefaultSettings(changed), false);
+  assert.deepEqual(pure.defaultsPatch(changed), {
+    events: { approval: true },
+    enabled: true,
+    idleAwayMinutes: 3,
+    menubarLeftClick: 'open-app',
+    mutedSessionIds: [],
+  });
 
   assert.equal(pure.sameSettingsPatch(defaultSettings(), { enabled: true }), true);
   assert.equal(pure.sameSettingsPatch(defaultSettings(), { enabled: false }), false);
@@ -276,7 +384,8 @@ test('pure: event switch mapping, mute toggles, idle parse, diagnostics view', (
   assert.equal(view.connection, '请求中');
   assert.equal(view.role, '已停止');
   assert.ok(view.last.includes('未知原因（unheard-of）'));
-  assert.equal(view.compat, '', 'no compat hint by default');
+  assert.deepEqual(view.rows.map((row) => row.field), ['permission', 'connection', 'role', 'last', 'menubar']);
+  assert.deepEqual(view.rows.map((row) => row.tone), ['neutral', 'neutral', 'neutral', 'error', 'neutral']);
   assert.equal(pure.kindLabel('weird', zh), '其他事件');
   assert.equal(pure.reasonLabel('muted', zh), '该会话已静音');
   assert.equal(pure.reasonLabel('permission-denied', zh), '系统通知权限未授权');
@@ -284,12 +393,12 @@ test('pure: event switch mapping, mute toggles, idle parse, diagnostics view', (
   assert.equal(pure.reasonLabel('something-new', zh), '未知原因（something-new）');
 });
 
-test('ssr: unknown-host compat hint renders only when the runtime set compatHint', () => {
+test('ssr: unknown-host compat hint renders as a top banner only when the runtime set compatHint', () => {
   const normal = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState()) }));
-  assert.ok(!normal.includes('data-dsh-notify-diag-compat'), 'the normal 0.4.0-rc.1 host never renders the compat hint');
+  assert.ok(!normal.includes('data-dsh-notify-banner'), 'a healthy host renders no banner at all');
   assert.ok(!normal.includes('较新的 DSH 宿主版本'));
   const hinted = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ hostVersion: '0.5.0', compatHint: 'unknown-host', malformedEvents: 3 })) }));
-  assert.ok(hinted.includes('data-dsh-notify-diag-compat=""'));
+  assert.ok(hinted.includes('data-dsh-notify-banner="unknown-host"'));
   assert.ok(hinted.includes('role="status"'));
   assert.ok(hinted.includes('检测到较新的 DSH 宿主版本，部分事件可能无法识别；如遇异常请更新插件或反馈问题。'));
   // English copy for the same hint.
@@ -299,7 +408,23 @@ test('ssr: unknown-host compat hint renders only when the runtime set compatHint
   assert.ok(hintedEn.includes('A newer DSH host version was detected'));
   // A known hint string that is not the supported one renders nothing.
   const other = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ compatHint: 'something-else' })) }));
-  assert.ok(!other.includes('data-dsh-notify-diag-compat'));
+  assert.ok(!other.includes('data-dsh-notify-banner'));
+});
+
+test('pure: describeBanners renders permission, save-error and compat hints; healthy is empty', () => {
+  const pure = mods.pure;
+  assert.deepEqual(pure.describeBanners({ permission: 'granted', compatHint: null, settingsError: null }, zh), []);
+  const denied = pure.describeBanners({ permission: 'denied', compatHint: null, settingsError: null }, zh);
+  assert.deepEqual(denied.map((b) => b.id), ['permission-denied']);
+  assert.equal(denied[0].tone, 'error');
+  assert.ok(denied[0].text.includes('通知权限'));
+  const all = pure.describeBanners({ permission: 'denied', compatHint: 'unknown-host', settingsError: 'E_SETTINGS_IO' }, zh);
+  assert.deepEqual(all.map((b) => b.id), ['permission-denied', 'settings-error', 'unknown-host']);
+  assert.equal(all[1].tone, 'error');
+  assert.equal(all[2].tone, 'neutral');
+  assert.ok(all[1].text.includes('E_SETTINGS_IO'));
+  const enAll = pure.describeBanners({ permission: 'unsupported', compatHint: 'unknown-host', settingsError: null }, en);
+  assert.deepEqual(enAll.map((b) => b.id), ['unknown-host']);
 });
 
 test('pure: describeDiagnostics maps compatHint and permission labels through the locale', () => {
@@ -316,11 +441,9 @@ test('pure: describeDiagnostics maps compatHint and permission labels through th
   };
   const zhView = pure.describeDiagnostics({ ...base, compatHint: 'unknown-host' }, zh);
   assert.equal(zhView.permission, '未授权');
-  assert.equal(zhView.compat, '检测到较新的 DSH 宿主版本，部分事件可能无法识别；如遇异常请更新插件或反馈问题。');
   assert.ok(zhView.last.includes('系统通知权限未授权'));
   const enView = pure.describeDiagnostics({ ...base, compatHint: null }, en);
   assert.equal(enView.permission, 'Not authorized');
-  assert.equal(enView.compat, '');
   assert.ok(enView.last.includes('System notification permission is not granted'));
   const old = pure.describeDiagnostics({ ...base, lastSuppressed: { seq: 5, notice: 'approval', reason: 'notification-unavailable' }, compatHint: undefined }, zh);
   assert.ok(old.last.includes('通知不可用或未授权'), 'the legacy notification-unavailable reason keeps its mapping');
@@ -347,21 +470,52 @@ test('pure: describeDiagnostics renders the menu-bar status from /health (unsupp
   assert.equal(pure.describeDiagnostics({ ...base, menubar: { supported: true, enabled: true, active: true, unreadCount: 1 } }, en).menubar, 'Running · 1 unread sessions');
 });
 
-test('ssr: menubarEnabled switch reads the setting and writes the patch, and the diagnostics row shows the menubar label', () => {
+test('ssr: menubarEnabled switch reflects the setting; the card hides off macOS; the diagnostics row shows the menubar label', () => {
   const runtime = makeRuntime(baseState({
     settings: { ...defaultSettings(), menubarEnabled: false },
     menubar: { supported: true, enabled: true, active: true, unreadCount: 3 },
   }));
   const html = renderToStaticMarkup(createElement(SettingsSection, { runtime }));
-  assert.ok(html.includes('aria-label="macOS 菜单栏未读角标"'));
-  // The Switch stub renders attributes in a fixed order: role, aria-checked, aria-label.
-  const menubarSwitch = /<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="macOS 菜单栏未读角标"/.test(html);
+  assert.ok(html.includes('aria-label="启用菜单栏未读角标"'));
+  const menubarSwitch = /<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="启用菜单栏未读角标"/.test(html);
   assert.ok(menubarSwitch, 'the switch reflects settings.menubarEnabled=false');
-  // Exactly one switch carries the menubar label (a disabled menubar switch must not be
-  // silently omitted or duplicated).
-  assert.equal(html.split('aria-label="macOS 菜单栏未读角标"').length - 1, 1, 'one menubar switch');
-  assert.ok(html.includes('data-dsh-notify-diag-field="menubar"'));
-  assert.ok(html.includes('运行中 · 3 个未读会话'));
+  assert.equal(html.split('aria-label="启用菜单栏未读角标"').length - 1, 1, 'one menubar switch');
+  // The two dependent rows are disabled while the badge switch is off.
+  assert.equal(count(html, 'data-dsh-notify-row="menubarLeftClick"'), 1);
+  assert.ok(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="menubarLeftClick"/.test(html));
+  assert.ok(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="menubarShowCount"/.test(html));
+  // Diagnostics row lives in the developer panel.
+  const diag = renderDeveloper(baseState({ menubar: { supported: true, enabled: true, active: true, unreadCount: 3 } }));
+  assert.ok(diag.includes('data-dsh-notify-diag-field="menubar"'));
+  assert.ok(diag.includes('运行中 · 3 个未读会话'));
+  // Off macOS the whole card is hidden, never greyed out.
+  const hidden = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ menubar: { supported: false, enabled: true, active: false, unreadCount: 0 } })),
+  }));
+  assert.ok(!hidden.includes('data-dsh-notify-card="menubar"'));
+  assert.ok(!hidden.includes('启用菜单栏未读角标'));
+  assert.ok(hidden.includes('data-dsh-notify-card="desktop"'));
+  assert.ok(hidden.includes('data-dsh-notify-card="rules"'));
+});
+
+test('ssr: the left-click control values and disabled rows follow the switches', () => {
+  const runtime = makeRuntime(baseState({ settings: { ...defaultSettings(), menubarLeftClick: 'open-menu' } }));
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime }));
+  assert.ok(html.includes('>唤起应用</button>'));
+  assert.ok(html.includes('>展开菜单</button>'));
+  assert.ok(html.includes('aria-label="左键点击行为"'));
+  // The selected segment is the stored value: the openMenu tab carries aria-selected=true.
+  assert.ok(/<button[^>]*role="tab"[^>]*aria-selected="true"[^>]*>展开菜单<\/button>/.test(html), 'the stored value is the selected segment');
+  // With the popup switch off the idle control is de-emphasised and disabled.
+  const idleOff = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), enabled: false } })),
+  }));
+  assert.ok(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="idleAwayMinutes"/.test(idleOff));
+  // A stored idle value outside the presets stays selectable.
+  const odd = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), idleAwayMinutes: 7 } })),
+  }));
+  assert.ok(odd.includes('>7 分钟</button>'));
 });
 
 test('entry: apply registers plugins.bundle.config and the session menu item, without settings.section', () => {
@@ -400,7 +554,7 @@ test('entry: apply registers plugins.bundle.config and the session menu item, wi
     assert.equal(typeof menu.component, 'function');
     // Runtime exposes the new surface.
     for (const m of ['getSnapshot', 'subscribe', 'updateSettings', 'triggerTest']) assert.equal(typeof runtime[m], 'function', m);
-    assert.equal(typeof runtime.translate('settings.summary.status'), 'string');
+    assert.equal(typeof runtime.translate('settings.summary.desktopOn'), 'string');
     assert.equal(runtime.getSnapshot().settings.events.burst, true);
     assert.equal(runtime.getSnapshot().pollPhase, 'idle');
   } finally {
@@ -408,4 +562,418 @@ test('entry: apply registers plugins.bundle.config and the session menu item, wi
     runtime.dispose();
   }
   assert.equal(registrations.length, 0, 'effect cleanup disposes every seat registration');
+});
+
+/* ------------------------------------------------------------------ QA: new page coverage */
+
+test('ssr: the three cards render in desktop -> menubar -> rules order with one shell each', () => {
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState()) }));
+  const desktop = html.indexOf('data-dsh-notify-card="desktop"');
+  const menubar = html.indexOf('data-dsh-notify-card="menubar"');
+  const rules = html.indexOf('data-dsh-notify-card="rules"');
+  assert.ok(desktop > 0 && menubar > desktop && rules > menubar, 'cards appear in the fixed order');
+  assert.equal(count(html, 'data-dsh-notify-card='), 3, 'exactly three cards');
+  assert.equal(count(html, 'class="ntf_card"'), 3);
+  assert.equal(count(html, 'class="ntf_cardTitle"'), 3);
+  // Each card carries an aria-labelledby pointing at its own h3 id.
+  for (const card of ['desktop', 'menubar', 'rules']) {
+    const match = new RegExp(`<section[^>]*data-dsh-notify-card="${card}"[^>]*aria-labelledby="([^"]+)"`).exec(html);
+    assert.ok(match, `card ${card} has aria-labelledby`);
+    assert.ok(html.includes(`<h3 class="ntf_cardTitle" id="${match[1]}"`), `card ${card} heading id matches`);
+  }
+});
+
+test('ssr: a supporting Host (menubar.supported=true) renders the menu-bar card between desktop and rules', () => {
+  const html = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ menubar: { supported: true, enabled: true, active: true, unreadCount: 1 } })),
+  }));
+  const desktop = html.indexOf('data-dsh-notify-card="desktop"');
+  const menubar = html.indexOf('data-dsh-notify-card="menubar"');
+  const rules = html.indexOf('data-dsh-notify-card="rules"');
+  assert.ok(desktop < menubar && menubar < rules);
+  // An older Host with no menubar block at all keeps the card visible.
+  const noBlock = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ menubar: null })) }));
+  assert.ok(noBlock.includes('data-dsh-notify-card="menubar"'), 'a missing menubar block keeps the card');
+  // Unsupported platform hides the whole card, never greying it out.
+  const hidden = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ menubar: { supported: false, enabled: true, active: false, unreadCount: 0 } })),
+  }));
+  assert.equal(hidden.includes('data-dsh-notify-card="menubar"'), false);
+  assert.equal(hidden.includes('aria-label="启用菜单栏未读角标"'), false);
+  assert.equal(count(hidden, 'data-dsh-notify-card='), 2, 'two cards remain off macOS');
+});
+
+test('ssr: the top banner region renders nothing at all when healthy (zero placeholder)', () => {
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState()) }));
+  assert.equal(html.includes('data-dsh-notify-banners'), false, 'no banner container while healthy');
+  assert.equal(html.includes('data-dsh-notify-banner'), false);
+  assert.equal(html.includes('role="alert"'), false);
+  // No empty wrapper element between the root and the first card.
+  assert.ok(/data-dsh-notify-settings=""[^>]*><section[^>]*data-dsh-notify-card="desktop"/.test(html), 'the first child of the root is the desktop card');
+});
+
+test('ssr: each banner condition renders its own alert/status element, and all three can appear together', () => {
+  const denied = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ permission: 'denied' })),
+  }));
+  assert.ok(denied.includes('data-dsh-notify-banner="permission-denied"'));
+  assert.equal(count(denied, 'data-dsh-notify-banner='), 1, 'only the failing condition renders');
+  assert.ok(denied.includes('role="alert"'), 'a permission banner is an alert');
+  const settingsError = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ settingsError: 'E_SETTINGS_IO' })),
+  }));
+  assert.ok(settingsError.includes('data-dsh-notify-banner="settings-error"'));
+  assert.ok(settingsError.includes('E_SETTINGS_IO'));
+  const unknownHost = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ compatHint: 'unknown-host' })),
+  }));
+  assert.ok(unknownHost.includes('data-dsh-notify-banner="unknown-host"'));
+  assert.ok(unknownHost.includes('role="status"'), 'the compat hint is a neutral status');
+  const all = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ permission: 'denied', settingsError: 'E_SETTINGS_IO', compatHint: 'unknown-host' })),
+  }));
+  assert.equal(count(all, 'data-dsh-notify-banners'), 1, 'one banner container holds them all');
+  assert.equal(count(all, 'data-dsh-notify-banner='), 3);
+  assert.ok(all.includes('data-dsh-notify-banners'), 'the container only exists when there is at least one banner');
+  // `default` / `unsupported` permission never produces a permission banner.
+  for (const permission of ['default', 'unsupported', 'granted']) {
+    const clean = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ permission })) }));
+    assert.equal(clean.includes('data-dsh-notify-banner'), false, `permission ${permission}`);
+  }
+});
+
+test('pure: showMenubarCard hides only on an explicit supported=false', () => {
+  const pure = mods.pure;
+  assert.equal(pure.showMenubarCard(undefined), true, 'an older Host without the block keeps the card');
+  assert.equal(pure.showMenubarCard(null), true);
+  assert.equal(pure.showMenubarCard({ supported: true, enabled: true, active: false, unreadCount: 0 }), true);
+  assert.equal(pure.showMenubarCard({ supported: false, enabled: false, active: false, unreadCount: 0 }), false);
+  // summaryParts drops the menu-bar segment only when the platform is unsupported.
+  assert.deepEqual(pure.summaryParts(defaultSettings(), { supported: false, enabled: true, active: false, unreadCount: 0 }, zh), ['桌面通知已开启']);
+  assert.deepEqual(
+    pure.summaryParts(defaultSettings(), { supported: true, enabled: false, active: false, unreadCount: 0 }, zh),
+    ['桌面通知已开启', '菜单栏角标已开启'],
+    'supporting platform keeps both segments regardless of the live running state',
+  );
+  assert.deepEqual(
+    pure.summaryParts({ ...defaultSettings(), menubarEnabled: false }, { supported: true, enabled: true, active: true, unreadCount: 0 }, zh),
+    ['桌面通知已开启', '菜单栏角标已关闭'],
+  );
+  assert.deepEqual(
+    pure.summaryParts({ ...defaultSettings(), enabled: false, menubarEnabled: false }, null, en),
+    ['Desktop notifications off', 'Menu-bar badge off'],
+  );
+});
+
+test('ssr: the muted-session list renders titles / truncated ids without any id input', () => {
+  const settings = { ...defaultSettings(), mutedSessionIds: ['session-alpha', 'session-beta', 'short'] };
+  const html = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ settings, mutedSessionTitles: { 'session-alpha': 'Refactor build' } })),
+  }));
+  // Resolved title: no tooltip needed, aria-label uses the title.
+  assert.ok(html.includes('>Refactor build</span>'));
+  assert.ok(html.includes('aria-label="取消静音 Refactor build"'));
+  assert.equal(/title="Refactor build"/.test(html), false, 'a resolved title carries no redundant tooltip');
+  // Unresolved long id: truncated label + full id as tooltip + full id in aria.
+  assert.ok(html.includes('title="session-beta"'));
+  assert.ok(html.includes('>session-…</span>'));
+  assert.ok(html.includes('aria-label="取消静音 session-beta"'));
+  // A short id is shown in full but still carries the id as tooltip.
+  assert.ok(html.includes('title="short"'));
+  assert.ok(html.includes('>short</span>'));
+  assert.ok(html.includes('aria-label="取消静音 short"'));
+  // A blank resolved title falls back to the id label.
+  const blank = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), mutedSessionIds: ['session-blank'] }, mutedSessionTitles: { 'session-blank': '   ' } })),
+  }));
+  assert.ok(blank.includes('title="session-blank"'));
+  assert.ok(blank.includes('>session-…</span>'));
+  // Three muted sessions expose one bulk unmute button.
+  assert.equal(html.split('data-dsh-notify-muted-clear').length - 1, 1);
+  assert.ok(html.includes('>全部取消静音</button>'));
+  assert.equal(html.includes('type="text"'), false, 'no manual id input');
+  assert.equal(html.includes('静音当前会话'), false, 'no mute-current button');
+});
+
+test('pure + card: unmuting one row / all rows builds the exact mutedSessionIds patch', () => {
+  const pure = mods.pure;
+  const settings = { ...defaultSettings(), mutedSessionIds: ['a', 'b', 'c'] };
+  assert.deepEqual(pure.removeMutedSession(settings.mutedSessionIds, 'b'), ['a', 'c']);
+  assert.deepEqual(pure.removeMutedSession(settings.mutedSessionIds, 'missing'), ['a', 'b', 'c']);
+  assert.deepEqual(pure.removeMutedSession([], 'a'), []);
+  assert.deepEqual(pure.shortSessionId(''), '');
+  assert.deepEqual(pure.shortSessionId('   '), '');
+  assert.deepEqual(pure.mutedRows([], null), []);
+
+  // The RulesCard callbacks submit the same patches a click would send.
+  const calls = [];
+  const tree = RulesCard({
+    settings,
+    mutedSessionTitles: { b: 'Build' },
+    update: (patch) => calls.push(patch),
+    t: zh,
+    idPrefix: 'p',
+  });
+  const clearAll = findByType(tree, 'Button').find((node) => node.props['data-dsh-notify-muted-clear'] === '');
+  assert.ok(clearAll, 'the bulk unmute button exists for >= 2 muted sessions');
+  clearAll.props.onClick();
+  assert.deepEqual(calls.at(-1), { mutedSessionIds: [] });
+  const removeButtons = findByType(tree, 'Button').filter((node) => typeof node.props['aria-label'] === 'string' && node.props['aria-label'].startsWith('取消静音 '));
+  assert.equal(removeButtons.length, 3, 'one unmute button per muted row');
+  // Row order follows the stored ids: a, then b (titled), then c.
+  removeButtons[0].props.onClick();
+  assert.deepEqual(calls.at(-1), { mutedSessionIds: ['b', 'c'] });
+  removeButtons[1].props.onClick();
+  assert.deepEqual(calls.at(-1), { mutedSessionIds: ['a', 'c'] }, 'removing the titled row also drops its id');
+  assert.equal(removeButtons[1].props['aria-label'], '取消静音 Build');
+  // A single muted session hides the bulk-unmute control.
+  const single = RulesCard({ settings: { ...defaultSettings(), mutedSessionIds: ['a'] }, mutedSessionTitles: {}, update: () => {}, t: zh, idPrefix: 'p' });
+  assert.equal(findByType(single, 'Button').some((node) => node.props['data-dsh-notify-muted-clear'] === ''), false);
+  // No muted sessions: the empty hint, no rows, no bulk button.
+  const empty = RulesCard({ settings: defaultSettings(), mutedSessionTitles: {}, update: () => {}, t: zh, idPrefix: 'p' });
+  const emptyHtml = renderToStaticMarkup(empty);
+  assert.ok(emptyHtml.includes('暂无静音会话，可在左侧会话列表右键静音'));
+  assert.equal(emptyHtml.includes('data-dsh-notify-muted-item'), false);
+  assert.equal(emptyHtml.includes('data-dsh-notify-muted-clear'), false);
+});
+
+test('ssr: the alert-rules card keeps the 2x2 event grid (no burst switch, no idle number control)', () => {
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState()) }));
+  assert.equal(count(html, 'class="ntf_eventCell"'), 4, 'exactly four event cells');
+  for (const view of ['approval', 'question', 'completed', 'failed']) {
+    assert.equal(count(html, `data-dsh-notify-row="event-${view}"`), 1, `event cell ${view}`);
+  }
+  assert.equal(html.includes('data-dsh-notify-row="event-burst"'), false, 'the burst switch is gone');
+  assert.equal(html.includes('aria-label="后台合并"'), false);
+  assert.ok(html.includes('class="ntf_eventGrid"'));
+  assert.ok(html.includes('role="group"'));
+});
+
+test('desktop card: the idle row disables with popups off and the switch emits the plain patch', () => {
+  const calls = [];
+  const enabled = DesktopNotifyCard({ settings: defaultSettings(), update: (patch) => calls.push(patch), t: zh, idPrefix: 'p' });
+  const enabledSeg = findByType(enabled, 'SegmentedControl')[0];
+  assert.equal(enabledSeg.props.disabled, false);
+  assert.equal(enabledSeg.props.value, '3');
+  enabledSeg.props.onChange('0');
+  enabledSeg.props.onChange('5');
+  const enabledSwitch = findByType(enabled, 'Switch')[0];
+  enabledSwitch.props.onChange(false);
+  assert.deepEqual(calls, [{ idleAwayMinutes: 0 }, { idleAwayMinutes: 5 }, { enabled: false }]);
+
+  const off = DesktopNotifyCard({ settings: { ...defaultSettings(), enabled: false }, update: () => {}, t: zh, idPrefix: 'p' });
+  assert.equal(findByType(off, 'SegmentedControl')[0].props.disabled, true, 'the idle threshold follows the popup switch');
+  assert.ok(renderToStaticMarkup(off).includes('ntf_rowDisabled'));
+  const offHtml = renderToStaticMarkup(off);
+  assert.ok(/aria-checked="false" aria-label="启用桌面通知"/.test(offHtml), 'the master switch still reflects enabled=false');
+});
+
+test('menubar card: the two dependent rows disable while the badge switch is off and their patches are minimal', () => {
+  const calls = [];
+  const on = MenubarCard({ settings: defaultSettings(), update: (patch) => calls.push(patch), t: zh, idPrefix: 'p' });
+  const switches = findByType(on, 'Switch');
+  assert.equal(switches.length, 2, 'badge switch + show-count switch');
+  assert.equal(switches[0].props.label, '启用菜单栏未读角标');
+  assert.equal(switches[1].props.label, '在图标旁显示未读数');
+  assert.equal(switches[1].props.disabled, false, 'enabled while the badge is on');
+  assert.equal(switches[0].props.disabled, undefined, 'the badge switch itself is never disabled');
+  switches[1].props.onChange(false);
+  const seg = findByType(on, 'SegmentedControl')[0];
+  assert.equal(seg.props.disabled, false);
+  assert.deepEqual(seg.props.options.map((o) => o.value), ['open-app', 'open-menu']);
+  seg.props.onChange('open-menu');
+  switches[0].props.onChange(false);
+  assert.deepEqual(calls, [{ menubarShowCount: false }, { menubarLeftClick: 'open-menu' }, { menubarEnabled: false }]);
+
+  const off = MenubarCard({ settings: { ...defaultSettings(), menubarEnabled: false }, update: () => {}, t: zh, idPrefix: 'p' });
+  assert.equal(findByType(off, 'SegmentedControl')[0].props.disabled, true);
+  assert.equal(findByType(off, 'Switch')[1].props.disabled, true);
+  const offHtml = renderToStaticMarkup(off);
+  assert.ok(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="menubarLeftClick"/.test(offHtml));
+  assert.ok(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="menubarShowCount"/.test(offHtml));
+  assert.equal(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="menubarEnabled"/.test(offHtml), false, 'the badge switch itself stays interactive');
+});
+
+test('ssr: the developer switch is collapsed and off by default, and the toolbar holds it next to restore-defaults', () => {
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState()) }));
+  const toolbar = /<div class="ntf_toolbar" data-dsh-notify-toolbar="">(.*?)<\/div><\/div>/.exec(html);
+  assert.ok(toolbar, 'the toolbar wrapper exists');
+  assert.ok(html.includes('data-dsh-notify-toolbar=""'));
+  assert.ok(/role="switch" aria-checked="false" aria-label="开发者与诊断"/.test(html), 'the developer switch is off by default');
+  assert.ok(html.includes('class="ntf_toolbarLeft"'));
+  assert.ok(html.includes('class="ntf_toolbarRight"'));
+  // The developer panel is not rendered while collapsed.
+  assert.equal(html.includes('data-dsh-notify-developer'), false);
+  assert.equal(html.includes('data-dsh-notify-test='), false);
+  assert.equal(html.includes('data-dsh-notify-test-status'), false);
+  assert.equal(html.includes('data-dsh-notify-diag-field='), false);
+  // Restore defaults is a ghost button inside the toolbar, disabled on defaults.
+  assert.ok(/data-variant="ghost"[^>]*data-dsh-notify-reset="" disabled=""/.test(html));
+  assert.ok(html.includes('>恢复默认</button>'));
+});
+
+test('ssr + developer panel: enabled=false with menubarEnabled shows the menu-bar-only hint and 5 diagnostics rows', () => {
+  const state = baseState({
+    settings: { ...defaultSettings(), enabled: false, menubarEnabled: true },
+    menubar: { supported: true, enabled: true, active: true, unreadCount: 2 },
+  });
+  const html = renderDeveloper(state);
+  assert.ok(html.includes('data-dsh-notify-developer=""'));
+  assert.ok(html.includes('data-dsh-notify-test-menubar-only=""'));
+  assert.ok(html.includes('桌面通知已关闭，测试结果只写入菜单栏未读。'));
+  // The three synthetic triggers.
+  for (const kind of ['approval', 'completed', 'failed']) {
+    assert.ok(html.includes(`data-dsh-notify-test="${kind}"`), `test button ${kind}`);
+  }
+  assert.equal(count(html, 'data-dsh-notify-test='), 3);
+  // Five diagnostics rows, in fixed order, each with a 6px semantic dot.
+  const fields = [...html.matchAll(/data-dsh-notify-diag-field="([a-z]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(fields, ['permission', 'connection', 'role', 'last', 'menubar']);
+  assert.equal(count(html, 'data-dsh-notify-diag-tone='), 5);
+  // Tones in this state: granted permission ok, connected poll ok, leader neutral,
+  // nothing delivered yet neutral, running badge with 2 unread ok.
+  const tones = [...html.matchAll(/data-dsh-notify-diag-tone="([a-z]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(tones, ['ok', 'ok', 'neutral', 'neutral', 'ok']);
+  assert.equal(count(html, 'class="ntf_dot ntf_dotOk"'), 3);
+  assert.equal(count(html, 'class="ntf_dot" data-dsh-notify-diag-tone="neutral"'), 2);
+  assert.equal(html.includes('ntf_dotError'), false, 'no error tone in a healthy panel');
+  // The hint is absent unless popups are off while the badge is on.
+  for (const settings of [defaultSettings(), { ...defaultSettings(), enabled: false, menubarEnabled: false }, { ...defaultSettings(), enabled: true, menubarEnabled: true }]) {
+    const panel = renderToStaticMarkup(createElement(DeveloperPanel, {
+      diagnostics: {
+        permission: 'granted', pollPhase: 'connected', role: 'leader', settings, lastNotification: null, lastSuppressed: null,
+        testOutcome: null, settingsError: null, compatHint: null, menubar: null,
+      },
+      testOutcome: null,
+      onTest: () => {},
+      t: zh,
+    }));
+    assert.equal(panel.includes('data-dsh-notify-test-menubar-only'), false, `hint hidden for enabled=${String(settings.enabled)} menubar=${String(settings.menubarEnabled)}`);
+  }
+});
+
+test('ssr: restore-defaults is enabled once settings differ and the two-step confirmation text exists', () => {
+  const pure = mods.pure;
+  const changed = { ...defaultSettings(), enabled: false, menubarShowCount: false, mutedSessionIds: ['s1'] };
+  const html = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ settings: changed })),
+  }));
+  assert.ok(/data-variant="ghost"[^>]*data-dsh-notify-reset=""(?![^>]*disabled)/.test(html), 'the button is enabled when settings differ from defaults');
+  assert.ok(html.includes('>恢复默认</button>'));
+  assert.equal(html.includes('确认恢复默认？'), false, 'SSR renders the initial (unarmed) label');
+  // The armed label copy and the confirm window constant are shipped by the component module.
+  assert.equal(mods.section.RESET_CONFIRM_MS, 3000);
+  assert.equal(zh('settings.toolbar.reset.confirm'), '确认恢复默认？');
+  assert.equal(en('settings.toolbar.reset.confirm'), 'Restore defaults?');
+  // The reset patch covers every differing field and nothing else.
+  assert.deepEqual(pure.defaultsPatch(changed), { enabled: true, menubarShowCount: true, mutedSessionIds: [] });
+  assert.equal(pure.defaultsPatch(defaultSettings()), null);
+  assert.equal(pure.isDefaultSettings(defaultSettings()), true);
+});
+
+test('pure: isDefaultSettings / defaultsPatch cover every scalar and event switch', () => {
+  const pure = mods.pure;
+  const defaults = defaultSettings();
+  assert.equal(pure.isDefaultSettings(defaults), true, 'the schema defaults are the reference point');
+  const mutations = [
+    ['enabled', false], ['completedPolicy', 'never'], ['idleAwayMinutes', 5], ['keepOnReturn', true],
+    ['privacyMode', true], ['muteSubagents', false], ['menubarEnabled', false],
+    ['menubarLeftClick', 'open-menu'], ['menubarShowCount', false],
+  ];
+  for (const [key, value] of mutations) {
+    const changed = { ...defaults, [key]: value };
+    assert.equal(pure.isDefaultSettings(changed), false, `${key} differing makes it non-default`);
+    assert.deepEqual(pure.defaultsPatch(changed), { [key]: defaults[key] }, `the patch carries only ${key}`);
+  }
+  for (const eventKey of Object.keys(defaults.events)) {
+    const changed = { ...defaults, events: { ...defaults.events, [eventKey]: false } };
+    assert.equal(pure.isDefaultSettings(changed), false, `events.${eventKey}=false`);
+    assert.deepEqual(pure.defaultsPatch(changed), { events: { [eventKey]: true } }, `the events patch carries only ${eventKey}`);
+  }
+  assert.equal(pure.isDefaultSettings({ ...defaults, mutedSessionIds: ['x'] }), false);
+  assert.deepEqual(pure.defaultsPatch({ ...defaults, mutedSessionIds: ['x'] }), { mutedSessionIds: [] });
+  // A full mutation collapses every differing field into one minimal patch.
+  const everything = {
+    ...defaults,
+    enabled: false, completedPolicy: 'always', idleAwayMinutes: 0, keepOnReturn: true, privacyMode: true,
+    muteSubagents: false, menubarEnabled: false, menubarLeftClick: 'open-menu', menubarShowCount: false,
+    mutedSessionIds: ['a'],
+    events: { approval: false, choice: false, input: false, failed: false, completed: false, burst: false },
+  };
+  const patch = pure.defaultsPatch(everything);
+  assert.equal(Object.keys(patch).length, 11, 'ten scalars/arrays plus the events block');
+  assert.deepEqual(patch.events, { approval: true, choice: true, input: true, failed: true, completed: true, burst: true });
+  assert.equal(patch.schemaVersion, undefined, 'schemaVersion is never part of a reset patch');
+  assert.equal('schemaVersion' in patch, false);
+});
+
+test('pure: idleOptions echoes an out-of-preset stored value and stays sorted-convergent', () => {
+  const pure = mods.pure;
+  assert.deepEqual(pure.IDLE_PRESET_MINUTES, [0, 1, 3, 5]);
+  assert.deepEqual(pure.idleOptions(0).map((o) => o.value), ['0', '1', '3', '5']);
+  assert.deepEqual(pure.idleOptions(1).map((o) => o.value), ['0', '1', '3', '5']);
+  assert.deepEqual(pure.idleOptions(5).map((o) => o.value), ['0', '1', '3', '5']);
+  const odd = pure.idleOptions(60);
+  assert.deepEqual(odd.map((o) => o.value), ['0', '1', '3', '5', '60']);
+  assert.equal(odd[4].minutes, 60);
+  assert.equal(odd[4].labelKey, 'settings.idle.option.custom');
+  assert.equal(zh(odd[4].labelKey, { minutes: 60 }), '60 分钟');
+  assert.equal(en('settings.idle.option.custom', { minutes: 60 }), '60 minutes');
+  // A non-finite value never adds a bogus segment.
+  assert.deepEqual(pure.idleOptions(Number.NaN).map((o) => o.value), ['0', '1', '3', '5']);
+  assert.deepEqual(pure.idleOptions(Number.POSITIVE_INFINITY).map((o) => o.value), ['0', '1', '3', '5']);
+  // Every preset label resolves in both dictionaries.
+  for (const option of pure.idleOptions(3)) {
+    assert.ok(zh(option.labelKey, { minutes: option.minutes }).length > 0);
+    assert.ok(en(option.labelKey, { minutes: option.minutes }).length > 0);
+  }
+  assert.deepEqual(pure.patchIdleOption('5'), { idleAwayMinutes: 5 });
+  assert.equal(pure.patchIdleOption('5.5'), null);
+  assert.equal(pure.patchIdleOption(''), null);
+  assert.equal(pure.patchIdleOption('-1'), null);
+  assert.equal(pure.patchIdleOption('100'), null);
+});
+
+test('pure: describeBanners orders permission -> settings-error -> unknown-host and health returns empty', () => {
+  const pure = mods.pure;
+  assert.deepEqual(pure.describeBanners({ permission: 'granted', compatHint: null, settingsError: null }, zh), []);
+  assert.deepEqual(pure.describeBanners({ permission: 'default', compatHint: undefined, settingsError: null }, zh), []);
+  assert.deepEqual(pure.describeBanners({ permission: 'unsupported', compatHint: 'other', settingsError: null }, zh), []);
+  const all = pure.describeBanners({ permission: 'denied', compatHint: 'unknown-host', settingsError: 'E_SETTINGS_IO' }, en);
+  assert.deepEqual(all.map((b) => b.id), ['permission-denied', 'settings-error', 'unknown-host']);
+  assert.deepEqual(all.map((b) => b.tone), ['error', 'error', 'neutral']);
+  assert.ok(all[1].text.includes('E_SETTINGS_IO'));
+  assert.ok(all[0].text.includes('Notification permission is not granted'));
+  assert.ok(all[2].text.includes('A newer DSH host version was detected'));
+});
+
+test('pure: describeDiagnostics always yields the five rows with semantic tones', () => {
+  const pure = mods.pure;
+  const base = {
+    permission: 'granted', pollPhase: 'connected', role: 'leader', settings: defaultSettings(),
+    lastNotification: null, lastSuppressed: null, testOutcome: null, settingsError: null, compatHint: null,
+  };
+  const view = pure.describeDiagnostics({ ...base, menubar: { supported: true, enabled: true, active: true, unreadCount: 1 } }, zh);
+  assert.deepEqual(view.rows.map((r) => r.field), ['permission', 'connection', 'role', 'last', 'menubar']);
+  assert.deepEqual(view.rows.map((r) => r.tone), ['ok', 'ok', 'neutral', 'neutral', 'ok']);
+  const bad = pure.describeDiagnostics({
+    ...base,
+    permission: 'denied',
+    pollPhase: 'reconnecting',
+    lastSuppressed: { seq: 1, notice: 'approval', reason: 'permission-denied' },
+    menubar: { supported: false, enabled: true, active: false, unreadCount: 0 },
+  }, zh);
+  assert.deepEqual(bad.rows.map((r) => r.tone), ['error', 'error', 'neutral', 'error', 'neutral']);
+  // Tone mapping for the menubar row: unsupported / off / idle are neutral, running is ok.
+  for (const [menubar, tone] of [
+    [null, 'neutral'],
+    [undefined, 'neutral'],
+    [{ supported: false, enabled: true, active: false, unreadCount: 0 }, 'neutral'],
+    [{ supported: true, enabled: false, active: false, unreadCount: 0 }, 'neutral'],
+    [{ supported: true, enabled: true, active: false, unreadCount: 0 }, 'neutral'],
+    [{ supported: true, enabled: true, active: true, unreadCount: 0 }, 'ok'],
+  ]) {
+    const row = pure.describeDiagnostics({ ...base, menubar }, zh).rows.find((r) => r.field === 'menubar');
+    assert.equal(row.tone, tone, JSON.stringify(menubar));
+  }
 });

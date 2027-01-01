@@ -3,7 +3,7 @@
  *
  * One `apply(ctx)` per page:
  *   1. creates the delivery runtime (single-leader Long-Poll, attention gate, native
- *      Notification, badge, audio, settings sync) and exposes it on `window.__dshNotify`;
+ *      Notification, settings sync) and exposes it on `window.__dshNotify`;
  *   2. installs this plugin's own stylesheet (`host-shell/styles.ts`, the single
  *      whitelisted DOM-creation module);
  *   3. mounts the native UI seats through the host's standard slots only:

@@ -30,7 +30,7 @@ const DYNAMIC_PREFIXES = {
   'settings.diag.role.': ['leader', 'follower', 'stopped'],
   'settings.kind.': ['approval', 'choice', 'input', 'completed', 'failed'],
   'settings.reason.': ['disabled', 'kind-off', 'muted', 'subagent-muted', 'policy-never', 'policy-other-session-current', 'policy-background-active', 'notification-unavailable', 'permission-denied'],
-  'settings.events.': ['approval', 'question', 'completed', 'failed', 'burst', 'burstHint'],
+  'settings.events.': ['approval', 'question', 'completed', 'failed'],
 };
 
 /** Placeholders of a template string, sorted. */

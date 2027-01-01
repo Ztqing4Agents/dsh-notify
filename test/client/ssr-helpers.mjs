@@ -7,7 +7,7 @@
  * react / react-dom external (one React instance shared with the renderer), import the
  * bundle, and render with `react-dom/server` `renderToStaticMarkup`.
  */
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -20,6 +20,10 @@ const BUILD_ROOT = join(ROOT, 'test', '.build-ssr');
 /** Short names → source paths under src/client. */
 const SOURCES = {
   section: 'domains/settings/SettingsSection.tsx',
+  developer: 'domains/settings/DeveloperPanel.tsx',
+  desktopCard: 'domains/settings/DesktopNotifyCard.tsx',
+  menubarCard: 'domains/settings/MenubarCard.tsx',
+  rulesCard: 'domains/settings/RulesCard.tsx',
   menuItem: 'domains/settings/SessionMenuMuteItem.tsx',
   pure: 'domains/settings/pure.ts',
   runtimeView: 'domains/settings/runtime-view.ts',
@@ -70,7 +74,9 @@ async function build(names) {
     return await import(pathToFileURL(outfile).href);
   } finally {
     await rm(dir, { recursive: true, force: true });
-    await rm(BUILD_ROOT, { recursive: false, force: true }).catch(() => {});
+    // Remove the shared build root once it is empty so the working tree stays clean: a
+    // non-recursive rmdir never races a parallel test process that is still bundling.
+    await rmdir(BUILD_ROOT).catch(() => {});
   }
 }
 

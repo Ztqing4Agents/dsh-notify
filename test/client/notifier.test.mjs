@@ -1,17 +1,22 @@
+/**
+ * Notifier delivery contract: constructor options (never `icon`), degradation paths and
+ * the active-notice map. (The former audio/silent-mutex suite was removed together with
+ * the plugin-side sound module: `formatNotice` is now always `silent: false` and the OS
+ * notification settings own the sound.)
+ */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createNotifier } from '../../src/client/domains/delivery/notifier.ts';
-import { createAudioPlayer } from '../../src/client/domains/delivery/audio.ts';
 import { formatNotice } from '../../src/client/domains/delivery/formatter.ts';
 import { createI18n } from '../../src/client/shared/i18n.ts';
 import { makeSettings, makeShow, spyNotification } from './helpers.mjs';
 
 const en = createI18n('en');
 
-/** Build a formatted notice with an explicit sound mode. */
-function notice(patch = {}, soundMode = 'system') {
-  return formatNotice(makeShow(patch), makeSettings({ soundMode }), en);
+/** Build one formatted notice. */
+function notice(patch = {}) {
+  return formatNotice(makeShow(patch), makeSettings(), en);
 }
 
 test('notifier: options contain exactly body/tag/renotify/silent and never icon', () => {
@@ -28,16 +33,7 @@ test('notifier: options contain exactly body/tag/renotify/silent and never icon'
   assert.equal(instance.options.body, 'rm -rf build');
   assert.equal(instance.options.tag, 'dsh-notify:session-a');
   assert.equal(instance.options.renotify, true);
-  assert.equal(instance.options.silent, false);
-});
-
-test('notifier: silent flag follows the formatted notice (system false / off and custom true)', () => {
-  const { SpyNotification, state } = spyNotification();
-  const notifier = createNotifier({ getNotificationCtor: () => SpyNotification, onClick: () => {} });
-  notifier.show(notice({}, 'system'));
-  notifier.show(notice({}, 'off'));
-  notifier.show(notice({}, 'custom'));
-  assert.deepEqual(state.constructed.map((n) => n.options.silent), [false, true, true]);
+  assert.equal(instance.options.silent, false, 'silent is always false: the OS owns the sound');
 });
 
 test('notifier: missing Notification or denied permission degrades to null without throwing', () => {
@@ -148,159 +144,4 @@ test('notifier: close() throwing on the instance is swallowed', () => {
   assert.doesNotThrow(() => notifier.close('session-a'));
   assert.equal(notifier.activeCount, 0);
   assert.equal(state.constructed.length, 1);
-});
-
-/* ------------------------------------------------------------------ audio / silent mutex */
-
-/** A spy AudioContext recording oscillators started. */
-function spyAudio() {
-  const calls = { contexts: 0, oscillators: 0, started: 0, stopped: 0, resumed: 0, closed: 0 };
-  class SpyAudioContext {
-    constructor() {
-      this.state = 'suspended';
-      this.currentTime = 0;
-      this.destination = {};
-      calls.contexts += 1;
-    }
-    resume() {
-      calls.resumed += 1;
-      this.state = 'running';
-      return Promise.resolve();
-    }
-    close() {
-      calls.closed += 1;
-      this.state = 'closed';
-      return Promise.resolve();
-    }
-    createOscillator() {
-      calls.oscillators += 1;
-      return {
-        type: 'sine',
-        frequency: { value: 0 },
-        onended: null,
-        connect() {},
-        disconnect() {},
-        start() { calls.started += 1; },
-        stop() { calls.stopped += 1; },
-      };
-    }
-    createGain() {
-      return {
-        gain: {
-          value: 0,
-          setValueAtTime() {},
-          exponentialRampToValueAtTime() {},
-        },
-        connect() {},
-      };
-    }
-  }
-  return { SpyAudioContext, calls };
-}
-
-test('audio: shouldPlay and play only for custom (never for system/off)', () => {
-  const { SpyAudioContext, calls } = spyAudio();
-  const audio = createAudioPlayer({ getAudioContextCtor: () => SpyAudioContext });
-  assert.equal(audio.shouldPlay('system'), false);
-  assert.equal(audio.shouldPlay('off'), false);
-  assert.equal(audio.shouldPlay('custom'), true);
-  assert.equal(audio.play('system'), false);
-  assert.equal(audio.play('off'), false);
-  assert.equal(calls.contexts, 0, 'system/off must not even open an AudioContext');
-  assert.equal(audio.play('custom'), true);
-  assert.equal(calls.contexts, 1);
-  assert.equal(calls.oscillators, 1);
-  assert.equal(calls.started, 1);
-  assert.equal(calls.stopped, 1);
-  assert.equal(calls.resumed, 1);
-  assert.equal(audio.play('custom'), true);
-  assert.equal(calls.contexts, 1, 'the AudioContext is reused');
-  assert.equal(calls.oscillators, 2);
-  assert.equal(calls.started, 2);
-  audio.dispose();
-  audio.dispose();
-  assert.equal(calls.closed, 1, 'dispose closes the context once (idempotent)');
-  assert.equal(audio.play('custom'), false, 'disposed player stays quiet');
-});
-
-test('audio: missing AudioContext or failing resume/oscillator degrades silently', async () => {
-  const notes = [];
-  const none = createAudioPlayer({ getAudioContextCtor: () => undefined, onDiagnostic: (m) => notes.push(m) });
-  assert.equal(none.play('custom'), false);
-  assert.deepEqual(notes, ['audio-unavailable']);
-
-  // resume() rejecting must not leak an unhandled rejection.
-  class RejectingResume {
-    constructor() {
-      this.state = 'suspended';
-      this.currentTime = 0;
-      this.destination = {};
-    }
-    resume() {
-      return Promise.reject(new Error('autoplay blocked'));
-    }
-    close() {
-      return Promise.resolve();
-    }
-    createOscillator() {
-      return { type: 'sine', frequency: { value: 0 }, onended: null, connect() {}, disconnect() {}, start() {}, stop() {} };
-    }
-    createGain() {
-      return { gain: { value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} };
-    }
-  }
-  let unhandled = 0;
-  const onUnhandled = () => { unhandled += 1; };
-  process.on('unhandledRejection', onUnhandled);
-  const soft = createAudioPlayer({ getAudioContextCtor: () => RejectingResume });
-  assert.equal(soft.play('custom'), true);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  process.off('unhandledRejection', onUnhandled);
-  assert.equal(unhandled, 0, 'a rejected resume() must be caught');
-
-  // A constructor that throws / oscillator factory that throws.
-  let throwCtor = true;
-  class Throwing {
-    constructor() {
-      if (throwCtor) throw new Error('no audio');
-    }
-  }
-  const bad = createAudioPlayer({ getAudioContextCtor: () => Throwing, onDiagnostic: (m) => notes.push(m) });
-  assert.equal(bad.play('custom'), false);
-  throwCtor = false;
-
-  class BadOscillator {
-    constructor() {
-      this.state = 'running';
-      this.currentTime = 0;
-      this.destination = {};
-    }
-    resume() { return Promise.resolve(); }
-    close() { return Promise.resolve(); }
-    createOscillator() { throw new Error('node failed'); }
-    createGain() { return { gain: { value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }; }
-  }
-  const broken = createAudioPlayer({ getAudioContextCtor: () => BadOscillator, onDiagnostic: (m) => notes.push(m) });
-  assert.equal(broken.play('custom'), false);
-  assert.ok(notes.includes('audio-failed'));
-});
-
-test('silent mutex: formatted.silent and audio playback are mutually exclusive per soundMode', () => {
-  const { SpyAudioContext, calls } = spyAudio();
-  const { SpyNotification, state } = spyNotification();
-  const audio = createAudioPlayer({ getAudioContextCtor: () => SpyAudioContext });
-  const notifier = createNotifier({ getNotificationCtor: () => SpyNotification, onClick: () => {} });
-  for (const mode of ['system', 'off', 'custom']) {
-    const formatted = formatNotice(makeShow({ notice: 'failed' }), makeSettings({ soundMode: mode }), en);
-    notifier.show(formatted);
-    if (audio.shouldPlay(mode)) {
-      assert.equal(formatted.silent, true, `${mode}: custom audio requires silent:true`);
-      assert.equal(audio.play(mode), true);
-    } else {
-      audio.play(mode);
-    }
-  }
-  assert.deepEqual(state.constructed.map((n) => n.options.silent), [false, true, true]);
-  assert.equal(calls.started, 1, 'audio plays exactly once: only for custom');
-  audio.dispose();
 });

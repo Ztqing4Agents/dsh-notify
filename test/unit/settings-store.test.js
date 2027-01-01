@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
+  DEPRECATED_KEYS,
   SETTINGS_LOCK_KEY,
   cloneSettings,
   createSettingsStore,
@@ -41,11 +42,11 @@ describe('settings defaults and schema', () => {
       idleAwayMinutes: 3,
       keepOnReturn: false,
       privacyMode: false,
-      soundMode: 'system',
-      badgeEnabled: true,
       muteSubagents: true,
       mutedSessionIds: [],
       menubarEnabled: true,
+      menubarLeftClick: 'open-app',
+      menubarShowCount: true,
     });
     assert.equal(SCHEMA_VERSION, 1);
     assert.equal(DEFAULT_SETTINGS.schemaVersion, 1);
@@ -78,8 +79,8 @@ describe('settings defaults and schema', () => {
     ['idleAwayMinutes string', { ...defaultSettings(), idleAwayMinutes: '3' }, 'idleAwayMinutes'],
     ['keepOnReturn not boolean', { ...defaultSettings(), keepOnReturn: 0 }, 'keepOnReturn'],
     ['privacyMode not boolean', { ...defaultSettings(), privacyMode: 'true' }, 'privacyMode'],
-    ['bad soundMode', { ...defaultSettings(), soundMode: 'loud' }, 'soundMode'],
-    ['badgeEnabled not boolean', { ...defaultSettings(), badgeEnabled: null }, 'badgeEnabled'],
+    ['bad menubarLeftClick', { ...defaultSettings(), menubarLeftClick: 'open-settings' }, 'menubarLeftClick'],
+    ['menubarShowCount not boolean', { ...defaultSettings(), menubarShowCount: 'yes' }, 'menubarShowCount'],
     ['muteSubagents not boolean', { ...defaultSettings(), muteSubagents: 'no' }, 'muteSubagents'],
     ['mutedSessionIds not array', { ...defaultSettings(), mutedSessionIds: 'a' }, 'mutedSessionIds'],
     ['mutedSessionIds empty entry', { ...defaultSettings(), mutedSessionIds: [''] }, 'mutedSessionIds[0]'],
@@ -102,8 +103,8 @@ describe('settings defaults and schema', () => {
     for (const completedPolicy of ['background', 'other-session', 'always', 'never']) {
       assert.equal(validateSettings({ ...defaultSettings(), completedPolicy }).ok, true);
     }
-    for (const soundMode of ['system', 'off', 'custom']) {
-      assert.equal(validateSettings({ ...defaultSettings(), soundMode }).ok, true);
+    for (const menubarLeftClick of ['open-app', 'open-menu']) {
+      assert.equal(validateSettings({ ...defaultSettings(), menubarLeftClick }).ok, true);
     }
     for (const idleAwayMinutes of [0, 1, 60]) {
       assert.equal(validateSettings({ ...defaultSettings(), idleAwayMinutes }).ok, true);
@@ -133,7 +134,7 @@ describe('mergeSettings partial and full patches', () => {
   });
 
   it('accepts a full document as a patch', () => {
-    const full = { ...defaultSettings(), soundMode: 'off', idleAwayMinutes: 0, mutedSessionIds: ['s1'] };
+    const full = { ...defaultSettings(), menubarLeftClick: 'open-menu', idleAwayMinutes: 0, mutedSessionIds: ['s1'] };
     const result = mergeSettings(defaultSettings(), full);
     assert.equal(result.ok, true);
     if (result.ok) assert.deepEqual(result.value, full);
@@ -251,10 +252,10 @@ describe('settings store persistence', () => {
     const { home, cleanup } = await tempHome();
     try {
       const first = createSettingsStore({ dshHome: home });
-      await first.update({ privacyMode: true, soundMode: 'custom', events: { approval: false } });
+      await first.update({ privacyMode: true, menubarShowCount: false, events: { approval: false } });
       const second = createSettingsStore({ dshHome: home });
       assert.equal(second.get().privacyMode, true);
-      assert.equal(second.get().soundMode, 'custom');
+      assert.equal(second.get().menubarShowCount, false);
       assert.equal(second.get().events.approval, false);
       assert.deepEqual(second.faults(), []);
     } finally {
@@ -289,7 +290,7 @@ describe('settings store persistence', () => {
       assert.deepEqual(corrupt.get(), defaultSettings());
       assert.deepEqual(corrupt.faults(), ['settings_corrupt_json']);
 
-      writeFileSync(join(home, 'dsh-notify', 'settings.json'), JSON.stringify({ ...defaultSettings(), soundMode: 'loud' }), 'utf8');
+      writeFileSync(join(home, 'dsh-notify', 'settings.json'), JSON.stringify({ ...defaultSettings(), menubarLeftClick: 'open-settings' }), 'utf8');
       const invalid = createSettingsStore({ dshHome: home });
       assert.deepEqual(invalid.get(), defaultSettings());
       assert.deepEqual(invalid.faults(), ['settings_invalid_schema']);
@@ -475,6 +476,200 @@ describe('settings: menubarEnabled (backward-compatible addition)', () => {
       const back = await store.update({ menubarEnabled: true });
       assert.equal(back.menubarEnabled, true);
       await assert.rejects(() => store.update({ menubarEnabled: 'off' }), (error) => error.code === 'E_INVALID_SETTINGS');
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
+describe('settings: deprecated soundMode / badgeEnabled keys are stripped silently', () => {
+  it('DEPRECATED_KEYS exports exactly the two removed keys and is a Set', () => {
+    assert.equal(DEPRECATED_KEYS instanceof Set, true);
+    assert.deepEqual([...DEPRECATED_KEYS].sort(), ['badgeEnabled', 'soundMode']);
+    assert.equal(DEPRECATED_KEYS.has('soundMode'), true);
+    assert.equal(DEPRECATED_KEYS.has('badgeEnabled'), true);
+    assert.equal(DEPRECATED_KEYS.has('enabled'), false);
+  });
+
+  it('a legacy settings.json written by an older build loads clean with defaults and no faults', async () => {
+    const { home, cleanup } = await tempHome();
+    try {
+      const { mkdir } = await import('node:fs/promises');
+      await mkdir(join(home, 'dsh-notify'), { recursive: true });
+      const legacy = {
+        schemaVersion: 1,
+        enabled: false,
+        events: { approval: false, choice: true, input: true, failed: true, completed: true, burst: true },
+        completedPolicy: 'always',
+        idleAwayMinutes: 1,
+        keepOnReturn: true,
+        privacyMode: true,
+        muteSubagents: false,
+        mutedSessionIds: ['s-old'],
+        menubarEnabled: true,
+        soundMode: 'off',
+        badgeEnabled: false,
+      };
+      writeFileSync(join(home, 'dsh-notify', 'settings.json'), `${JSON.stringify(legacy, null, 2)}\n`, 'utf8');
+      const store = createSettingsStore({ dshHome: home });
+      const loaded = store.get();
+      assert.deepEqual(store.faults(), [], 'deprecated keys are not a fault');
+      assert.equal(loaded.enabled, false);
+      assert.equal(loaded.privacyMode, true);
+      assert.equal(loaded.completedPolicy, 'always');
+      assert.equal(loaded.idleAwayMinutes, 1);
+      assert.equal(loaded.mutedSessionIds[0], 's-old');
+      assert.equal('soundMode' in loaded, false, 'the deprecated key is dropped from the loaded document');
+      assert.equal('badgeEnabled' in loaded, false);
+      // The two new menu-bar fields take their schema defaults from the same legacy file.
+      assert.equal(loaded.menubarLeftClick, 'open-app');
+      assert.equal(loaded.menubarShowCount, true);
+      assert.deepEqual(validateSettings(loaded).ok, true);
+      // A subsequent update must not write the deprecated keys back to disk.
+      await store.update({ keepOnReturn: false });
+      const onDisk = JSON.parse(readFileSync(store.settingsPath, 'utf8'));
+      assert.equal('soundMode' in onDisk, false, 'the next write drops the deprecated keys for good');
+      assert.equal('badgeEnabled' in onDisk, false);
+      assert.equal(onDisk.keepOnReturn, false);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('a legacy settings.json with only the deprecated keys still loads over defaults', async () => {
+    const { home, cleanup } = await tempHome();
+    try {
+      const { mkdir } = await import('node:fs/promises');
+      await mkdir(join(home, 'dsh-notify'), { recursive: true });
+      writeFileSync(join(home, 'dsh-notify', 'settings.json'), JSON.stringify({ schemaVersion: 1, soundMode: 'custom', badgeEnabled: true }), 'utf8');
+      const store = createSettingsStore({ dshHome: home });
+      const loaded = store.get();
+      assert.deepEqual(store.faults(), []);
+      assert.deepEqual(loaded, defaultSettings(), 'every field falls back to the schema default');
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('a legacy settings.json whose only other key is unknown still falls back to defaults with a fault', async () => {
+    const { home, cleanup } = await tempHome();
+    try {
+      const { mkdir } = await import('node:fs/promises');
+      await mkdir(join(home, 'dsh-notify'), { recursive: true });
+      writeFileSync(join(home, 'dsh-notify', 'settings.json'), JSON.stringify({ ...defaultSettings(), soundMode: 'off', bogus: true }), 'utf8');
+      const store = createSettingsStore({ dshHome: home });
+      assert.deepEqual(store.faults(), ['settings_invalid_schema']);
+      assert.deepEqual(store.get(), defaultSettings());
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('mergeSettings strips deprecated keys from a patch but still rejects any other unknown key', () => {
+    const current = { ...defaultSettings(), enabled: false, privacyMode: true };
+    const stripped = mergeSettings(current, { soundMode: 'off', badgeEnabled: false, keepOnReturn: true });
+    assert.equal(stripped.ok, true);
+    if (!stripped.ok) return;
+    assert.equal('soundMode' in stripped.value, false);
+    assert.equal('badgeEnabled' in stripped.value, false);
+    assert.equal(stripped.value.keepOnReturn, true);
+    assert.equal(stripped.value.enabled, false, 'other keys are preserved');
+    assert.equal(stripped.value.privacyMode, true);
+    // A patch made only of deprecated keys is a valid no-op.
+    const noop = mergeSettings(current, { soundMode: 'system', badgeEnabled: true });
+    assert.equal(noop.ok, true);
+    if (noop.ok) assert.deepEqual(noop.value, current);
+    // Any other unknown key is still rejected, even alongside deprecated ones.
+    const unknown = mergeSettings(current, { soundMode: 'off', bogus: 1 });
+    assert.equal(unknown.ok, false);
+    if (!unknown.ok) assert.equal(unknown.path, 'bogus');
+    // Destructive values on deprecated keys are ignored, not validated.
+    const junk = mergeSettings(current, { soundMode: 42, badgeEnabled: { nested: true } });
+    assert.equal(junk.ok, true);
+    if (junk.ok) assert.deepEqual(junk.value, current);
+  });
+
+  it('validateSettings still rejects the deprecated keys as unknown (they are not schema fields)', () => {
+    const withSound = validateSettings({ ...defaultSettings(), soundMode: 'system' });
+    assert.equal(withSound.ok, false);
+    if (!withSound.ok) assert.equal(withSound.path, 'soundMode');
+    const withBadge = validateSettings({ ...defaultSettings(), badgeEnabled: true });
+    assert.equal(withBadge.ok, false);
+    if (!withBadge.ok) assert.equal(withBadge.path, 'badgeEnabled');
+  });
+
+  it('update() accepts a deprecated-only patch and persists without the deprecated keys', async () => {
+    const { home, cleanup } = await tempHome();
+    try {
+      const store = createSettingsStore({ dshHome: home });
+      const updated = await store.update({ soundMode: 'off', badgeEnabled: false });
+      assert.equal('soundMode' in updated, false);
+      assert.equal('badgeEnabled' in updated, false);
+      const onDisk = JSON.parse(readFileSync(store.settingsPath, 'utf8'));
+      assert.equal('soundMode' in onDisk, false);
+      assert.equal('badgeEnabled' in onDisk, false);
+      assert.deepEqual(onDisk, defaultSettings());
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
+describe('settings: menubarLeftClick / menubarShowCount (backward-compatible addition)', () => {
+  it('default to open-app / true and accept both values', () => {
+    const defaults = defaultSettings();
+    assert.equal(defaults.menubarLeftClick, 'open-app');
+    assert.equal(defaults.menubarShowCount, true);
+    assert.equal(validateSettings({ ...defaults, menubarLeftClick: 'open-menu' }).ok, true);
+    assert.equal(validateSettings({ ...defaults, menubarShowCount: false }).ok, true);
+    assert.equal(validateSettings({ ...defaults, menubarLeftClick: 'open-menu', menubarShowCount: false }).ok, true);
+  });
+
+  it('reject non-boolean menubarShowCount and invalid menubarLeftClick values', () => {
+    for (const bad of ['yes', 1, null, 0]) {
+      const res = validateSettings({ ...defaultSettings(), menubarShowCount: bad });
+      assert.equal(res.ok, false, String(bad));
+      if (!res.ok) assert.equal(res.path, 'menubarShowCount');
+    }
+    for (const bad of ['open-app ', 'OPEN-APP', 'open-settings', '', 1, null]) {
+      const res = validateSettings({ ...defaultSettings(), menubarLeftClick: bad });
+      assert.equal(res.ok, false, String(bad));
+      assert.equal(res.path, 'menubarLeftClick');
+    }
+  });
+
+  it('a file written before these two fields existed loads with their defaults', async () => {
+    const { home, cleanup } = await tempHome();
+    try {
+      const store = createSettingsStore({ dshHome: home });
+      await store.update({ privacyMode: true, menubarLeftClick: 'open-menu', menubarShowCount: false });
+      const raw = JSON.parse(readFileSync(store.settingsPath, 'utf8'));
+      delete raw.menubarLeftClick;
+      delete raw.menubarShowCount;
+      writeFileSync(store.settingsPath, `${JSON.stringify(raw, null, 2)}\n`);
+      const reloaded = createSettingsStore({ dshHome: home });
+      assert.equal(reloaded.get().menubarLeftClick, 'open-app');
+      assert.equal(reloaded.get().menubarShowCount, true);
+      assert.equal(reloaded.get().privacyMode, true);
+      assert.deepEqual(reloaded.faults(), []);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('mergeSettings applies the two new fields and persists them atomically', async () => {
+    const { home, cleanup } = await tempHome();
+    try {
+      const store = createSettingsStore({ dshHome: home });
+      const updated = await store.update({ menubarLeftClick: 'open-menu', menubarShowCount: false });
+      assert.equal(updated.menubarLeftClick, 'open-menu');
+      assert.equal(updated.menubarShowCount, false);
+      const onDisk = JSON.parse(readFileSync(store.settingsPath, 'utf8'));
+      assert.equal(onDisk.menubarLeftClick, 'open-menu');
+      assert.equal(onDisk.menubarShowCount, false);
+      await assert.rejects(() => store.update({ menubarLeftClick: 'nope' }), (error) => error.code === 'E_INVALID_SETTINGS' && error.status === 422);
+      await assert.rejects(() => store.update({ menubarShowCount: 'off' }), (error) => error.code === 'E_INVALID_SETTINGS');
+      assert.equal(store.get().menubarLeftClick, 'open-menu', 'a rejected patch leaves the stored value alone');
     } finally {
       await cleanup();
     }

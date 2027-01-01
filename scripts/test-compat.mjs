@@ -20,9 +20,11 @@
  *   H7  GET /settings -> schema-1 document with every default field (incl. events.burst);
  *   H8  the client entry was loaded by the host (window.__dshNotify ready) and the
  *       Notification options carry no icon key (with N1);
- *   H9  Plugins -> `@ztqing4agents/dsh-notify` -> Settings renders completely (7 switches,
- *       3 sound tabs, idle input, muted list, test buttons, 4 diagnostics fields), all
- *       visible; the global Settings dialog sidebar no longer lists a dsh-notify section;
+ *   H9  Plugins -> `@ztqing4agents/dsh-notify` -> Settings renders completely: three
+ *       bordered cards (desktop notifications, macOS menu bar, alert rules) plus the
+ *       bottom toolbar (developer switch, restore defaults); the developer panel is
+ *       collapsed by default and expands to the 3 test buttons + 5 diagnostics rows; the
+ *       global Settings dialog sidebar no longer lists a dsh-notify section;
  *   H10 toggling the master switch and privacy mode persists through POST /settings,
  *       survives Page.reload() and re-opening the plugin detail Settings tab; the session
  *       context-menu mute row really renders on a real session row (right-click ->
@@ -33,8 +35,8 @@
  *       dark, group labels to --dsw-alias-label-primary dark; no visible element inside
  *       the section has a white effective background;
  *   H12 700px viewport: no horizontal overflow / clipped control in the plugin detail;
- *   N1-N6 the Phase 2 delivery gate (icon red line, sound mutex, auto withdraw, click
- *       to open session, single leader + badge sync, on-demand idle gate).
+ *   N1-N6 the Phase 2 delivery gate (icon red line, silent:false delivery, auto withdraw,
+ *       click to open session, single leader + pending-count sync, on-demand idle gate).
  *
  * Isolation: NEVER touches `~/.dsh`. `DSH_HOME` is a fresh temp dir; the host is
  * spawned detached (own process group) and the whole group is killed on teardown;
@@ -288,51 +290,6 @@ const SPY_INIT = `
   Object.defineProperty(window, 'Notification', { value: SpyNotification, configurable: true, writable: true });
   window.__notifySpy = spy;
 
-  const badge = { set: [], clears: 0, last: null };
-  Object.defineProperty(navigator, 'setAppBadge', {
-    configurable: true,
-    writable: true,
-    value: (count) => { badge.set.push(count); badge.last = count; return Promise.resolve(); },
-  });
-  Object.defineProperty(navigator, 'clearAppBadge', {
-    configurable: true,
-    writable: true,
-    value: () => { badge.clears += 1; badge.last = 0; return Promise.resolve(); },
-  });
-  window.__badgeSpy = badge;
-
-  const audio = { contexts: 0, oscillators: 0, started: 0, stops: 0, resumes: 0, closed: 0 };
-  class SpyAudioContext {
-    constructor() {
-      this.state = 'suspended';
-      this.currentTime = 0;
-      this.destination = {};
-      audio.contexts += 1;
-    }
-    resume() { audio.resumes += 1; this.state = 'running'; return Promise.resolve(); }
-    close() { audio.closed += 1; this.state = 'closed'; return Promise.resolve(); }
-    createOscillator() {
-      audio.oscillators += 1;
-      const counter = audio;
-      return {
-        type: 'sine',
-        frequency: { value: 0 },
-        onended: null,
-        connect() {},
-        disconnect() {},
-        start() { counter.started += 1; },
-        stop() { counter.stops += 1; },
-      };
-    }
-    createGain() {
-      return {
-        gain: { value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {} },
-        connect() {},
-      };
-    }
-  }
-  Object.defineProperty(window, 'AudioContext', { value: SpyAudioContext, configurable: true, writable: true });
-  window.__audioSpy = audio;
 })();
 `;
 
@@ -618,12 +575,14 @@ try {
     const events = s.events ?? {};
     const expected = {
       schemaVersion: 1, enabled: true, completedPolicy: 'background', idleAwayMinutes: 3, keepOnReturn: false,
-      privacyMode: false, soundMode: 'system', badgeEnabled: true, muteSubagents: true,
+      privacyMode: false, muteSubagents: true, menubarEnabled: true, menubarShowCount: true,
     };
     const fieldsOk = Object.entries(expected).every(([k, v]) => s[k] === v);
     const eventsOk = ['approval', 'choice', 'input', 'failed', 'completed', 'burst'].every((k) => events[k] === true);
     const mutedOk = Array.isArray(s.mutedSessionIds) && s.mutedSessionIds.length === 0;
-    check('H7', res.status === 200 && fieldsOk && eventsOk && mutedOk, 'GET /settings -> schema-1 document with every default field (events incl. burst)', `status=${String(res.status)} fields=${fieldsOk} events=${JSON.stringify(events)} muted=${JSON.stringify(s.mutedSessionIds)}`);
+    const leftClickOk = s.menubarLeftClick === 'open-app';
+    const deprecatedOk = !('soundMode' in s) && !('badgeEnabled' in s);
+    check('H7', res.status === 200 && fieldsOk && eventsOk && mutedOk && leftClickOk && deprecatedOk, 'GET /settings -> schema-1 document with every default field (events incl. burst, menubarLeftClick=open-app, no deprecated keys)', `status=${String(res.status)} fields=${fieldsOk} events=${JSON.stringify(events)} leftClick=${String(s.menubarLeftClick)} muted=${JSON.stringify(s.mutedSessionIds)} deprecatedGone=${String(deprecatedOk)}`);
   }
 
   /* ============================================================ browser + N1–N6 (Phase 2 gate) */
@@ -679,48 +638,25 @@ try {
     check('N1.1', res.body?.ok === true && shown && inst !== null, 'POST /test {kind:"approval"} reaches the leader and constructs one Notification', `seq=${String(res.body?.seq)} title=${JSON.stringify(inst?.title)}`);
     check('N1.2', inst !== null && inst.iconIn === false && inst.options.icon === undefined, 'options.icon === undefined and no "icon" key exists on the options object', `keys=[${inst?.keys.join(',')}] iconIn=${String(inst?.iconIn)}`);
     check('N1.3', inst !== null && JSON.stringify([...inst.keys].sort()) === JSON.stringify(['body', 'renotify', 'silent', 'tag']), 'options keys are exactly body, renotify, silent, tag', `keys=[${inst?.keys.join(',')}] renotify=${String(inst?.options?.renotify)}`);
-    check('N1.4', titleIsLocalized && inst.options.tag === 'dsh-notify:dsh-notify-test' && inst.options.silent === false && inst.hasOnclick === true, 'title is localized (kind + untitled session fallback), tag matches the Host, default soundMode=system gives silent:false', `title=${JSON.stringify(inst?.title)} tag=${String(inst?.options?.tag)} silent=${String(inst?.options?.silent)}`);
+    check('N1.4', titleIsLocalized && inst.options.tag === 'dsh-notify:dsh-notify-test' && inst.options.silent === false && inst.hasOnclick === true, 'title is localized (kind + untitled session fallback), tag matches the Host, silent is always false', `title=${JSON.stringify(inst?.title)} tag=${String(inst?.options?.tag)} silent=${String(inst?.options?.silent)}`);
     const st = await stateOf(page1);
     check('N1.5', JSON.stringify(st.activeKeys) === JSON.stringify(['dsh-notify-test']) && st.showCount === 1 && st.lastEventSeq === res.body?.seq, 'runtime tracks the active notice and the consumed sequence', `active=${JSON.stringify(st.activeKeys)} showCount=${String(st.showCount)} lastEventSeq=${String(st.lastEventSeq)}`);
     check('H8.2', inst !== null && inst.iconIn === false && inst.options.icon === undefined && st.lastNotification !== null, 'the host-loaded client bundle constructs Notification without an icon key (merged with N1.2) and records the delivery', `iconIn=${String(inst?.iconIn)} lastNotification=${st.lastNotification === null ? 'null' : 'present'}`);
   }
 
-  /* ---------------- N2 sound mutex */
+  /* ---------------- N2 silent flag (sound is owned by the OS) */
   {
-    let st = await stateOf(page1);
-    check('N2.1', st.settings.soundMode === 'system', 'default soundMode is system', `soundMode=${st.settings.soundMode}`);
-    await postSettings(page1, { soundMode: 'system' });
-    await page1.waitFor('window.__dshNotify.state().settings.soundMode === "system"', { timeoutMs: 5000 });
-    let before = await page1.evaluate('window.__notifySpy.constructed');
-    let audioBefore = await readJson(page1, 'window.__audioSpy');
-    let res = await trigger(page1, { kind: 'failed' });
+    const st = await stateOf(page1);
+    check('N2.1', st.settings.menubarLeftClick === 'open-app' && st.settings.menubarShowCount === true, 'default menu-bar options: left click opens the app, count shown', `leftClick=${String(st.settings.menubarLeftClick)} showCount=${String(st.settings.menubarShowCount)}`);
+    const before = await page1.evaluate('window.__notifySpy.constructed');
+    const res = await trigger(page1, { kind: 'failed' });
     await page1.waitFor(`window.__notifySpy.constructed >= ${before + 1}`, { timeoutMs: 5000 });
-    let inst = await lastInstance(page1);
-    let audioAfter = await readJson(page1, 'window.__audioSpy');
-    check('N2.2', res.body?.ok === true && inst.options.silent === false && audioAfter.started === audioBefore.started && audioAfter.contexts === audioBefore.contexts, 'soundMode=system: silent=false and no audio is synthesized', `silent=${String(inst.options.silent)} audioStarted=${String(audioAfter.started)} contexts=${String(audioAfter.contexts)}`);
-
-    await postSettings(page1, { soundMode: 'off' });
-    const offLanded = await page1.waitFor('window.__dshNotify.state().settings.soundMode === "off"', { timeoutMs: 5000 });
-    before = await page1.evaluate('window.__notifySpy.constructed');
-    audioBefore = await readJson(page1, 'window.__audioSpy');
-    res = await trigger(page1, { kind: 'failed' });
-    await page1.waitFor(`window.__notifySpy.constructed >= ${before + 1}`, { timeoutMs: 5000 });
-    inst = await lastInstance(page1);
-    audioAfter = await readJson(page1, 'window.__audioSpy');
-    check('N2.3', offLanded && res.body?.ok === true && inst.options.silent === true && audioAfter.started === audioBefore.started && audioAfter.contexts === audioBefore.contexts, 'soundMode=off: settings broadcast lands, silent=true and no audio', `silent=${String(inst.options.silent)} audioStarted=${String(audioAfter.started)} contexts=${String(audioAfter.contexts)}`);
-
-    await postSettings(page1, { soundMode: 'custom' });
-    const customLanded = await page1.waitFor('window.__dshNotify.state().settings.soundMode === "custom"', { timeoutMs: 5000 });
-    before = await page1.evaluate('window.__notifySpy.constructed');
-    audioBefore = await readJson(page1, 'window.__audioSpy');
-    res = await trigger(page1, { kind: 'failed' });
-    await page1.waitFor(`window.__notifySpy.constructed >= ${before + 1}`, { timeoutMs: 5000 });
-    inst = await lastInstance(page1);
-    audioAfter = await readJson(page1, 'window.__audioSpy');
-    check('N2.4', customLanded && res.body?.ok === true && inst.options.silent === true && audioAfter.started === audioBefore.started + 1 && audioAfter.stops === audioBefore.stops + 1 && audioAfter.contexts === audioBefore.contexts + 1, 'soundMode=custom: silent=true and exactly one synthesized chime (one oscillator started and stopped)', `silent=${String(inst.options.silent)} started=${String(audioAfter.started)} stops=${String(audioAfter.stops)} contexts=${String(audioAfter.contexts)}`);
-
-    await postSettings(page1, { soundMode: 'system' });
-    await page1.waitFor('window.__dshNotify.state().settings.soundMode === "system"', { timeoutMs: 5000 });
+    const inst = await lastInstance(page1);
+    check('N2.2', res.body?.ok === true && inst.options.silent === false, 'every notification is delivered with silent=false (the OS notification settings own the sound)', `silent=${String(inst?.options?.silent)}`);
+    // The deprecated sound keys are stripped: an old client patch is accepted, no key comes back.
+    const legacy = await postSettings(page1, { soundMode: 'off', badgeEnabled: false });
+    const afterLegacy = await stateOf(page1);
+    check('N2.3', legacy.body?.ok === true && !('soundMode' in (legacy.body ?? {})) && !('badgeEnabled' in (legacy.body ?? {})) && afterLegacy.settings.enabled === true, 'deprecated keys (soundMode / badgeEnabled) are stripped silently on POST /settings', `status=${String(legacy.body?.ok)} keys=[${Object.keys(legacy.body ?? {}).join(',')}]`);
   }
 
   /* ---------------- N3 auto withdraw */
@@ -792,25 +728,21 @@ try {
     check('N5.1', st1.role === 'leader' && st2.role === 'follower' && role2 === true, 'with two tabs open exactly one is leader and the other is a follower (real navigator.locks)', `tab1=${st1.role} tab2=${st2.role}`);
     check('N5.2', (await page2.evaluate('window.__dshNotify.parts.longPoll === null')) === true, 'the follower has no Long-Poll loop', 'tab2 longPoll === null');
 
-    await page1.evaluate('window.__badgeSpy.set = []; window.__badgeSpy.last = null;');
-    await page2.evaluate('window.__badgeSpy.set = []; window.__badgeSpy.last = null;');
     const c1Before = await page1.evaluate('window.__notifySpy.constructed');
     const c2Before = await page2.evaluate('window.__notifySpy.constructed');
 
     const res = await trigger(page1, { kind: 'approval' });
     const got1 = await page1.waitFor(`window.__notifySpy.constructed >= ${c1Before + 1}`, { timeoutMs: 5000 });
-    const badgeSynced = await page2.waitFor('window.__dshNotify.state().badgeCount === 1 && window.__badgeSpy.last === 1', { timeoutMs: 5000 });
+    const countSynced = await page2.waitFor('window.__dshNotify.state().badgeCount === 1 && window.__dshNotify.state().pendingCount === 1', { timeoutMs: 5000 });
     await sleep(250);
     const c1After = await page1.evaluate('window.__notifySpy.constructed');
     const c2After = await page2.evaluate('window.__notifySpy.constructed');
-    const b1 = await readJson(page1, 'window.__badgeSpy');
-    const b2 = await readJson(page2, 'window.__badgeSpy');
     const st1b = await stateOf(page1);
     const st2b = await stateOf(page2);
     check('N5.3', res.body?.ok === true && got1 && c1After - c1Before === 1, 'the leader delivers the single test event', `seq=${String(res.body?.seq)} leaderNew=${String(c1After - c1Before)}`);
     check('N5.4', c2After - c2Before === 0, 'the follower never constructs a Notification', `followerNew=${String(c2After - c2Before)}`);
     check('N5.5', (c1After - c1Before) + (c2After - c2Before) === 1, 'one event across two tabs triggers exactly one new Notification in total', `total=${String((c1After - c1Before) + (c2After - c2Before))}`);
-    check('N5.6', badgeSynced && b1.last === 1 && b2.last === 1 && b1.set.includes(1) && b2.set.includes(1) && st1b.badgeCount === 1 && st2b.badgeCount === 1, 'both tabs updated their badge to the same value (1) through BroadcastChannel fan-out', `tab1 set=[${b1.set.join(',')}] cleared=${String(b1.clears)} | tab2 set=[${b2.set.join(',')}] cleared=${String(b2.clears)}`);
+    check('N5.6', countSynced && st1b.badgeCount === 1 && st2b.badgeCount === 1 && st1b.pendingCount === 1 && st2b.pendingCount === 1, 'both tabs report the same pending count (1) through the BroadcastChannel state fan-out (no OS app badge)', `tab1 pending=${String(st1b.pendingCount)} badge=${String(st1b.badgeCount)} | tab2 pending=${String(st2b.pendingCount)} badge=${String(st2b.badgeCount)}`);
 
     await page1.close();
     const tookOver = await page2.waitFor('window.__dshNotify.state().role === "leader"', { timeoutMs: 5000 });
@@ -822,9 +754,9 @@ try {
     await page2.bringToFront();
     await page2.waitFor('document.hasFocus() === true && document.visibilityState === "visible"', { timeoutMs: 5000 });
     const stClean = await stateOf(page2);
-    verbose('N6 start state', JSON.stringify({ role: stClean.role, pending: stClean.pendingCount, policy: stClean.settings.completedPolicy, idle: stClean.settings.idleAwayMinutes, sound: stClean.settings.soundMode, active: stClean.activeKeys }));
+    verbose('N6 start state', JSON.stringify({ role: stClean.role, pending: stClean.pendingCount, policy: stClean.settings.completedPolicy, idle: stClean.settings.idleAwayMinutes, active: stClean.activeKeys }));
     const focusOk = await page2.evaluate('document.hasFocus() === true');
-    check('N6.1', focusOk && stClean.settings.completedPolicy === 'background' && stClean.settings.soundMode === 'system', 'the leader tab is in the foreground, policy=background, soundMode=system', `hasFocus=${String(focusOk)} hidden=${String(await page2.evaluate('document.hidden'))}`);
+    check('N6.1', focusOk && stClean.settings.completedPolicy === 'background', 'the leader tab is in the foreground with the default completed policy (background)', `hasFocus=${String(focusOk)} hidden=${String(await page2.evaluate('document.hidden'))}`);
 
     await page2.evaluate('window.__dshNotify.setTestIdleMs(1000)');
     const gate = await readJson(page2, '({ lastActiveAt: window.__dshNotify.parts.gate.lastActiveAt, now: Date.now(), idleMs: window.__dshNotify.parts.gate.resolveIdleMs(window.__dshNotify.state().settings) })');
@@ -869,43 +801,52 @@ try {
       if (!section) return { found: false, open: ${JSON.stringify(open1)} };
       const visible = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden'; };
       const switches = [...section.querySelectorAll('[role="switch"]')].map((el) => ({ label: el.getAttribute('aria-label'), checked: el.getAttribute('aria-checked'), visible: visible(el) }));
-      const tablist = section.querySelector('[role="tablist"]');
+      const cards = [...section.querySelectorAll('[data-dsh-notify-card]')].map((el) => ({ card: el.getAttribute('data-dsh-notify-card'), title: (el.querySelector('.ntf_cardTitle')?.innerText || '').trim(), visible: visible(el) }));
+      const cardTitles = [...section.querySelectorAll('.ntf_cardTitle')].map((el) => (el.innerText || '').trim());
       const tabs = [...section.querySelectorAll('[role="tab"]')].map((el) => ({ text: (el.innerText || '').trim(), selected: el.getAttribute('aria-selected'), visible: visible(el) }));
-      const idle = section.querySelector('input[type="number"]');
+      const tablists = [...section.querySelectorAll('[role="tablist"]')].map((el) => ({ label: el.getAttribute('aria-label'), visible: visible(el) }));
       const muted = section.querySelector('[data-dsh-notify-muted-list]');
-      const tests = [...section.querySelectorAll('[data-dsh-notify-test]')].map((el) => ({ kind: el.getAttribute('data-dsh-notify-test'), text: (el.innerText || '').trim(), visible: visible(el) }));
-      const diag = [...section.querySelectorAll('[data-dsh-notify-diag-field]')].map((el) => ({ field: el.getAttribute('data-dsh-notify-diag-field'), text: (el.innerText || '').trim(), visible: visible(el) }));
-      const groupTitles = [...section.querySelectorAll('.ntf_groupTitle')].map((el) => (el.innerText || '').trim());
+      const idleInputs = section.querySelectorAll('input[type="number"]').length;
+      const textInputs = section.querySelectorAll('input[type="text"]').length;
+      const toolbar = section.querySelector('[data-dsh-notify-toolbar]');
+      const reset = section.querySelector('[data-dsh-notify-reset]');
       const detail = document.querySelector('[data-plugin-detail="@ztqing4agents/dsh-notify"]');
       return {
-        found: true, visible: visible(section), groupTitles,
+        found: true, visible: visible(section),
         detailFound: detail !== null,
-        switches, hasTablist: tablist !== null, tablistLabel: tablist ? tablist.getAttribute('aria-label') : null, tabs,
-        idle: idle ? { value: idle.value, min: idle.min, max: idle.max, label: idle.getAttribute('aria-label'), visible: visible(idle) } : null,
-        mutedFound: muted !== null, tests, diag,
-        title: section.innerText.slice(0, 120),
+        switches, cards, cardTitles, tabs, tablists,
+        developer: section.querySelector('[data-dsh-notify-developer]') !== null,
+        tests: [...section.querySelectorAll('[data-dsh-notify-test]')].map((el) => el.getAttribute('data-dsh-notify-test')),
+        diagFields: [...section.querySelectorAll('[data-dsh-notify-diag-field]')].map((el) => el.getAttribute('data-dsh-notify-diag-field')),
+        idleInputs, textInputs,
+        toolbar: toolbar ? { exists: true, visible: visible(toolbar), text: (toolbar.innerText || '').trim().slice(0, 80) } : null,
+        reset: reset ? { exists: true, text: (reset.innerText || '').trim(), disabled: reset.disabled === true, visible: visible(reset) } : null,
+        mutedFound: muted !== null, mutedText: muted ? (muted.innerText || '').trim().slice(0, 60) : null,
+        title: section.innerText.slice(0, 160),
       };
     })()`);
     verbose('H9 facts', JSON.stringify(facts));
     const labels = (facts.switches ?? []).map((s) => s.label);
-    const requiredLabels = ['审批请求', '选择或输入请求', '回复完成', '任务中断', '多任务合并摘要', '隐私模式', '启用桌面通知'];
-    const switchesOk = facts.switches?.length === 7 && facts.switches.every((s) => typeof s.label === 'string' && s.label.trim() !== '' && (s.checked === 'true' || s.checked === 'false') && s.visible)
-      && (labels.includes('启用桌面通知') || labels.includes('Enable desktop notifications') || labels.length === 7);
     const expectZh = labels.includes('启用桌面通知');
-    const labelsMatchLocale = expectZh ? requiredLabels.every((l) => labels.includes(l)) : ['Approval requests', 'Question or input needed', 'Reply ready', 'Task interrupted', 'Burst summary', 'Privacy mode', 'Enable desktop notifications'].every((l) => labels.includes(l));
+    const requiredLabels = ['启用桌面通知', '启用菜单栏未读角标', '审批请求', '需要回复或选择', '任务完成', '执行失败', '隐私模式', '忽略子代理消息', '开发者与诊断'];
+    const enLabels = ['Enable desktop notifications', 'Enable menu-bar unread badge', 'Approval requests', 'Reply or choice needed', 'Task completed', 'Task failed', 'Privacy mode', 'Ignore subagent messages', 'Developer and diagnostics'];
+    const switchesOk = facts.switches?.length >= 9 && facts.switches.every((s) => typeof s.label === 'string' && s.label.trim() !== '' && (s.checked === 'true' || s.checked === 'false') && s.visible)
+      && (expectZh ? requiredLabels.every((l) => labels.includes(l)) : enLabels.every((l) => labels.includes(l)));
     check('H9.1', open1.ok === true && facts.found === true && facts.detailFound === true && facts.visible === true && open1.globalSidebar?.dialogFound === true && open1.globalSidebar?.hasDshNotify === false, 'Plugins -> @ztqing4agents/dsh-notify -> Settings is mounted and visible, and the global Settings dialog sidebar has no dsh-notify section', `plugins=${String(open1.pluginsClicked)} row=${String(open1.rowClicked)} tab=${String(open1.tabClicked)} globalSidebar=${JSON.stringify(open1.globalSidebar?.labels)}`);
-    const requiredGroups = expectZh ? ['通知行为', '事件类型', '免打扰与静音', '一键测试', '运行诊断'] : ['Notification behavior', 'Event types', 'Do not disturb and mute', 'Quick tests', 'Diagnostics'];
-    const groupsOk = requiredGroups.every((g) => facts.groupTitles?.includes(g));
-    check('H9.2', switchesOk && labelsMatchLocale && groupsOk, 'all 7 switches render visibly (master, approval, question, completed, failed, burst, privacy) inside the five inline groups with aria-label + aria-checked', `groups=${JSON.stringify(facts.groupTitles)} count=${String(facts.switches?.length)} labels=[${labels.join(' | ')}]`);
-    const tabTexts = (facts.tabs ?? []).map((t) => t.text);
-    const tabsOk = facts.hasTablist === true && typeof facts.tablistLabel === 'string' && facts.tablistLabel.trim() !== '' && facts.tabs?.length === 3 && facts.tabs.every((t) => t.visible) && facts.tabs.some((t) => t.selected === 'true');
-    check('H9.3', tabsOk, 'sound mode renders as a 3-tab SegmentedControl (tablist with accessible name, one selected tab, all visible)', `label=${JSON.stringify(facts.tablistLabel)} tabs=[${tabTexts.join(' | ')}]`);
-    const idleOk = facts.idle !== null && facts.idle !== undefined && facts.idle.value === '3' && facts.idle.min === '0' && facts.idle.max === '60' && typeof facts.idle.label === 'string' && facts.idle.label.trim() !== '' && facts.idle.visible === true;
-    check('H9.4', idleOk, 'idle threshold renders as a visible number input (0..60, current 3) with an accessible name', `idle=${JSON.stringify(facts.idle)}`);
-    const testsOk = facts.tests?.length === 3 && facts.tests.every((t) => t.visible === true && typeof t.text === 'string' && t.text.trim() !== '') && ['approval', 'completed', 'failed'].every((k) => facts.tests.some((t) => t.kind === k));
-    const diagOk = facts.diag?.length === 4 && facts.diag.every((d) => d.visible === true && d.text !== '') && ['permission', 'connection', 'role', 'last'].every((k) => facts.diag.some((d) => d.field === k));
-    check('H9.5', testsOk && facts.mutedFound === true, 'muted-sessions list and the three test buttons (approval / completed / failed) render visibly', `tests=[${(facts.tests ?? []).map((t) => t.kind).join(',')}] mutedList=${String(facts.mutedFound)}`);
-    check('H9.6', diagOk, 'diagnostics card renders 4 labelled fields (permission, connection, role, last delivery/suppression) with non-empty values', `diag=${JSON.stringify((facts.diag ?? []).map((d) => [d.field, d.text]))}`);
+    check('H9.2', switchesOk, 'every settings switch renders visibly with aria-label + aria-checked (desktop, menu bar, four events, privacy, subagent, developer)', `count=${String(facts.switches?.length)} labels=[${labels.join(' | ')}]`);
+    const requiredCards = expectZh ? ['桌面通知', 'macOS 菜单栏', '提醒规则'] : ['Desktop notifications', 'macOS menu bar', 'Alert rules'];
+    const cardKeys = (facts.cards ?? []).map((c) => c.card);
+    const cardsOk = facts.cards?.length >= 2 && facts.cards.every((c) => c.visible === true && typeof c.title === 'string' && c.title !== '') && cardKeys.includes('desktop') && cardKeys.includes('rules') && requiredCards.every((t) => facts.cardTitles?.includes(t));
+    check('H9.3', cardsOk, 'the page renders as bordered cards (desktop notifications, alert rules, and the macOS menu-bar card on macOS) instead of groups/tabs', `cards=${JSON.stringify((facts.cards ?? []).map((c) => [c.card, c.title, c.visible]))}`);
+    // Idle threshold is a preset SegmentedControl now (four segments), never a number input.
+    const idleTabs = (facts.tabs ?? []).filter((t) => ['关闭', '1 分钟', '3 分钟', '5 分钟', 'Off', '1 minute', '3 minutes', '5 minutes'].includes(t.text));
+    const tabsOk = facts.idleInputs === 0 && facts.textInputs === 0 && idleTabs.length === 4 && idleTabs.every((t) => t.visible === true) && idleTabs.some((t) => t.selected === 'true');
+    check('H9.4', tabsOk, 'the idle threshold renders as a four-segment preset control, and no free-text/number input remains (no manual session id entry)', `idleTabs=${JSON.stringify(idleTabs.map((t) => [t.text, t.selected]))} numberInputs=${String(facts.idleInputs)} textInputs=${String(facts.textInputs)}`);
+    const toolbarOk = facts.toolbar?.exists === true && facts.toolbar.visible === true && facts.reset?.exists === true && facts.reset.visible === true && facts.reset.disabled === true && facts.mutedFound === true;
+    check('H9.5', toolbarOk, 'the bottom toolbar renders outside the cards (developer switch + a disabled restore-defaults button on defaults) and the muted-session list is present', `toolbar=${JSON.stringify(facts.toolbar)} reset=${JSON.stringify(facts.reset)} muted=${String(facts.mutedFound)}`);
+    // Developer panel is collapsed by default.
+    const collapsedOk = facts.developer === false && facts.tests?.length === 0 && facts.diagFields?.length === 0;
+    check('H9.6', collapsedOk, 'the developer panel is collapsed by default (no test buttons / diagnostics rows in the DOM until the switch is flipped)', `developer=${String(facts.developer)} tests=${JSON.stringify(facts.tests)} diag=${JSON.stringify(facts.diagFields)}`);
     check('H9.7', open1.globalSidebar?.dialogFound === true && open1.globalSidebar?.hasDshNotify === false, 'the global Settings dialog left sidebar no longer lists a dsh-notify section', `labels=${JSON.stringify(open1.globalSidebar?.labels)}`);
   }
 
@@ -1046,7 +987,7 @@ try {
       const effective = (el) => { const layers = []; let n = el; while (n !== null && n.nodeType === 1) { const c = parse(getComputedStyle(n).backgroundColor); if (c !== null && c.a > 0) { layers.push(c); if (c.a >= 0.999) break; } n = n.parentElement; } let out = baseRgb; for (let i = layers.length - 1; i >= 0; i -= 1) out = composite(layers[i], out); return out; };
       const css = (c) => c === null ? null : 'rgb(' + Math.round(c.r) + ', ' + Math.round(c.g) + ', ' + Math.round(c.b) + ')';
       const secStyle = getComputedStyle(section);
-      const textEls = [...section.querySelectorAll('.ntf_groupTitle, .ntf_label, .ntf_diagValue')].slice(0, 12).map((el) => ({ color: getComputedStyle(el).color, matchesLabel: near(parse(getComputedStyle(el).color), labelRgb) || near(parse(getComputedStyle(el).color), secondaryRgb) }));
+      const textEls = [...section.querySelectorAll('.ntf_cardTitle, .ntf_label, .ntf_diagValue')].slice(0, 12).map((el) => ({ color: getComputedStyle(el).color, matchesLabel: near(parse(getComputedStyle(el).color), labelRgb) || near(parse(getComputedStyle(el).color), secondaryRgb) }));
       // Every visible own descendant (except the host Switch primitive, checked below):
       // the effective background composited up the ancestor chain must be dark, and no
       // element may paint its own near-white background. A switch track is allowed to be
@@ -1081,8 +1022,8 @@ try {
     const darkVarsOk = theme.found === true && theme.darkAttr === true && theme.baseLum < 128;
     check('H11.1', darkVarsOk, 'prefers-color-scheme: dark -> host sets body[data-ds-dark-theme]; --dsw-alias-bg-base resolves to a dark value', `darkAttr=${String(theme.darkAttr)} bg-base=${String(theme.base)} label-primary=${String(theme.label)}`);
     check('H11.2', theme.sectionBgMatchesBase === true && theme.sectionColorMatchesLabel === true && theme.textEls.length >= 5, 'section background equals the dark --dsw-alias-bg-base, text equals --dsw-alias-label-primary', `sectionBg=${String(theme.sectionBg)} sectionColor=${String(theme.sectionColor)} textChecked=${String(theme.textEls?.length)}`);
-    const switchesOnTokens = Array.isArray(theme.switches) && theme.switches.length === 7 && theme.switches.every((sw) => sw.hostToken === true);
-    check('H11.3', theme.checkedEls > 50 && theme.offenderCount === 0 && theme.textEls.every((t) => t.matchesLabel === true) && switchesOnTokens, 'no panel/group/control inside the section paints a white/near-white background (switch tracks follow the host brand token); every group title/label/value uses the dark label-primary or label-secondary token', `checkedEls=${String(theme.checkedEls)} offenders=${String(theme.offenderCount)} switchTracks=${String(theme.switches?.length)} onHostTokens=${String(switchesOnTokens)} brand=${String(theme.brand)}${theme.offenderCount > 0 ? ' ' + JSON.stringify(theme.offenders) : ''}`);
+    const switchesOnTokens = Array.isArray(theme.switches) && theme.switches.length >= 9 && theme.switches.every((sw) => sw.hostToken === true);
+    check('H11.3', theme.checkedEls > 50 && theme.offenderCount === 0 && theme.textEls.every((t) => t.matchesLabel === true) && switchesOnTokens, 'no card/control inside the section paints a white/near-white background (switch tracks follow the host brand token); every card title/label/value uses the dark label-primary or label-secondary token', `checkedEls=${String(theme.checkedEls)} offenders=${String(theme.offenderCount)} switchTracks=${String(theme.switches?.length)} onHostTokens=${String(switchesOnTokens)} brand=${String(theme.brand)}${theme.offenderCount > 0 ? ' ' + JSON.stringify(theme.offenders) : ''}`);
     await page2.send('Emulation.setEmulatedMedia', { features: [] });
     await page2.waitFor('document.body.hasAttribute("data-ds-dark-theme") === false', { timeoutMs: 4000 });
   }
@@ -1097,7 +1038,7 @@ try {
       const panel = document.querySelector('[data-plugin-panel]');
       const section = document.querySelector('[data-dsh-notify-settings]');
       if (!panel || !section) return { found: false, vw };
-      const sel = '[role="switch"], [role="tab"], input, [data-dsh-notify-test], button, .ntf_group, .ntf_row, .ntf_mutedItem, .ntf_addRow, .ntf_actions, .ntf_diagValue';
+      const sel = '[role="switch"], [role="tab"], input, [data-dsh-notify-test], [data-dsh-notify-reset], button, .ntf_card, .ntf_cardTitle, .ntf_row, .ntf_toolbar, .ntf_mutedItem, .ntf_mutedList, .ntf_actions, .ntf_diagValue';
       const els = [...section.querySelectorAll(sel)];
       const clipped = [];
       let maxRight = 0;

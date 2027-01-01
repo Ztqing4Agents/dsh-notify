@@ -1,23 +1,25 @@
 /**
  * Pure view-model helpers for the settings page: every decision that can be tested
  * without React or a DOM lives here (locale lookup, mute-list toggles, settings-patch
- * construction, diagnostics formatting).
+ * construction, idle-preset mapping, reset-to-defaults diffing, diagnostics formatting).
  */
-import type { EventSwitches, MenubarStatus, Settings, SettingsPatch } from '../../shared/types.ts';
+import type { EventSwitches, MenubarLeftClick, MenubarStatus, Settings, SettingsPatch } from '../../shared/types.ts';
+import { defaultSettings } from '../../shared/validate.ts';
 
 /** Locale key lookup with an English fallback table injected by the caller. */
 export type Lookup = (key: string, params?: Record<string, string | number>) => string;
 
 /** A visible event switch on the settings page. */
-export type EventSwitchView = 'approval' | 'question' | 'completed' | 'failed' | 'burst';
+export type EventSwitchView = 'approval' | 'question' | 'completed' | 'failed';
 
-/** The five event switches, in display order. */
-export const EVENT_SWITCH_VIEWS: readonly EventSwitchView[] = ['approval', 'question', 'completed', 'failed', 'burst'];
+/** The four event switches shown in the compact 2x2 grid, in display order. */
+export const EVENT_SWITCH_VIEWS: readonly EventSwitchView[] = ['approval', 'question', 'completed', 'failed'];
 
 /**
  * The Host `settings.events` keys one visible switch maps to.
  * `question` is the user-facing switch for both interactive question kinds
- * (`choice` + `input`); the other four map one-to-one.
+ * (`choice` + `input`); the other three map one-to-one. `burst` stays on by default
+ * (the 2 s local fold) and has no switch on the page any more.
  */
 export function eventSwitchKeys(view: EventSwitchView): readonly (keyof EventSwitches)[] {
   if (view === 'question') return ['choice', 'input'];
@@ -70,13 +72,56 @@ export function isSessionMuted(ids: readonly string[], sessionId: string): boole
   return ids.includes(sessionId);
 }
 
-/** Validate the idle-minutes text field: an integer 0..60, or null when invalid. */
-export function parseIdleMinutes(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!/^\d{1,2}$/.test(trimmed)) return null;
-  const value = Number(trimmed);
-  if (!Number.isInteger(value) || value < 0 || value > 60) return null;
-  return value;
+/* ------------------------------------------------------------------ idle threshold */
+
+/** The idle-threshold presets offered as segments, in minutes (0 disables the rule). */
+export const IDLE_PRESET_MINUTES: readonly number[] = [0, 1, 3, 5];
+
+/** Locale key of each preset segment. */
+const IDLE_PRESET_KEYS: Readonly<Record<number, string>> = {
+  0: 'settings.idle.option.0',
+  1: 'settings.idle.option.1',
+  3: 'settings.idle.option.3',
+  5: 'settings.idle.option.5',
+};
+
+/** One segment of the idle-threshold control. */
+export interface IdleOption {
+  /** Segment value: the minutes as a string. */
+  value: string;
+  /** Minutes the option selects. */
+  minutes: number;
+  /** Locale key of the segment label. */
+  labelKey: string;
+}
+
+/**
+ * Build the idle-threshold segments for the current stored value. The four presets are
+ * always offered; a value persisted by an older build (or a hand-edited file) outside the
+ * presets stays selectable as one extra "N minutes" segment, so the control always echoes
+ * the real setting and any click converges it to a preset.
+ */
+export function idleOptions(minutes: number): readonly IdleOption[] {
+  const base: IdleOption[] = IDLE_PRESET_MINUTES.map((preset) => ({
+    value: String(preset),
+    minutes: preset,
+    labelKey: IDLE_PRESET_KEYS[preset] ?? 'settings.idle.option.0',
+  }));
+  if (!Number.isFinite(minutes) || IDLE_PRESET_MINUTES.includes(minutes)) return base;
+  return [...base, { value: String(minutes), minutes, labelKey: 'settings.idle.option.custom' }];
+}
+
+/** Whether a stored idle value is one of the offered presets. */
+export function isIdlePreset(minutes: number): boolean {
+  return IDLE_PRESET_MINUTES.includes(minutes);
+}
+
+/** Build a settings patch for one idle segment value (returns null when not a valid minutes value). */
+export function patchIdleOption(value: string): SettingsPatch | null {
+  if (!/^\d{1,2}$/.test(value)) return null;
+  const minutes = Number(value);
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes > 60) return null;
+  return { idleAwayMinutes: minutes };
 }
 
 /** Build a settings patch for one visible event switch. */
@@ -84,17 +129,48 @@ export function patchEventSwitch(view: EventSwitchView, next: boolean): Settings
   return { events: eventSwitchPatch(view, next) };
 }
 
-/** Build a settings patch for the idle threshold (returns null when invalid). */
-export function patchIdleMinutes(raw: string): SettingsPatch | null {
-  const value = parseIdleMinutes(raw);
-  return value === null ? null : { idleAwayMinutes: value };
+/* ------------------------------------------------------------------ muted sessions */
+
+/** How many leading characters a truncated session id keeps. */
+export const SESSION_ID_SHORT_CHARS = 8;
+
+/**
+ * Truncate a session id for the muted-session list. Short ids are returned unchanged.
+ * @param sessionId - full session id.
+ * @returns a stable short label.
+ */
+export function shortSessionId(sessionId: string): string {
+  const trimmed = sessionId.trim();
+  if (trimmed.length <= SESSION_ID_SHORT_CHARS) return trimmed;
+  return `${trimmed.slice(0, SESSION_ID_SHORT_CHARS)}…`;
 }
 
-/** A short, display-safe label for a session id (never empty). */
-export function sessionLabel(sessionId: string, fallback: string): string {
-  const trimmed = sessionId.trim();
-  return trimmed === '' ? fallback : trimmed;
+/** One muted-session row: the visible label and the full id used for tooltips / aria. */
+export interface MutedRow {
+  sessionId: string;
+  label: string;
+  /** Full id, or '' when the label already is the title (no tooltip needed). */
+  title: string;
+  /** Whether the label came from the resolved title map. */
+  resolved: boolean;
 }
+
+/**
+ * Build the display rows of the muted-session list: prefer the resolved session title
+ * (`mutedSessionTitles[id]`), fall back to a truncated id with the full id as tooltip.
+ * @param ids - muted session ids.
+ * @param titles - resolved titles (missing / empty entries fall back to the id).
+ * @returns one row per id, in stored order.
+ */
+export function mutedRows(ids: readonly string[], titles: Readonly<Record<string, string>> | null | undefined): MutedRow[] {
+  return ids.map((sessionId) => {
+    const resolved = typeof titles?.[sessionId] === 'string' ? (titles[sessionId] ?? '').trim() : '';
+    if (resolved !== '') return { sessionId, label: resolved, title: '', resolved: true };
+    return { sessionId, label: shortSessionId(sessionId), title: sessionId, resolved: false };
+  });
+}
+
+/* ------------------------------------------------------------------ settings patches */
 
 /** Settings equality by JSON shape (the page skips no-op patches with it). */
 export function sameSettingsPatch(settings: Settings, patch: SettingsPatch): boolean {
@@ -110,6 +186,49 @@ export function sameSettingsPatch(settings: Settings, patch: SettingsPatch): boo
   return true;
 }
 
+/** Whether the current settings already equal the schema defaults. */
+export function isDefaultSettings(settings: Settings): boolean {
+  return defaultsPatch(settings) === null;
+}
+
+/**
+ * Build the minimal patch that restores the schema defaults: only the fields that differ
+ * are included (an `events` patch carries just the differing switches). Returns null when
+ * the settings already equal the defaults.
+ * @param settings - current settings.
+ * @returns the reset patch, or null.
+ */
+export function defaultsPatch(settings: Settings): SettingsPatch | null {
+  const defaults = defaultSettings();
+  const patch: Record<string, unknown> = {};
+  if (!sameEventSwitches(settings.events, defaults.events)) {
+    /** @type {Record<string, boolean>} */
+    const events: Record<string, boolean> = {};
+    for (const key of Object.keys(defaults.events) as (keyof EventSwitches)[]) {
+      if (settings.events[key] !== defaults.events[key]) events[key] = defaults.events[key];
+    }
+    patch.events = events;
+  }
+  const scalarKeys: readonly (keyof Settings)[] = [
+    'enabled', 'completedPolicy', 'idleAwayMinutes', 'keepOnReturn', 'privacyMode',
+    'muteSubagents', 'menubarEnabled', 'menubarLeftClick', 'menubarShowCount',
+  ];
+  for (const key of scalarKeys) {
+    if (settings[key] !== defaults[key]) patch[key] = defaults[key];
+  }
+  if (settings.mutedSessionIds.length !== 0) patch.mutedSessionIds = [];
+  return Object.keys(patch).length === 0 ? null : patch as SettingsPatch;
+}
+
+/** Whether two event-switch objects carry the same flags. */
+function sameEventSwitches(left: EventSwitches, right: EventSwitches): boolean {
+  for (const key of Object.keys(right) as (keyof EventSwitches)[]) {
+    if (left[key] !== right[key]) return false;
+  }
+  return true;
+}
+
+/* ------------------------------------------------------------------ locale helpers */
 
 /** Format a notice kind through the locale (unknown kinds fall back to a neutral label). */
 export function kindLabel(kind: string, t: Lookup): string {
@@ -125,21 +244,42 @@ export function reasonLabel(reason: string, t: Lookup): string {
   return text === key ? t('settings.reason.unknown', { reason }) : text;
 }
 
-/** The fields of the diagnostics card, already localized. */
+/** Locale key of the menu-bar left-click label. */
+export function menubarLeftClickLabelKey(value: MenubarLeftClick): string {
+  return value === 'open-menu' ? 'settings.menubar.leftClick.openMenu' : 'settings.menubar.leftClick.openApp';
+}
+
+/* ------------------------------------------------------------------ diagnostics */
+
+/** Semantic tone of one diagnostics row, rendered as a 6px status dot. */
+export type DiagnosticTone = 'ok' | 'error' | 'neutral';
+
+/** One diagnostics row. */
+export interface DiagnosticRow {
+  /** Stable field key (also the `data-dsh-notify-diag-field` attribute value). */
+  field: 'permission' | 'connection' | 'role' | 'last' | 'menubar';
+  /** Locale key of the row label. */
+  labelKey: string;
+  /** Localized value text. */
+  value: string;
+  /** Status-dot tone. */
+  tone: DiagnosticTone;
+}
+
+/** The fields of the diagnostics panel, already localized. */
 export interface DiagnosticsView {
+  /** Ordered rows of the diagnostics panel. */
+  rows: DiagnosticRow[];
   permission: string;
   connection: string;
   role: string;
   last: string;
   test: string;
-  error: string;
-  /** Gentle unknown-host compatibility hint ('' when the host looks supported). */
-  compat: string;
   /** Menu-bar badge status ('' when the Host reports no menubar block / older Host). */
   menubar: string;
 }
 
-/** The subset of the runtime state the diagnostics card reads. */
+/** The subset of the runtime state the diagnostics panel reads. */
 export interface DiagnosticsInput {
   permission: 'granted' | 'denied' | 'default' | 'unsupported';
   pollPhase: 'idle' | 'polling' | 'connected' | 'reconnecting';
@@ -155,22 +295,46 @@ export interface DiagnosticsInput {
   menubar?: MenubarStatus | null | undefined;
 }
 
+/** Status-dot tone of the notification permission row. */
+function permissionTone(permission: DiagnosticsInput['permission']): DiagnosticTone {
+  if (permission === 'granted') return 'ok';
+  if (permission === 'denied') return 'error';
+  return 'neutral';
+}
+
+/** Status-dot tone of the long-poll connection row. */
+function connectionTone(phase: DiagnosticsInput['pollPhase']): DiagnosticTone {
+  if (phase === 'connected') return 'ok';
+  if (phase === 'reconnecting') return 'error';
+  return 'neutral';
+}
+
+/** Status-dot tone of the menu-bar row. */
+function menubarTone(menubar: MenubarStatus | null | undefined): DiagnosticTone {
+  if (menubar === undefined || menubar === null) return 'neutral';
+  if (!menubar.supported || !menubar.enabled) return 'neutral';
+  return menubar.active ? 'ok' : 'neutral';
+}
+
 /**
- * Build the localized diagnostics card. The card never shows a notification body: with
+ * Build the localized diagnostics panel. The panel never shows a notification body: with
  * `privacyMode` on it also hides the session title of the last delivered notice, so no
  * reply text or session name can leak through diagnostics.
  */
 export function describeDiagnostics(state: DiagnosticsInput, t: Lookup): DiagnosticsView {
   let last: string;
+  let lastTone: DiagnosticTone = 'neutral';
   if (state.lastSuppressed !== null) {
     last = t('settings.diag.last.suppressed', {
       kind: kindLabel(state.lastSuppressed.notice, t),
       reason: reasonLabel(state.lastSuppressed.reason, t),
     });
+    lastTone = 'error';
   } else if (state.lastNotification !== null) {
     last = state.settings.privacyMode
       ? t('settings.diag.last.privacy')
       : t('settings.diag.last.shown', { title: state.lastNotification.title });
+    lastTone = 'ok';
   } else {
     last = t('settings.diag.last.none');
   }
@@ -182,20 +346,69 @@ export function describeDiagnostics(state: DiagnosticsInput, t: Lookup): Diagnos
   } else {
     test = t('settings.test.error', { code: state.testOutcome.error ?? 'unknown' });
   }
+  const permission = t(`settings.diag.permission.${state.permission}`);
+  const connection = t(`settings.diag.phase.${state.pollPhase}`);
+  const role = t(`settings.diag.role.${state.role}`);
+  const menubar = menubarLabel(state.menubar, t);
   return {
-    permission: t(`settings.diag.permission.${state.permission}`),
-    connection: t(`settings.diag.phase.${state.pollPhase}`),
-    role: t(`settings.diag.role.${state.role}`),
+    rows: [
+      { field: 'permission', labelKey: 'settings.diag.permission', value: permission, tone: permissionTone(state.permission) },
+      { field: 'connection', labelKey: 'settings.diag.connection', value: connection, tone: connectionTone(state.pollPhase) },
+      { field: 'role', labelKey: 'settings.diag.role', value: role, tone: 'neutral' },
+      { field: 'last', labelKey: 'settings.diag.last', value: last, tone: lastTone },
+      { field: 'menubar', labelKey: 'settings.diag.menubar', value: menubar, tone: menubarTone(state.menubar) },
+    ],
+    permission,
+    connection,
+    role,
     last,
     test,
-    error: state.settingsError === null ? '' : t('settings.diag.settingsError', { code: state.settingsError }),
-    compat: state.compatHint === 'unknown-host' ? t('settings.diag.compat.unknownHost') : '',
-    menubar: menubarLabel(state.menubar, t),
+    menubar,
   };
 }
 
+/* ------------------------------------------------------------------ banners */
+
+/** One conditionally rendered top banner. */
+export interface BannerMessage {
+  /** Stable id, also used as `data-dsh-notify-banner`. */
+  id: 'permission-denied' | 'unknown-host' | 'settings-error';
+  /** Localized message text. */
+  text: string;
+  /** Severity: error conditions use the error state token, hints the neutral one. */
+  tone: 'error' | 'neutral';
+}
+
+/** The subset of the runtime state the top banner reads. */
+export interface BannerInput {
+  permission: DiagnosticsInput['permission'];
+  compatHint?: string | null | undefined;
+  settingsError: string | null;
+}
+
 /**
- * Localized menu-bar status line for the diagnostics card: '' when the Host reports no
+ * Build the top anomaly banners. Healthy state returns an empty list, so the banner
+ * region renders nothing at all (zero placeholder).
+ * @param state - diagnostic facts of the runtime snapshot.
+ * @param t - translator.
+ * @returns the banners to render, in priority order.
+ */
+export function describeBanners(state: BannerInput, t: Lookup): BannerMessage[] {
+  const banners: BannerMessage[] = [];
+  if (state.permission === 'denied') {
+    banners.push({ id: 'permission-denied', text: t('settings.banner.permissionDenied'), tone: 'error' });
+  }
+  if (state.settingsError !== null) {
+    banners.push({ id: 'settings-error', text: t('settings.banner.settingsError', { code: state.settingsError }), tone: 'error' });
+  }
+  if (state.compatHint === 'unknown-host') {
+    banners.push({ id: 'unknown-host', text: t('settings.banner.unknownHost'), tone: 'neutral' });
+  }
+  return banners;
+}
+
+/**
+ * Localized menu-bar status line for the diagnostics panel: '' when the Host reports no
  * menubar block (older Host), the unsupported / disabled labels, or the running state
  * with the unread session count.
  */
@@ -205,4 +418,32 @@ function menubarLabel(menubar: MenubarStatus | null | undefined, t: Lookup): str
   if (!menubar.enabled) return t('settings.diag.menubar.disabled');
   const key = menubar.active ? 'settings.diag.menubar.unread' : 'settings.diag.menubar.idle';
   return t(key, { count: menubar.unreadCount });
+}
+
+/* ------------------------------------------------------------------ summary line */
+
+/**
+ * Whether the menu-bar card is shown: hidden only when /health reports an unsupported
+ * platform; a Host without the menubar block (older Host) keeps the card visible.
+ * @param menubar - menubar status from /health, or null.
+ * @returns true when the card renders.
+ */
+export function showMenubarCard(menubar: MenubarStatus | null | undefined): boolean {
+  if (menubar === undefined || menubar === null) return true;
+  return menubar.supported !== false;
+}
+
+/**
+ * Build the compact status summary (`view === 'summary'`): desktop notifications plus,
+ * on a platform that supports it, the menu-bar badge. Segments are joined with a middle
+ * dot by the caller.
+ * @param settings - current settings.
+ * @param menubar - menubar status from /health, or null.
+ * @param t - translator.
+ * @returns localized status segments.
+ */
+export function summaryParts(settings: Settings, menubar: MenubarStatus | null | undefined, t: Lookup): string[] {
+  const parts = [t(settings.enabled ? 'settings.summary.desktopOn' : 'settings.summary.desktopOff')];
+  if (showMenubarCard(menubar)) parts.push(t(settings.menubarEnabled ? 'settings.summary.menubarOn' : 'settings.summary.menubarOff'));
+  return parts;
 }

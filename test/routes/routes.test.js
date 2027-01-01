@@ -7,7 +7,7 @@
  * (no real host process, no `~/.dsh`).
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
@@ -80,7 +80,10 @@ describe('routes: health', () => {
     assert.ok(Array.isArray(res.body.faults));
     assert.equal(res.body.hostVersion, null, 'the fake host context has no profileContext service');
     assert.deepEqual(res.body.supportedHosts, ['0.4.0-rc.1']);
-    assert.deepEqual(Object.keys(res.body).sort(), ['bootId', 'desktop', 'faults', 'hostVersion', 'menubar', 'ok', 'pendingCount', 'platform', 'seq', 'supportedHosts', 'version'].sort());
+    // `mutedSessionTitles` is optional and only present once a muted id resolved a title,
+    // so the fixed key set is asserted on the always-present fields.
+    const healthKeys = Object.keys(res.body).sort();
+    assert.deepEqual(healthKeys.filter((k) => k !== 'mutedSessionTitles'), ['bootId', 'desktop', 'faults', 'hostVersion', 'menubar', 'ok', 'pendingCount', 'platform', 'seq', 'supportedHosts', 'version'].sort());
     // The shape is fixed; on darwin with the default settings the helper really starts
     // (osascript running the shipped JXA asset), on other platforms nothing is spawned.
     assert.equal(res.body.menubar.supported, process.platform === 'darwin');
@@ -351,8 +354,11 @@ describe('routes: settings GET / POST', () => {
     assert.equal(res.body.enabled, true);
     assert.deepEqual(res.body.events, { approval: true, choice: true, input: true, failed: true, completed: true, burst: true });
     assert.equal(res.body.completedPolicy, 'background');
-    assert.equal(res.body.soundMode, 'system');
+    assert.equal(res.body.menubarLeftClick, 'open-app');
+    assert.equal(res.body.menubarShowCount, true);
     assert.deepEqual(res.body.mutedSessionIds, []);
+    assert.equal('soundMode' in res.body, false, 'deprecated keys are not part of the schema');
+    assert.equal('badgeEnabled' in res.body, false);
   });
 
   it('POST /settings merges, persists to $DSH_HOME/dsh-notify/settings.json, returns the updated settings and broadcasts a settings event', async () => {
@@ -379,11 +385,11 @@ describe('routes: settings GET / POST', () => {
 
   it('a full settings document is accepted as a POST body', async () => {
     const current = (await api('GET', ROUTES.settings)).body;
-    const next = { ...current, soundMode: 'off', idleAwayMinutes: 0, mutedSessionIds: ['s-x'] };
+    const next = { ...current, menubarLeftClick: 'open-menu', idleAwayMinutes: 0, mutedSessionIds: ['s-x'] };
     const res = await api('POST', ROUTES.settings, next);
     assert.equal(res.status, 200);
     assert.deepEqual(res.body, next);
-    await api('POST', ROUTES.settings, { soundMode: 'system', idleAwayMinutes: 3, mutedSessionIds: [] });
+    await api('POST', ROUTES.settings, { menubarLeftClick: 'open-app', idleAwayMinutes: 3, mutedSessionIds: [] });
   });
 });
 
@@ -884,7 +890,7 @@ describe('routes: unread ledger and the menu-bar health field', () => {
     }
   });
 
-  it('POST /settings clears muted sessions and wipes the ledger when the master switch is turned off', async () => {
+  it('POST /settings clears muted sessions; only menubarEnabled=false wipes the ledger (enabled is decoupled)', async () => {
     const h = await isolated();
     try {
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
@@ -895,10 +901,50 @@ describe('routes: unread ledger and the menu-bar health field', () => {
       const muted = await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: ['sess-m'] } });
       assert.equal(muted.status, 200);
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
+      // Turning desktop popups off leaves the ledger alone.
       const off = await call(h.base, 'POST', ROUTES.settings, { body: { enabled: false } });
       assert.equal(off.status, 200);
-      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0);
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 'enabled does not clear unread entries');
       await call(h.base, 'POST', ROUTES.settings, { body: { enabled: true } });
+      // The menu-bar switch itself is the only ledger wipe.
+      const menubarOff = await call(h.base, 'POST', ROUTES.settings, { body: { menubarEnabled: false } });
+      assert.equal(menubarOff.status, 200);
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0);
+      await call(h.base, 'POST', ROUTES.settings, { body: { menubarEnabled: true, mutedSessionIds: [] } });
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('POST /settings strips deprecated keys and still rejects any other unknown key', async () => {
+    const h = await isolated();
+    try {
+      const legacy = await call(h.base, 'POST', ROUTES.settings, { body: { soundMode: 'off', badgeEnabled: false } });
+      assert.equal(legacy.status, 200, 'an old client patch is accepted');
+      assert.equal('soundMode' in legacy.body, false);
+      assert.equal('badgeEnabled' in legacy.body, false);
+      const unknown = await call(h.base, 'POST', ROUTES.settings, { body: { bogus: 1 } });
+      assert.equal(unknown.status, 422);
+      assert.equal(unknown.body.error.code, 'E_INVALID_SETTINGS');
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('GET /health reports mutedSessionTitles for the muted ids that resolve, GET /settings stays pure', async () => {
+    const h = await isolated();
+    try {
+      const query = { readTitle: async (id) => ({ title: `Title of ${id}`, messageSeqs: [], source: { kind: 'fallback' }, eventSeq: 1, updatedAt: 1 }) };
+      h.host.ctx.get = (name) => (name === 'sessionQuery' ? query : undefined);
+      await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: ['sess-t1'] } });
+      const health = await call(h.base, 'GET', ROUTES.health);
+      assert.deepEqual(health.body.mutedSessionTitles, { 'sess-t1': 'Title of sess-t1' });
+      const settings = await call(h.base, 'GET', ROUTES.settings);
+      assert.equal('mutedSessionTitles' in settings.body, false, 'GET /settings stays a pure settings document');
+      assert.deepEqual(settings.body.mutedSessionIds, ['sess-t1']);
+      await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: [] } });
+      const empty = await call(h.base, 'GET', ROUTES.health);
+      assert.equal('mutedSessionTitles' in empty.body, false, 'no muted ids means the optional field is omitted');
     } finally {
       await h.dispose();
     }
@@ -1057,6 +1103,296 @@ describe('routes: unread ledger clearing edge cases', () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
       await call(h.base, 'POST', ROUTES.presence, { body: { windowId: 'wu', focused: false, activeSessionId: 'sess-u2' } });
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
+    } finally {
+      await h.dispose();
+    }
+  });
+});
+
+describe('routes: desktop popups vs menu-bar badge are fully decoupled', () => {
+  /**
+   * Start an isolated harness with a mocked menubar spawn so no real osascript runs.
+   * @returns {Promise<Awaited<ReturnType<typeof startRoutes>>>} isolated harness.
+   */
+  async function isolated() {
+    return startRoutes({ menubar: { spawnImpl: () => ({ kill() {}, unref() {}, on() { return this; }, once() { return this; } }), throttleMs: 0 } });
+  }
+
+  it('POST /settings { enabled: false } keeps menubarEnabled, keeps counting unread and only suppresses the popup queue', async () => {
+    const h = await isolated();
+    try {
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      const off = await call(h.base, 'POST', ROUTES.settings, { body: { enabled: false } });
+      assert.equal(off.status, 200);
+      // menubarEnabled is untouched by the popup switch in either direction.
+      const settingsAfterOff = (await call(h.base, 'GET', ROUTES.settings)).body;
+      assert.equal(settingsAfterOff.menubarEnabled, true, 'enabled=false leaves menubarEnabled alone');
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.enabled, true, 'the helper stays enabled');
+      const before = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(before.menubar.unreadCount, 0);
+
+      // A new notice while popups are off: the unread ledger still grows, the queue stays silent.
+      sessionEvent?.({ id: 'sess-off', header: { id: 'sess-off' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap-off', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const after = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(after.menubar.unreadCount, 1, 'the ledger counts even with popups off');
+      assert.equal(after.seq, before.seq, 'no stream event is published while the popup master switch is off');
+      const poll = await call(h.base, 'GET', `${ROUTES.events}?after=${String(before.seq)}&timeout=0`);
+      assert.deepEqual(poll.body.events, [], 'the popup queue received nothing');
+      assert.equal(after.pendingCount, 0, 'no blocking notice is pending while popups are off');
+
+      // Turning popups back on re-enables the queue for new notices; the ledger entry stays.
+      await call(h.base, 'POST', ROUTES.settings, { body: { enabled: true } });
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 're-enabling popups does not clear the ledger');
+      const cursor = (await call(h.base, 'GET', ROUTES.health)).body.seq;
+      sessionEvent?.({ id: 'sess-on', header: { id: 'sess-on' } }, { type: 'approval/asked', seq: 2, time: 2, data: { id: 'ap-on', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const on = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(on.seq, cursor + 1, 'the queue publishes again once popups are on');
+      assert.equal(on.menubar.unreadCount, 2);
+      await call(h.base, 'POST', ROUTES.settings, { body: { enabled: true, menubarEnabled: true } });
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('POST /settings { menubarEnabled: false } wipes the ledger but leaves desktop popups and the queue untouched', async () => {
+    const h = await isolated();
+    try {
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      sessionEvent?.({ id: 'sess-mb1', header: { id: 'sess-mb1' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap-mb1', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
+
+      const menubarOff = await call(h.base, 'POST', ROUTES.settings, { body: { menubarEnabled: false } });
+      assert.equal(menubarOff.status, 200);
+      const settings = (await call(h.base, 'GET', ROUTES.settings)).body;
+      assert.equal(settings.enabled, true, 'menubarEnabled=false leaves the popup master switch alone');
+      const afterOff = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(afterOff.menubar.unreadCount, 0, 'clearWhenDisabled wipes the ledger');
+      assert.equal(afterOff.menubar.enabled, false);
+      assert.equal(afterOff.pendingCount, 1, 'the already-shown blocking notice stays pending');
+      const seqBefore = afterOff.seq;
+
+      // A brand-new notice with the menu bar off still goes through the popup queue.
+      sessionEvent?.({ id: 'sess-mb2', header: { id: 'sess-mb2' } }, { type: 'approval/asked', seq: 2, time: 2, data: { id: 'ap-mb2', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const afterNew = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(afterNew.seq, seqBefore + 1, 'the popup queue still publishes with the menu bar off');
+      assert.equal(afterNew.pendingCount, 2, 'the blocking notices still count as pending');
+      assert.equal(afterNew.menubar.unreadCount, 0, 'the ledger accepts nothing while menubarEnabled is false');
+      const poll = await call(h.base, 'GET', `${ROUTES.events}?after=${String(seqBefore)}&timeout=0`);
+      assert.equal(poll.body.events.some((event) => event.kind === 'show' && event.key === 'sess-mb2'), true, 'the notice reaches the popup queue');
+      await call(h.base, 'POST', ROUTES.settings, { body: { menubarEnabled: true } });
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('the menu-bar toggle-enabled action flips only settings.enabled and leaves the ledger intact', async () => {
+    // Mock spawn whose child exposes a pipe the test can write the JSON action line into,
+    // so the whole action protocol runs: stdout line -> menubar.handler -> toggleEnabled.
+    const { Readable } = await import('node:stream');
+    let child = null;
+    const spawnImpl = () => {
+      child = {
+        kill() {},
+        unref() {},
+        stdout: new Readable({ read() {} }),
+        on() { return this; },
+        once() { return this; },
+      };
+      return child;
+    };
+    const h = await startRoutes({ menubar: { spawnImpl, throttleMs: 0 } });
+    try {
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      sessionEvent?.({ id: 'sess-tg', header: { id: 'sess-tg' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap-tg', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
+      const before = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(child?.stdout instanceof Readable, true, 'the helper child carries the stdout pipe the action protocol reads');
+
+      // The helper reports the toggle action over stdout.
+      child.stdout.push(`${JSON.stringify({ action: 'toggle-enabled' })}\n`);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const settings = (await call(h.base, 'GET', ROUTES.settings)).body;
+      assert.equal(settings.enabled, false, 'the popup master switch flips');
+      assert.equal(settings.menubarEnabled, true, 'the menu-bar switch is untouched by its own pause action');
+      const health = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(health.menubar.unreadCount, 1, 'pausing the popups never clears the ledger');
+      assert.equal(health.menubar.enabled, true, 'the helper stays enabled');
+      assert.equal(health.pendingCount, 1, 'the already-pending blocking notice is untouched');
+      // The only stream event is the settings broadcast.
+      const events = (await call(h.base, 'GET', `${ROUTES.events}?after=${String(before.seq)}&timeout=0`)).body.events;
+      assert.deepEqual(events.map((event) => event.kind), ['settings']);
+      assert.equal(events[0].settings.enabled, false);
+      // And a new notice while paused still counts in the ledger but never reaches the queue.
+      sessionEvent?.({ id: 'sess-tg2', header: { id: 'sess-tg2' } }, { type: 'approval/asked', seq: 2, time: 2, data: { id: 'ap-tg2', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const paused = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(paused.menubar.unreadCount, 2, 'the ledger keeps counting while popups are paused');
+      assert.equal(paused.seq, health.seq, 'no popup event is published while paused');
+
+      // Toggling back resumes the popups without clearing the ledger either.
+      child.stdout.push(`${JSON.stringify({ action: 'toggle-enabled' })}\n`);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.equal((await call(h.base, 'GET', ROUTES.settings)).body.enabled, true);
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 2, 'resuming never clears the ledger');
+      await call(h.base, 'POST', ROUTES.settings, { body: { enabled: true, menubarEnabled: true } });
+    } finally {
+      await h.dispose();
+    }
+  });
+});
+
+describe('routes: deprecated keys and the new menu-bar fields over HTTP', () => {
+  it('POST /settings with soundMode/badgeEnabled returns 200 without them and keeps other fields', async () => {
+    const h = await startRoutes();
+    try {
+      const res = await call(h.base, 'POST', ROUTES.settings, { body: { soundMode: 'off', badgeEnabled: false, privacyMode: true } });
+      assert.equal(res.status, 200);
+      assert.equal('soundMode' in res.body, false);
+      assert.equal('badgeEnabled' in res.body, false);
+      assert.equal(res.body.privacyMode, true, 'the valid part of the patch still applies');
+      const onDisk = JSON.parse(readFileSync(join(h.dshHome, 'dsh-notify', 'settings.json'), 'utf8'));
+      assert.equal('soundMode' in onDisk, false, 'the persisted document never carries the deprecated keys');
+      assert.equal('badgeEnabled' in onDisk, false);
+      const get = await call(h.base, 'GET', ROUTES.settings);
+      assert.equal('soundMode' in get.body, false);
+      assert.equal('badgeEnabled' in get.body, false);
+      // Any other unknown key is still a 422.
+      for (const body of [{ bogus: 1 }, { soundMode: 'off', bogus: 1 }]) {
+        const unknown = await call(h.base, 'POST', ROUTES.settings, { body });
+        assert.equal(unknown.status, 422, JSON.stringify(body));
+        assert.equal(unknown.body.error.code, 'E_INVALID_SETTINGS');
+      }
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('a legacy settings.json on disk loads over HTTP with defaults for the new fields', async () => {
+    const { mkdir } = await import('node:fs/promises');
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const home = await mkdtemp(join(tmpdir(), 'dsh-notify-legacy-http-'));
+    try {
+      await mkdir(join(home, 'dsh-notify'), { recursive: true });
+      const legacy = {
+        schemaVersion: 1,
+        enabled: true,
+        events: { approval: true, choice: true, input: true, failed: true, completed: true, burst: true },
+        completedPolicy: 'background',
+        idleAwayMinutes: 5,
+        keepOnReturn: false,
+        privacyMode: false,
+        muteSubagents: true,
+        mutedSessionIds: [],
+        menubarEnabled: true,
+        soundMode: 'system',
+        badgeEnabled: true,
+      };
+      writeFileSync(join(home, 'dsh-notify', 'settings.json'), `${JSON.stringify(legacy, null, 2)}\n`, 'utf8');
+      const h = await startRoutes({ dshHome: home });
+      try {
+        const get = await call(h.base, 'GET', ROUTES.settings);
+        assert.equal(get.status, 200);
+        assert.equal(get.body.idleAwayMinutes, 5, 'the stored value survives');
+        assert.equal(get.body.menubarLeftClick, 'open-app', 'the new field takes its default');
+        assert.equal(get.body.menubarShowCount, true);
+        assert.equal('soundMode' in get.body, false);
+        assert.equal('badgeEnabled' in get.body, false);
+        const health = await call(h.base, 'GET', ROUTES.health);
+        assert.deepEqual(health.body.faults, [], 'deprecated keys are not reported as faults');
+      } finally {
+        await h.dispose();
+      }
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('POST /settings accepts menubarLeftClick/menubarShowCount and rejects invalid values', async () => {
+    const h = await startRoutes();
+    try {
+      const ok = await call(h.base, 'POST', ROUTES.settings, { body: { menubarLeftClick: 'open-menu', menubarShowCount: false } });
+      assert.equal(ok.status, 200);
+      assert.equal(ok.body.menubarLeftClick, 'open-menu');
+      assert.equal(ok.body.menubarShowCount, false);
+      for (const body of [{ menubarLeftClick: 'open-settings' }, { menubarShowCount: 'off' }]) {
+        const bad = await call(h.base, 'POST', ROUTES.settings, { body });
+        assert.equal(bad.status, 422, JSON.stringify(body));
+        assert.equal(bad.body.error.code, 'E_INVALID_SETTINGS');
+      }
+      const after = (await call(h.base, 'GET', ROUTES.settings)).body;
+      assert.equal(after.menubarLeftClick, 'open-menu', 'a rejected patch is not persisted');
+      assert.equal(after.menubarShowCount, false);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('menubarLeftClick / menubarShowCount reach the view.json the helper reads', async () => {
+    if (process.platform !== 'darwin') return;
+    const { readFile: readFileAsync, mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const home = await mkdtemp(join(tmpdir(), 'dsh-notify-view-options-'));
+    const spawnImpl = () => ({ killed: false, kill() {}, unref() {}, on() { return this; }, once() { return this; } });
+    const h = await startRoutes({ dshHome: home, menubar: { spawnImpl, throttleMs: 0 } });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const before = JSON.parse(await readFileAsync(join(home, 'dsh-notify', 'menubar-view.json'), 'utf8'));
+      assert.equal(before.leftClick, 'open-app');
+      assert.equal(before.showCount, true);
+      const res = await call(h.base, 'POST', ROUTES.settings, { body: { menubarLeftClick: 'open-menu', menubarShowCount: false } });
+      assert.equal(res.status, 200);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const after = JSON.parse(await readFileAsync(join(home, 'dsh-notify', 'menubar-view.json'), 'utf8'));
+      assert.equal(after.leftClick, 'open-menu', 'the helper receives the left-click choice');
+      assert.equal(after.showCount, false);
+      assert.equal(after.countText, '', 'showCount=false blanks the count text the helper sets as the badge title');
+      assert.equal(after.count, 0, 'the numeric count is still present');
+    } finally {
+      await h.dispose();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('GET /health omits mutedSessionTitles when the title lookup fails, and never leaks it into /settings', async () => {
+    const h = await startRoutes();
+    try {
+      h.host.ctx.get = (name) => (name === 'sessionQuery' ? { readTitle: async () => { throw new Error('readTitle failed'); } } : undefined);
+      await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: ['sess-fail'] } });
+      const health = await call(h.base, 'GET', ROUTES.health);
+      assert.equal(health.status, 200, 'a failing title lookup never breaks /health');
+      assert.equal('mutedSessionTitles' in health.body, false, 'a failed lookup omits the optional field');
+      assert.deepEqual(health.body.faults, []);
+      const settings = await call(h.base, 'GET', ROUTES.settings);
+      assert.equal('mutedSessionTitles' in settings.body, false);
+      assert.deepEqual(settings.body.mutedSessionIds, ['sess-fail']);
+      await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: [] } });
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('GET /health resolves a title only for muted ids, and the cache serves repeats without re-reading', async () => {
+    const h = await startRoutes();
+    try {
+      let reads = 0;
+      const query = { readTitle: async (id) => { reads += 1; return { title: `Title of ${id}` }; } };
+      h.host.ctx.get = (name) => (name === 'sessionQuery' ? query : undefined);
+      await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: ['sess-cache'] } });
+      const first = await call(h.base, 'GET', ROUTES.health);
+      assert.deepEqual(first.body.mutedSessionTitles, { 'sess-cache': 'Title of sess-cache' });
+      const readsAfterFirst = reads;
+      const second = await call(h.base, 'GET', ROUTES.health);
+      assert.deepEqual(second.body.mutedSessionTitles, { 'sess-cache': 'Title of sess-cache' });
+      assert.equal(reads, readsAfterFirst, 'the TTL cache avoids re-reading sessionQuery on every /health');
+      const settings = await call(h.base, 'GET', ROUTES.settings);
+      assert.equal('mutedSessionTitles' in settings.body, false, 'GET /settings stays a pure settings document');
+      await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: [] } });
     } finally {
       await h.dispose();
     }
