@@ -15,7 +15,7 @@ Native OS desktop notifications for DeepSeek Harness - preserves DSH's native ap
 - **One notifier per machine**: DSH windows share a single notifier, and the next window takes over when the leader closes.
 - **Quiet by design**: one notification per session, a short burst summary for consecutive completions, per-kind switches, session mute, subagent mute and foreground idle detection.
 - **macOS menu-bar unread badge**: a template whale icon (auto light/dark) and unread session count (deduplicated per session) sit in the menu bar; left click raises DeepSeek Harness by default (switchable to opening the menu), right click lists unread sessions and jumps to one or marks all read / pauses desktop popups.
-- **Plugin detail settings**: open Plugins → `@ztqing4agents/dsh-notify` → Settings for one page with three cards - Desktop notifications, macOS menu bar, Reminder rules - plus a bottom toolbar (Developer mode, Restore defaults), all core settings visible on one screen.
+- **Plugin detail settings**: open Plugins → `@ztqing4agents/dsh-notify` → Settings for one page with three cards - Desktop notifications, macOS menu bar, Reminder rules - plus a developer card and a restore-defaults footer, all core settings visible on one screen.
 - **Session context-menu mute and self-healing diagnostics**: mute or unmute a session from its row menu; reconnect with backoff after disconnects, no history replay after a host restart, and graceful degradation when permission is denied.
 
 ## Compatibility
@@ -33,7 +33,7 @@ Native OS desktop notifications for DeepSeek Harness - preserves DSH's native ap
 
 1. Open DSH Desktop → **Plugins** → **Add plugin**, enter `@ztqing4agents/dsh-notify` and follow the prompt.
 2. Fully quit and reopen DSH Desktop so the plugin loads with the desktop configuration.
-3. Open **Plugins → `@ztqing4agents/dsh-notify` → Settings**, make sure "Enable desktop notifications" is on, then expand **Developer mode** at the bottom to send a test notification and allow notifications for DeepSeek Harness when the OS asks.
+3. Open **Plugins → `@ztqing4agents/dsh-notify` → Settings**, make sure "Enable desktop notifications" is on, then expand **Developer mode** to send a test notification and allow notifications for DeepSeek Harness when the OS asks.
 
 The DSH Desktop configuration is managed by the Electron client; do not operate it with command-line tools.
 
@@ -64,7 +64,7 @@ The configuration view lives in the plugin detail page's Settings tab and consis
 - **Desktop notifications**: the enable switch (off means no system popups; the menu bar is unaffected); remind after foreground idle (Off / 1 / 3 / 5 minutes; a blurred window always counts as away).
 - **macOS menu bar** (macOS only): enable the menu bar icon; left click (raise the app / open the menu; right click always opens the menu); show unread count.
 - **Reminder rules**: the four trigger kinds - approval requests, reply or choice needed, task completed, execution failed ("reply or choice needed" controls both choice and input notices); privacy mode (notification bodies become empty and only the kind and session title remain; diagnostics hide the session title); ignore subagent alerts; the muted-session list (shows session titles, unmute one entry or all of them).
-- **Bottom toolbar**: "Developer mode" starts collapsed; expanded it offers quick tests (synthetic approval / completed / failed notices, also written to the menu-bar unread list when it is on, with the latest result on the status line) and diagnostics (notification permission, connection state, window role, the latest delivery or suppression kind and reason, menu-bar badge status; refreshed on page open, settings save and test trigger; a compatibility hint appears when the host is newer than any verified version and events keep failing validation). "Restore defaults" asks for an in-place second confirmation and keeps muted sessions.
+- **Developer mode and restore defaults**: "Developer mode" starts collapsed; expanded it offers quick tests (synthetic approval / completed / failed notices, also written to the menu-bar unread list when it is on, with the latest result on the status line) and diagnostics (notification permission, connection state, window role, the latest delivery or suppression kind and reason, menu bar icon status; refreshed on page open, settings save and test trigger; a compatibility hint appears when the host is newer than any verified version and events keep failing validation). "Restore defaults" asks for an in-place second confirmation and keeps muted sessions.
 
 By default completed notices are shown only when the window is blurred or idle. The completed-notification policy and auto-withdraw on return live in settings; the current settings page provides no controls for them.
 

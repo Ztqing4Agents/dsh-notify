@@ -78,6 +78,21 @@ test('formatter: empty or whitespace sessionTitle falls back to the localized un
   assert.equal(out.title, 'Approval requested · Untitled session');
 });
 
+test('formatter: a synthetic test notice shows the localized test title instead of the untitled fallback', () => {
+  // The Host publishes the localized test title as the event's sessionTitle (POST /test),
+  // so the banner and the diagnostics "last delivery" row never read "untitled".
+  const zhEvent = makeShow({ notice: 'approval', sessionTitle: '测试通知', source: 'test', test: true, key: 'dsh-notify-test', sessionId: 'dsh-notify-test' });
+  const enEvent = makeShow({ notice: 'approval', sessionTitle: 'Test Notification', source: 'test', test: true, key: 'dsh-notify-test', sessionId: 'dsh-notify-test' });
+  const zhOut = formatNotice(zhEvent, makeSettings(), zh);
+  const enOut = formatNotice(enEvent, makeSettings(), en);
+  assert.equal(zhOut.title, '审批请求 · 测试通知');
+  assert.equal(enOut.title, 'Approval requested · Test Notification');
+  assert.equal(sessionNameOf(zhEvent, zh), '测试通知');
+  assert.equal(sessionNameOf(enEvent, en), 'Test Notification');
+  assert.equal(zhOut.title.includes('未命名会话'), false, 'the test notice never falls back to the untitled session');
+  assert.equal(enOut.title.includes('Untitled session'), false);
+});
+
 test('formatter: session title is trimmed', () => {
   const out = formatNotice(makeShow({ sessionTitle: '  Fix login  ' }), makeSettings(), en);
   assert.equal(out.title, 'Approval requested · Fix login');

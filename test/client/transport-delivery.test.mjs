@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { createLeaderElector, LEADER_LOCK } from '../../src/client/domains/transport/leader.ts';
 import { backoffDelay, createLongPoll, DEFAULT_BACKOFF_MS, MAX_BACKOFF_MS } from '../../src/client/domains/transport/longpoll.ts';
 import { createClickHandler } from '../../src/client/domains/delivery/click-handler.ts';
+import { TEST_SESSION_ID } from '../../src/client/shared/constants.ts';
 import { ApiError, createApi, toApiError } from '../../src/client/shared/api.ts';
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../../src/client/shared/storage.ts';
 import { fakeClock, fakeTimers, flush, makeLocks, makeSettings, makeShow, spyNotification, until } from './helpers.mjs';
@@ -808,6 +809,28 @@ test('click handler: calls window.focus() and uiWorkspace.openSession(sessionId)
   const handler = createClickHandler({ ctx, window: win });
   handler.onClick('session-42');
   assert.deepEqual(calls, ['focus', 'open:session-42']);
+});
+
+test('click handler: the synthetic test session skips openSession but still focuses and asks for focus assist', async () => {
+  const calls = [];
+  const notes = [];
+  const win = { focus: () => calls.push('focus') };
+  const ctx = { uiWorkspace: { openSession: (id) => calls.push(`open:${id}`) } };
+  const handler = createClickHandler({
+    ctx,
+    window: win,
+    onDiagnostic: (message) => notes.push(message),
+    requestFocus: () => { calls.push('focus-request'); },
+    shouldRequestFocus: () => true,
+  });
+  handler.onClick(TEST_SESSION_ID);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(calls, ['focus', 'focus-request'], 'the window is focused and the focus assist still runs, but openSession is skipped');
+  assert.deepEqual(notes, [], 'skipping the synthetic session is not a diagnostic failure');
+  // A real session id still opens the session.
+  handler.onClick('session-42');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(calls, ['focus', 'focus-request', 'focus', 'open:session-42', 'focus-request']);
 });
 
 test('click handler: failures in focus or openSession never escape (no console.error)', () => {

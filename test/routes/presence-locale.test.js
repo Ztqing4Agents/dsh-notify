@@ -171,7 +171,7 @@ describe('index.js: POST /presence hot-switches the menu-bar copy and the test t
           return null;
         }
       };
-      assert.equal(spawnCalls.length, 1, 'the helper starts once on the injected darwin platform');
+      assert.equal(await waitFor(() => spawnCalls.length === 1, 2000), true, 'the helper starts once on the injected darwin platform');
       assert.equal(spawnCalls[0].command, '/usr/bin/osascript');
 
       const post = (path, body) => call(h.base, 'POST', path, { body });

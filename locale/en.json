@@ -50,7 +50,7 @@
   "settings.muted.removeAria": "Unmute {session}",
   "settings.muted.clearAll": "Unmute all",
   "settings.toolbar.developer": "Developer mode",
-  "settings.toolbar.developer.hint": "Quick tests and diagnostics",
+  "settings.toolbar.developer.hint": "Quick tests and diagnostics.",
   "settings.toolbar.reset": "Restore defaults",
   "settings.toolbar.reset.confirm": "Restore defaults?",
   "settings.test.hint": "Ask the Host for a synthetic event; it passes the same gating and delivery rules as real notices.",
@@ -85,7 +85,7 @@
   "settings.diag.last.shown": "Delivered: {title}",
   "settings.diag.last.suppressed": "Suppressed: {kind} · {reason}",
   "settings.diag.last.privacy": "Summary hidden in privacy mode",
-  "settings.diag.menubar": "Menu-bar badge",
+  "settings.diag.menubar": "Menu bar icon",
   "settings.diag.menubar.unsupported": "Not supported on this platform",
   "settings.diag.menubar.disabled": "Off",
   "settings.diag.menubar.unread": "Running · {count} unread sessions",
@@ -127,6 +127,6 @@
   "menubar.kind.completed": "Reply ready",
   "menubar.kind.failed": "Task interrupted",
   "menubar.testTitle": "Test Notification",
-  "settings.test.channelsOff": "All alert channels are off. Turn on desktop notifications or the menu-bar badge first.",
+  "settings.test.channelsOff": "All alert channels are off. Turn on desktop notifications or the menu bar icon first.",
   "settings.rules.allChannelsOff": "All alert channels are off. These rules take effect once a channel is turned back on."
 }

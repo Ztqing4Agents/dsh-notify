@@ -1481,6 +1481,24 @@ test('runtime: a test:true completed notice bypasses the foreground suppression 
   }
 });
 
+test('runtime: a synthetic test notice records the localized test title in lastNotification (no untitled fallback)', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host, { locale: 'zh' });
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+    // The Host publishes the localized test title as sessionTitle (POST /test).
+    host.pushEvent({ bootId: BOOT_A, seq: 32, pendingCount: 0, events: [makeShow({ seq: 32, sessionId: 'dsh-notify-test', key: 'dsh-notify-test', tag: 'dsh-notify:dsh-notify-test', notice: 'approval', source: 'test', sessionTitle: '测试通知' })] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 32, 2000, 'test event processed');
+    const state = env.runtime.diag.state();
+    assert.equal(state.lastNotification?.title, '审批请求 · 测试通知', 'the diagnostics last-delivery row carries the localized test title');
+    assert.equal(state.lastNotification?.title.includes('未命名会话'), false, 'the test notice never shows the untitled fallback');
+    assert.equal(env.spy.state.constructed.length, 1);
+    assert.equal(env.spy.state.constructed[0].title, '审批请求 · 测试通知', 'the banner title uses the same localized test title');
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
 test('runtime: a test:true notice still respects the enabled master switch', async () => {
   const host = makeHost();
   host.state.settings = makeSettings({ enabled: false });

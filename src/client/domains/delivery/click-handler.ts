@@ -16,6 +16,7 @@
  * `shouldRequestFocus` hook exists for tests and previews.
  */
 import type { HostCtxLike, WindowLike } from '../../shared/types.ts';
+import { TEST_SESSION_ID } from '../../shared/constants.ts';
 
 /** Injectable dependencies of the click handler. */
 export interface ClickHandlerOptions {
@@ -83,7 +84,9 @@ export function createClickHandler(options: ClickHandlerOptions): ClickHandler {
       }
       try {
         const workspace = options.ctx.uiWorkspace;
-        if (workspace !== undefined && workspace !== null) workspace.openSession(sessionId);
+        // A synthetic test notice (`POST /test`) is not a real session: opening it would
+        // navigate to an unknown id, so the click only focuses the window.
+        if (sessionId !== TEST_SESSION_ID && workspace !== undefined && workspace !== null) workspace.openSession(sessionId);
       } catch {
         options.onDiagnostic?.('open-session-failed');
       }

@@ -1,0 +1,428 @@
+/**
+ * L4 settings-page effects: mount the real `SettingsSection` into a minimal DOM shim
+ * (`react-dom/client` + `act`) so the hooks that only run in a browser can be exercised:
+ *
+ *   - the mount-time `refreshHealth()`;
+ *   - the developer-panel listeners: `window` `focus` and `document` `visibilitychange`
+ *     (`visible` only) re-read `/health` while the panel is open, and the cleanup removes
+ *     both listeners (panel closed and unmount);
+ *   - the developer switch and the expanded DeveloperPanel share the same
+ *     `data-dsh-notify-card="developer"` card, while "restore defaults" lives in the
+ *     `.ntf_footer` after every card.
+ *
+ * There is no jsdom in this repository: the shim implements exactly the DOM surface React
+ * DOM touches for a mount / click / unmount cycle (elements, text nodes, attributes and
+ * bubbling listeners). It is installed and removed by this file only.
+ */
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { test } from 'node:test';
+
+import { loadClientModules, readDictionary, translator } from './ssr-helpers.mjs';
+import { defaultSettings } from '../../src/client/shared/validate.ts';
+
+const require = createRequire(import.meta.url);
+const zh = translator(await readDictionary('zh'));
+
+/* ------------------------------------------------------------------ minimal DOM shim */
+
+/** A synthetic event object: just enough shape for React's plugin event system. */
+function makeEvent(type) {
+  return {
+    type,
+    bubbles: true,
+    cancelable: true,
+    defaultPrevented: false,
+    target: null,
+    currentTarget: null,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() {},
+    stopImmediatePropagation() {},
+    isTrusted: false,
+    timeStamp: performance.now(),
+    button: 0,
+    buttons: 0,
+    clientX: 0,
+    clientY: 0,
+    pageX: 0,
+    pageY: 0,
+    screenX: 0,
+    screenY: 0,
+    detail: 1,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    relatedTarget: null,
+    pointerId: 1,
+    pointerType: 'mouse',
+  };
+}
+
+/** Install a throwaway DOM on the globals; returns handles plus an uninstall function. */
+function installDom() {
+  /** @type {Map<string, Function>} */
+  const listenersOf = (node) => {
+    if (node._listeners === undefined) node._listeners = new Map();
+    return node._listeners;
+  };
+
+  class DomNode {
+    constructor(nodeType, ownerDocument) {
+      this.nodeType = nodeType;
+      this.ownerDocument = ownerDocument;
+      this.parentNode = null;
+      this.childNodes = [];
+      this._listeners = new Map();
+    }
+    get firstChild() { return this.childNodes[0] ?? null; }
+    get lastChild() { return this.childNodes[this.childNodes.length - 1] ?? null; }
+    get nextSibling() {
+      const parent = this.parentNode;
+      if (!parent) return null;
+      const index = parent.childNodes.indexOf(this);
+      return parent.childNodes[index + 1] ?? null;
+    }
+    appendChild(child) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+    insertBefore(child, before) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      const index = before === null ? this.childNodes.length : this.childNodes.indexOf(before);
+      this.childNodes.splice(index < 0 ? this.childNodes.length : index, 0, child);
+      return child;
+    }
+    removeChild(child) {
+      const index = this.childNodes.indexOf(child);
+      if (index >= 0) this.childNodes.splice(index, 1);
+      child.parentNode = null;
+      return child;
+    }
+    contains(other) {
+      let cursor = other;
+      while (cursor) {
+        if (cursor === this) return true;
+        cursor = cursor.parentNode;
+      }
+      return false;
+    }
+    addEventListener(type, listener) {
+      const map = listenersOf(this);
+      if (!map.has(type)) map.set(type, new Set());
+      map.get(type).add(listener);
+    }
+    removeEventListener(type, listener) {
+      listenersOf(this).get(type)?.delete(listener);
+    }
+    dispatchEvent(event) {
+      event.target = this;
+      const path = [];
+      let cursor = this;
+      while (cursor) {
+        path.push(cursor);
+        cursor = cursor.parentNode;
+      }
+      for (const node of path) {
+        event.currentTarget = node;
+        for (const listener of [...(listenersOf(node).get(event.type) ?? [])]) listener.call(node, event);
+      }
+      return !event.defaultPrevented;
+    }
+    listenerCount(type) {
+      return listenersOf(this).get(type)?.size ?? 0;
+    }
+  }
+
+  class DomText extends DomNode {
+    constructor(data, ownerDocument) {
+      super(3, ownerDocument);
+      this.data = String(data);
+    }
+    get nodeValue() { return this.data; }
+    set nodeValue(value) { this.data = String(value); }
+    get textContent() { return this.data; }
+    set textContent(value) { this.data = String(value); }
+  }
+
+  class DomElement extends DomNode {
+    constructor(tag, ownerDocument) {
+      super(1, ownerDocument);
+      this.tagName = tag.toUpperCase();
+      this.nodeName = this.tagName;
+      this.namespaceURI = 'http://www.w3.org/1999/xhtml';
+      this.attributes = new Map();
+      this.style = {};
+      this._text = '';
+    }
+    setAttribute(name, value) { this.attributes.set(name, String(value)); }
+    removeAttribute(name) { this.attributes.delete(name); }
+    getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
+    hasAttribute(name) { return this.attributes.has(name); }
+    get className() { return this.attributes.get('class') ?? ''; }
+    set className(value) { this.attributes.set('class', String(value)); }
+    get id() { return this.attributes.get('id') ?? ''; }
+    set id(value) { this.attributes.set('id', String(value)); }
+    get textContent() { return this.childNodes.map((child) => child.textContent ?? '').join('') || this._text; }
+    set textContent(value) {
+      this.childNodes = [];
+      this._text = String(value);
+    }
+    get children() { return this.childNodes.filter((child) => child.nodeType === 1); }
+    focus() {}
+    blur() {}
+    click() { this.dispatchEvent(makeEvent('click')); }
+    getBoundingClientRect() { return { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 }; }
+  }
+
+  class DomIFrameElement extends DomElement {}
+
+  class DomDocument extends DomNode {
+    constructor() {
+      super(9, null);
+      this.ownerDocument = this;
+      this.documentElement = new DomElement('html', this);
+      this.head = new DomElement('head', this);
+      this.body = new DomElement('body', this);
+      this.appendChild(this.documentElement);
+      this.documentElement.appendChild(this.head);
+      this.documentElement.appendChild(this.body);
+      this.visibilityState = 'visible';
+      this.hidden = false;
+      this.activeElement = this.body;
+      this.HTMLIFrameElement = DomIFrameElement;
+    }
+    createElement(tag) { return String(tag).toLowerCase() === 'iframe' ? new DomIFrameElement(tag, this) : new DomElement(tag, this); }
+    createTextNode(text) { return new DomText(text, this); }
+    createComment(text) { return new DomText(text, this); }
+  }
+
+  const document = new DomDocument();
+  class DomWindow extends DomNode {
+    constructor() {
+      super(0, null);
+      this.document = document;
+      this.navigator = { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel' };
+      this.HTMLIFrameElement = DomIFrameElement;
+      this.Element = DomElement;
+      this.Node = DomNode;
+      this.event = undefined;
+    }
+    getSelection() { return null; }
+  }
+  const window = new DomWindow();
+  document.defaultView = window;
+
+  const original = {
+    document: Object.getOwnPropertyDescriptor(globalThis, 'document'),
+    window: Object.getOwnPropertyDescriptor(globalThis, 'window'),
+    navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
+    act: Object.getOwnPropertyDescriptor(globalThis, 'IS_REACT_ACT_ENVIRONMENT'),
+  };
+  globalThis.document = document;
+  globalThis.window = window;
+  Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true, writable: true });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+  return {
+    document,
+    window,
+    makeEvent,
+    uninstall() {
+      for (const [key, descriptor] of Object.entries(original)) {
+        const name = key === 'act' ? 'IS_REACT_ACT_ENVIRONMENT' : key;
+        if (descriptor === undefined) delete globalThis[name];
+        else Object.defineProperty(globalThis, name, descriptor);
+      }
+    },
+  };
+}
+
+const dom = installDom();
+const React = require('react');
+const { createRoot } = require('react-dom/client');
+const { act } = React;
+const { SettingsSection } = (await loadClientModules(['section'])).section;
+
+/* ------------------------------------------------------------------ helpers */
+
+/** Depth-first walk over the fake DOM (elements and text nodes). */
+function walk(node, visit) {
+  visit(node);
+  for (const child of node.childNodes ?? []) walk(child, visit);
+}
+
+/** First element matching `predicate`, or null. */
+function findElement(rootNode, predicate) {
+  let found = null;
+  walk(rootNode, (node) => {
+    if (found === null && typeof node.getAttribute === 'function' && predicate(node)) found = node;
+  });
+  return found;
+}
+
+/** All elements matching `predicate`. */
+function findAllElements(rootNode, predicate) {
+  const found = [];
+  walk(rootNode, (node) => {
+    if (typeof node.getAttribute === 'function' && predicate(node)) found.push(node);
+  });
+  return found;
+}
+
+/** Whether `node` sits inside an element carrying `data-dsh-notify-card`. */
+function insideCard(node) {
+  let cursor = node.parentNode;
+  while (cursor) {
+    if (typeof cursor.getAttribute === 'function' && cursor.hasAttribute('data-dsh-notify-card')) return true;
+    cursor = cursor.parentNode;
+  }
+  return false;
+}
+
+/** A runtime view double: counts `refreshHealth()` calls and never re-renders itself. */
+function makeRuntime(state) {
+  const runtime = {
+    state,
+    calls: { refreshHealth: 0, updateSettings: [] },
+    subscribe() { return () => {}; },
+    getSnapshot() { return runtime.state; },
+    async updateSettings(patch) { runtime.calls.updateSettings.push(patch); return true; },
+    async triggerTest() { return null; },
+    async refreshHealth() { runtime.calls.refreshHealth += 1; },
+    translate: zh,
+  };
+  return runtime;
+}
+
+/** A neutral snapshot: the same shape the settings components read from the runtime. */
+function baseState(patch = {}) {
+  return {
+    ready: true,
+    role: 'leader',
+    bootId: 'boot',
+    seq: 3,
+    pendingCount: 0,
+    badgeCount: 0,
+    activeKeys: [],
+    currentSessionKey: 'session-current',
+    settings: defaultSettings(),
+    lastNotification: null,
+    lastSuppressed: null,
+    showCount: 0,
+    lastEventSeq: 0,
+    pollPhase: 'connected',
+    permission: 'granted',
+    testOutcome: null,
+    settingsError: null,
+    locale: 'zh',
+    hostVersion: '0.4.0-rc.1',
+    supportedHosts: ['0.4.0-rc.1'],
+    compatHint: null,
+    malformedEvents: 0,
+    menubar: { supported: true, enabled: true, active: true, unreadCount: 2 },
+    mutedSessionTitles: {},
+    ...patch,
+  };
+}
+
+/* ------------------------------------------------------------------ tests */
+
+test('settings page: the developer panel re-reads /health on window focus and visible visibilitychange, and the cleanup removes both listeners', async () => {
+  const runtime = makeRuntime(baseState());
+  const container = dom.document.createElement('div');
+  dom.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => { root.render(React.createElement(SettingsSection, { runtime })); });
+    // Mount refreshes /health once (pre-existing behaviour).
+    assert.equal(runtime.calls.refreshHealth, 1, 'the page refreshes /health when it mounts');
+    assert.equal(dom.window.listenerCount('focus'), 0, 'no focus listener while the developer panel is closed');
+    assert.equal(dom.document.listenerCount('visibilitychange'), 0, 'no visibilitychange listener while the developer panel is closed');
+    await act(async () => { dom.window.dispatchEvent(dom.makeEvent('focus')); });
+    assert.equal(runtime.calls.refreshHealth, 1, 'a focus event is ignored while the panel is closed');
+
+    // Open the developer panel through its switch.
+    const switchEl = findElement(container, (node) => node.getAttribute('role') === 'switch' && node.getAttribute('aria-label') === '开发者模式');
+    assert.ok(switchEl, 'the developer switch is rendered');
+    assert.equal(switchEl.getAttribute('aria-checked'), 'false');
+    await act(async () => { switchEl.click(); });
+    assert.equal(switchEl.getAttribute('aria-checked'), 'true', 'the switch opens the developer panel');
+    assert.equal(runtime.calls.refreshHealth, 2, 'opening the panel re-reads /health once');
+    assert.equal(dom.window.listenerCount('focus'), 1, 'the focus listener is installed while the panel is open');
+    assert.equal(dom.document.listenerCount('visibilitychange'), 1, 'the visibilitychange listener is installed while the panel is open');
+
+    // The panel and the switch share the same developer card; the footer sits outside every card.
+    const developerCard = findElement(container, (node) => node.getAttribute('data-dsh-notify-card') === 'developer');
+    assert.ok(developerCard, 'the developer card exists');
+    assert.ok(developerCard.contains(switchEl), 'the developer switch sits inside the developer card');
+    const panel = findElement(container, (node) => node.hasAttribute('data-dsh-notify-developer'));
+    assert.ok(panel, 'the expanded developer panel is rendered');
+    assert.ok(developerCard.contains(panel), 'the developer panel sits inside the same developer card');
+    const resetButton = findElement(container, (node) => node.hasAttribute('data-dsh-notify-reset'));
+    assert.ok(resetButton, 'the restore-defaults button is rendered');
+    assert.equal(insideCard(resetButton), false, 'restore defaults lives outside every card');
+    const footer = findElement(container, (node) => node.getAttribute('class') === 'ntf_footer');
+    assert.ok(footer, 'the footer wrapper exists');
+    assert.ok(footer.contains(resetButton), 'restore defaults lives in the footer');
+    const settingsRoot = findElement(container, (node) => node.hasAttribute('data-dsh-notify-settings'));
+    assert.ok(settingsRoot, 'the settings root exists');
+    const rootChildren = settingsRoot.children;
+    assert.ok(rootChildren.indexOf(footer) > rootChildren.indexOf(developerCard), 'the footer renders after the developer card');
+    assert.equal(rootChildren[rootChildren.length - 1], footer, 'the footer is the last child of the settings root');
+
+    // window focus re-reads /health.
+    await act(async () => { dom.window.dispatchEvent(dom.makeEvent('focus')); });
+    assert.equal(runtime.calls.refreshHealth, 3, 'a window focus re-reads /health while the panel is open');
+    // visibilitychange only refreshes when the page becomes visible.
+    dom.document.visibilityState = 'hidden';
+    await act(async () => { dom.document.dispatchEvent(dom.makeEvent('visibilitychange')); });
+    assert.equal(runtime.calls.refreshHealth, 3, 'a hidden visibilitychange does not refresh');
+    dom.document.visibilityState = 'visible';
+    await act(async () => { dom.document.dispatchEvent(dom.makeEvent('visibilitychange')); });
+    assert.equal(runtime.calls.refreshHealth, 4, 'becoming visible refreshes /health');
+
+    // Closing the panel removes both listeners.
+    await act(async () => { switchEl.click(); });
+    assert.equal(switchEl.getAttribute('aria-checked'), 'false', 'the switch closes the developer panel');
+    assert.equal(dom.window.listenerCount('focus'), 0, 'closing the panel removes the focus listener');
+    assert.equal(dom.document.listenerCount('visibilitychange'), 0, 'closing the panel removes the visibilitychange listener');
+    await act(async () => { dom.window.dispatchEvent(dom.makeEvent('focus')); });
+    assert.equal(runtime.calls.refreshHealth, 4, 'a focus event after closing the panel is ignored');
+
+    // Unmounting while open also removes the listeners.
+    await act(async () => { switchEl.click(); });
+    assert.equal(dom.window.listenerCount('focus'), 1, 'reopening the panel installs the focus listener again');
+    await act(async () => { root.unmount(); });
+    assert.equal(dom.window.listenerCount('focus'), 0, 'unmounting removes the focus listener');
+    assert.equal(dom.document.listenerCount('visibilitychange'), 0, 'unmounting removes the visibilitychange listener');
+  } finally {
+    if (container.parentNode) container.parentNode.removeChild(container);
+  }
+});
+
+test('settings page: the event switches keep the copy button on the left and the switch on the right (DOM order)', async () => {
+  const runtime = makeRuntime(baseState());
+  const container = dom.document.createElement('div');
+  dom.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => { root.render(React.createElement(SettingsSection, { runtime })); });
+    const cells = findAllElements(container, (node) => node.getAttribute('class') === 'ntf_eventCell');
+    assert.equal(cells.length, 4, 'four event cells are mounted');
+    for (const cell of cells) {
+      const children = cell.children;
+      assert.equal(children.length, 2, 'each event cell holds exactly the copy button and the switch');
+      assert.equal(children[0].getAttribute('class'), 'ntf_eventLabelButton', 'the copy button is the first child (left)');
+      assert.equal(children[1].getAttribute('role'), 'switch', 'the switch is the second child (right)');
+      assert.equal(children[1].getAttribute('aria-label'), children[0].textContent, 'both controls carry the same localized label');
+    }
+  } finally {
+    if (container.parentNode) container.parentNode.removeChild(container);
+  }
+});
+
+test.after(() => { dom.uninstall(); });

@@ -67,12 +67,6 @@ export function RulesCard(props: RulesCardProps): ReactElement {
           const hintId = `${idPrefix}-events-hint`;
           return (
             <div className="ntf_eventCell" key={view} data-dsh-notify-row={`event-${view}`}>
-              <Switch
-                label={label}
-                checked={isEventSwitchOn(settings.events, view)}
-                onChange={(next) => update(patchEventSwitch(view, next))}
-                describedBy={hintId}
-              />
               <button
                 type="button"
                 className="ntf_eventLabelButton"
@@ -80,6 +74,12 @@ export function RulesCard(props: RulesCardProps): ReactElement {
               >
                 {label}
               </button>
+              <Switch
+                label={label}
+                checked={isEventSwitchOn(settings.events, view)}
+                onChange={(next) => update(patchEventSwitch(view, next))}
+                describedBy={hintId}
+              />
             </div>
           );
         })}

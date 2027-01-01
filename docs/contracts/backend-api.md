@@ -77,10 +77,10 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 - `kind` 必填，取值 `approval` / `completed` / `failed`，否则 `400 E_BAD_REQUEST`；响应字段以 `TestResponse` 为准。
 - `withdrawAfterMs` 可选，整数 `0..TEST_WITHDRAW_MAX_MS`；给出时到期后以 `test-timeout` 原因撤回该通知，未给出时响应中的该字段为 `null`。
 - 响应的 `seq` / `key` / `notice` / `tag` 取自刚发布的 `show` 事件。
+- 本地化测试标题在发布前解析：`testTitle` 回调的文案（`index.js` 注入 `locale/*.json` 的 `menubar.testTitle`）非空时作为 `sessionTitle` 传给 `queue.show`，桌面通知与诊断「最近一次投递」因此显示「<类型> · 测试通知」。
 - 真实写入菜单栏账本（方案 B）：`unreadLedger` 已注入且 `settings.menubarEnabled !== false` 时，`/test` 同步 `unreadLedger.markUnread({ sessionId: TEST_SESSION_ID, kind, title })`，
-  `title` 取 `testTitle` 回调的本地化测试标题（`index.js` 注入 `locale/*.json` 的 `menubar.testTitle`），避免菜单栏显示未命名会话；
-  `withdrawAfterMs` 到期撤通知时同步 `clearOnFocus(TEST_SESSION_ID)`。
-  菜单栏 `open:<sessionId>` 对合成测试会话只清账本、`onCleared` 并唤起 DSH，不广播 `focus` 流事件。
+  `title` 即上述本地化测试标题，避免菜单栏显示未命名会话；`withdrawAfterMs` 到期撤通知时同步 `clearOnFocus(TEST_SESSION_ID)`。
+  菜单栏 `open:<sessionId>` 对合成测试会话只清账本、`onCleared` 并唤起 DSH，不广播 `focus` 流事件；`show-app` 若账本含该测试会话同样清除并 `onCleared`。
 
 ## POST /presence
 

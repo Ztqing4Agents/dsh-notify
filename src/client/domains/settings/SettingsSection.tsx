@@ -2,10 +2,11 @@
  * Notifications configuration view for the plugin detail's Settings tab
  * (`plugins.bundle.config`, key `@ztqing4agents/dsh-notify`).
  *
- * `view === 'page'` renders one screen with three bordered cards (desktop notifications,
- * macOS menu bar, alert rules) plus a bottom toolbar (developer switch + restore
- * defaults); `view === 'summary'` renders one compact status line. Every control is a
- * host primitive from `host-shell/primitives.ts` (Switch, SegmentedControl, Button) or a
+ * `view === 'page'` renders one screen with the three setting cards (desktop notifications,
+ * macOS menu bar, alert rules), a developer card that expands its diagnostics in place and
+ * a right-aligned footer (restore defaults); `view === 'summary'` renders one compact status
+ * line. Every control is a host primitive from `host-shell/primitives.ts` (Switch,
+ * SegmentedControl, Button) or a
  * plain semantic element styled only with host `--dsw-*` tokens via `ntf_*` classes.
  * The component holds no business state of its own: it reads the runtime snapshot and
  * writes through `runtime.updateSettings` / `runtime.triggerTest`.
@@ -17,6 +18,7 @@ import { DesktopNotifyCard } from './DesktopNotifyCard.tsx';
 import { DeveloperPanel } from './DeveloperPanel.tsx';
 import { MenubarCard } from './MenubarCard.tsx';
 import { RulesCard } from './RulesCard.tsx';
+import { SettingsRow } from './SettingsCard.tsx';
 import {
   defaultsPatch,
   describeBanners,
@@ -26,6 +28,7 @@ import {
   summaryParts,
 } from './pure.ts';
 import type { SettingsRuntimeView } from './runtime-view.ts';
+import type { DocumentLike, WindowLike } from '../../shared/types.ts';
 import { useRuntimeState, useSettingsRuntime, useTranslate } from './useSettingsRuntime.ts';
 
 /** How long the inline "restore defaults?" confirmation stays armed, in milliseconds. */
@@ -113,6 +116,41 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
     if (runtime !== null) void runtime.refreshHealth?.();
   }, [runtime]);
 
+  // While the developer panel is open, re-read /health whenever the page regains focus or
+  // becomes visible again: diagnostics and the unread count stay live without a reload.
+  useEffect(() => {
+    if (!developerOpen || runtime === null) return undefined;
+    const scope = globalThis as unknown as { window?: WindowLike; document?: DocumentLike };
+    const win = scope.window;
+    const doc = scope.document;
+    const refresh = (): void => {
+      void runtime.refreshHealth?.();
+    };
+    const onVisibility = (): void => {
+      let state: string | undefined;
+      try {
+        state = doc?.visibilityState;
+      } catch {
+        state = undefined;
+      }
+      if (state === 'visible') refresh();
+    };
+    try {
+      win?.addEventListener('focus', refresh);
+      doc?.addEventListener('visibilitychange', onVisibility);
+    } catch {
+      // A window/document that refuses listeners must not break the settings page.
+    }
+    return (): void => {
+      try {
+        win?.removeEventListener('focus', refresh);
+        doc?.removeEventListener('visibilitychange', onVisibility);
+      } catch {
+        // listener already gone
+      }
+    };
+  }, [developerOpen, runtime]);
+
   const banners = describeBanners(state, t);
   // While /health has not answered yet, guess the platform from the navigator so a
   // non-macOS page never flashes the menu-bar card for one frame.
@@ -190,59 +228,62 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
         idPrefix={baseId}
       />
 
-      <div className="ntf_toolbar" data-dsh-notify-toolbar="">
-        <div className="ntf_toolbarLeft">
-          <Switch
+      <section
+        className="ntf_card"
+        data-dsh-notify-card="developer"
+        data-dsh-notify-toolbar=""
+        aria-labelledby={`${baseId}-developer`}
+      >
+        <div className="ntf_cardBody">
+          <SettingsRow
+            row="developer"
+            labelId={`${baseId}-developer`}
+            hintId={`${baseId}-developer-hint`}
             label={t('settings.toolbar.developer')}
-            checked={developerOpen}
-            onChange={onDeveloperChange}
-            describedBy={`${baseId}-developer-hint`}
-          />
-          <div className="ntf_rowText">
-            <button
-              type="button"
-              className="ntf_labelButton"
-              onClick={() => onDeveloperChange(!developerOpen)}
-            >
-              {t('settings.toolbar.developer')}
-            </button>
-            <span className="ntf_hint" id={`${baseId}-developer-hint`}>{t('settings.toolbar.developer.hint')}</span>
-          </div>
-        </div>
-        <div className="ntf_toolbarRight">
-          <Button
-            variant="ghost"
-            size="sm"
-            data-dsh-notify-reset=""
-            disabled={resetPatch === null}
-            onClick={onResetClick}
+            hint={t('settings.toolbar.developer.hint')}
           >
-            {resetArmed ? t('settings.toolbar.reset.confirm') : t('settings.toolbar.reset')}
-          </Button>
+            <Switch
+              label={t('settings.toolbar.developer')}
+              checked={developerOpen}
+              onChange={onDeveloperChange}
+              describedBy={`${baseId}-developer-hint`}
+            />
+          </SettingsRow>
+          {developerOpen ? (
+            <DeveloperPanel
+              diagnostics={{
+                permission: state.permission,
+                pollPhase: state.pollPhase,
+                role: state.role,
+                settings,
+                lastNotification: state.lastNotification,
+                lastSuppressed: state.lastSuppressed,
+                testOutcome: state.testOutcome,
+                settingsError: state.settingsError,
+                compatHint: state.compatHint,
+                menubar: state.menubar,
+              }}
+              testOutcome={state.testOutcome}
+              onTest={(kind) => {
+                if (runtime !== null) void runtime.triggerTest(kind);
+              }}
+              t={t}
+            />
+          ) : null}
         </div>
-      </div>
+      </section>
 
-      {developerOpen ? (
-        <DeveloperPanel
-          diagnostics={{
-            permission: state.permission,
-            pollPhase: state.pollPhase,
-            role: state.role,
-            settings,
-            lastNotification: state.lastNotification,
-            lastSuppressed: state.lastSuppressed,
-            testOutcome: state.testOutcome,
-            settingsError: state.settingsError,
-            compatHint: state.compatHint,
-            menubar: state.menubar,
-          }}
-          testOutcome={state.testOutcome}
-          onTest={(kind) => {
-            if (runtime !== null) void runtime.triggerTest(kind);
-          }}
-          t={t}
-        />
-      ) : null}
+      <div className="ntf_footer">
+        <Button
+          variant="ghost"
+          size="sm"
+          data-dsh-notify-reset=""
+          disabled={resetPatch === null}
+          onClick={onResetClick}
+        >
+          {resetArmed ? t('settings.toolbar.reset.confirm') : t('settings.toolbar.reset')}
+        </Button>
+      </div>
     </div>
   );
 }

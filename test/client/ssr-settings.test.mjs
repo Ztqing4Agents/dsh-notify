@@ -471,6 +471,33 @@ test('pure: describeDiagnostics renders the menu-bar status from /health (unsupp
   assert.equal(pure.describeDiagnostics({ ...base, menubar: { supported: true, enabled: true, active: true, unreadCount: 1 } }, en).menubar, 'Running · 1 unread sessions');
 });
 
+test('pure: the diagnostics row reads 菜单栏图标 and the last-delivery row shows the localized test title', () => {
+  const pure = mods.pure;
+  const base = {
+    permission: 'granted',
+    pollPhase: 'connected',
+    role: 'leader',
+    settings: defaultSettings(),
+    lastNotification: null,
+    lastSuppressed: null,
+    testOutcome: null,
+    settingsError: null,
+  };
+  const view = pure.describeDiagnostics({ ...base, menubar: { supported: true, enabled: true, active: true, unreadCount: 1 } }, zh);
+  const menubarRow = view.rows.find((row) => row.field === 'menubar');
+  assert.equal(menubarRow.labelKey, 'settings.diag.menubar');
+  assert.equal(zh(menubarRow.labelKey), '菜单栏图标', 'the menubar diagnostics row uses the new copy');
+  assert.equal(en(menubarRow.labelKey), 'Menu bar icon');
+  // A synthetic test notice carries the localized test title (POST /test sessionTitle), so
+  // the "last delivery" row never reads "untitled".
+  const shown = pure.describeDiagnostics({ ...base, lastNotification: { title: '审批请求 · 测试通知', body: '' } }, zh);
+  const lastRow = shown.rows.find((row) => row.field === 'last');
+  assert.equal(lastRow.value, '已投递：审批请求 · 测试通知');
+  assert.equal(lastRow.value.includes('未命名会话'), false, 'the test notice never shows the untitled fallback');
+  const shownEn = pure.describeDiagnostics({ ...base, lastNotification: { title: 'Approval requested · Test Notification', body: '' } }, en);
+  assert.equal(shownEn.rows.find((row) => row.field === 'last').value, 'Delivered: Approval requested · Test Notification');
+});
+
 test('ssr: menubarEnabled switch reflects the setting; the card hides off macOS; the diagnostics row shows the menubar label', () => {
   const runtime = makeRuntime(baseState({
     settings: { ...defaultSettings(), menubarEnabled: false },
@@ -567,21 +594,26 @@ test('entry: apply registers plugins.bundle.config and the session menu item, wi
 
 /* ------------------------------------------------------------------ QA: new page coverage */
 
-test('ssr: the three cards render in desktop -> menubar -> rules order with one shell each', () => {
+test('ssr: the three setting cards render in desktop -> menubar -> rules order, then the developer card', () => {
   const html = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState()) }));
   const desktop = html.indexOf('data-dsh-notify-card="desktop"');
   const menubar = html.indexOf('data-dsh-notify-card="menubar"');
   const rules = html.indexOf('data-dsh-notify-card="rules"');
-  assert.ok(desktop > 0 && menubar > desktop && rules > menubar, 'cards appear in the fixed order');
-  assert.equal(count(html, 'data-dsh-notify-card='), 3, 'exactly three cards');
-  assert.equal(count(html, 'class="ntf_card"'), 3);
-  assert.equal(count(html, 'class="ntf_cardTitle"'), 3);
-  // Each card carries an aria-labelledby pointing at its own h3 id.
+  const developer = html.indexOf('data-dsh-notify-card="developer"');
+  assert.ok(desktop > 0 && menubar > desktop && rules > menubar && developer > rules, 'cards appear in the fixed order');
+  assert.equal(count(html, 'data-dsh-notify-card='), 4, 'three setting cards plus the developer card');
+  assert.equal(count(html, 'class="ntf_card"'), 4);
+  assert.equal(count(html, 'class="ntf_cardTitle"'), 3, 'the developer card is labelled by its first row, not an h3');
+  // Each titled card carries an aria-labelledby pointing at its own h3 id.
   for (const card of ['desktop', 'menubar', 'rules']) {
     const match = new RegExp(`<section[^>]*data-dsh-notify-card="${card}"[^>]*aria-labelledby="([^"]+)"`).exec(html);
     assert.ok(match, `card ${card} has aria-labelledby`);
     assert.ok(html.includes(`<h3 class="ntf_cardTitle" id="${match[1]}"`), `card ${card} heading id matches`);
   }
+  // The developer card is labelled by its own row label.
+  const dev = /<section[^>]*data-dsh-notify-card="developer"[^>]*aria-labelledby="([^"]+)"/.exec(html);
+  assert.ok(dev, 'the developer card has aria-labelledby');
+  assert.ok(html.includes(`id="${dev[1]}"`), 'the developer card label id exists');
 });
 
 test('ssr: a supporting Host (menubar.supported=true) renders the menu-bar card between desktop and rules', () => {
@@ -601,7 +633,7 @@ test('ssr: a supporting Host (menubar.supported=true) renders the menu-bar card 
   }));
   assert.equal(hidden.includes('data-dsh-notify-card="menubar"'), false);
   assert.equal(hidden.includes('aria-label="启动菜单栏图标"'), false);
-  assert.equal(count(hidden, 'data-dsh-notify-card='), 2, 'two cards remain off macOS');
+  assert.equal(count(hidden, 'data-dsh-notify-card='), 3, 'desktop, rules and developer remain off macOS');
 });
 
 test('ssr: the top banner region renders nothing at all when healthy (zero placeholder)', () => {
@@ -811,6 +843,23 @@ test('ssr: the alert-rules card keeps the 2x2 event grid (no burst switch, no id
   assert.ok(html.includes('role="group"'));
 });
 
+test('ssr: each event cell puts the copy button on the left and its switch on the right', () => {
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState()) }));
+  const cells = [...html.matchAll(/<div class="ntf_eventCell" data-dsh-notify-row="event-(\w+)">(.*?)<\/div>/g)];
+  assert.equal(cells.length, 4, 'four event cells are parsed');
+  for (const [, view, cell] of cells) {
+    const labelIndex = cell.indexOf('class="ntf_eventLabelButton"');
+    const switchIndex = cell.indexOf('role="switch"');
+    assert.ok(labelIndex > 0, `event cell ${view} renders the copy button`);
+    assert.ok(switchIndex > labelIndex, `event cell ${view} puts the switch to the right of the copy button`);
+    // Both controls carry the same localized label.
+    const label = /<button[^>]*class="ntf_eventLabelButton"[^>]*>([^<]+)<\/button>/.exec(cell)?.[1];
+    const aria = /role="switch"[^>]*aria-label="([^"]+)"/.exec(cell)?.[1] ?? /aria-label="([^"]+)"[^>]*role="switch"/.exec(cell)?.[1];
+    assert.ok(typeof label === 'string' && label.length > 0, `event cell ${view} has a label`);
+    assert.equal(aria, label, `event cell ${view} switch aria-label matches the visible label`);
+  }
+});
+
 test('desktop card: the idle row disables with popups off and the switch emits the plain patch', () => {
   const calls = [];
   const enabled = DesktopNotifyCard({ settings: defaultSettings(), update: (patch) => calls.push(patch), t: zh, idPrefix: 'p' });
@@ -856,22 +905,31 @@ test('menubar card: the two dependent rows disable while the badge switch is off
   assert.equal(/class="ntf_row ntf_rowDisabled" data-dsh-notify-row="menubarEnabled"/.test(offHtml), false, 'the badge switch itself stays interactive');
 });
 
-test('ssr: the developer switch is collapsed and off by default, and the toolbar holds it next to restore-defaults', () => {
+test('ssr: the developer switch sits in the developer card, collapsed and off by default, above the restore-defaults footer', () => {
   const html = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState()) }));
-  const toolbar = /<div class="ntf_toolbar" data-dsh-notify-toolbar="">(.*?)<\/div><\/div>/.exec(html);
-  assert.ok(toolbar, 'the toolbar wrapper exists');
-  assert.ok(html.includes('data-dsh-notify-toolbar=""'));
+  assert.ok(html.includes('data-dsh-notify-toolbar=""'), 'the developer card keeps the toolbar hook');
+  assert.ok(/<section[^>]*data-dsh-notify-card="developer"[^>]*data-dsh-notify-toolbar=""/.test(html), 'the toolbar hook lives on the developer card');
   assert.ok(/role="switch" aria-checked="false" aria-label="开发者模式"/.test(html), 'the developer switch is off by default');
-  assert.ok(html.includes('class="ntf_toolbarLeft"'));
-  assert.ok(html.includes('class="ntf_toolbarRight"'));
   // The developer panel is not rendered while collapsed.
   assert.equal(html.includes('data-dsh-notify-developer'), false);
   assert.equal(html.includes('data-dsh-notify-test='), false);
   assert.equal(html.includes('data-dsh-notify-test-status'), false);
   assert.equal(html.includes('data-dsh-notify-diag-field='), false);
-  // Restore defaults is a ghost button inside the toolbar, disabled on defaults.
+  // Restore defaults is a ghost button in the footer after every card, disabled on defaults.
+  const footerIndex = html.indexOf('class="ntf_footer"');
+  assert.ok(footerIndex > 0, 'the footer wrapper exists');
+  assert.ok(html.indexOf('data-dsh-notify-card="developer"') < footerIndex, 'the footer comes after every card');
+  assert.ok(html.indexOf('data-dsh-notify-reset=""') > footerIndex, 'restore defaults lives in the footer');
   assert.ok(/data-variant="ghost"[^>]*data-dsh-notify-reset="" disabled=""/.test(html));
   assert.ok(html.includes('>恢复默认</button>'));
+});
+
+test('ssr: the developer hint and the empty muted copy are full sentences (trailing full stop)', () => {
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState()) }));
+  assert.ok(html.includes('一键测试与运行诊断。'), 'the developer hint ends with a full stop');
+  assert.equal(html.includes('一键测试与运行诊断<'), false, 'the period-less hint is gone');
+  assert.ok(html.includes('暂无静音会话，可在左侧会话列表右键静音。'), 'the empty muted copy ends with a full stop');
+  assert.equal(html.includes('右键静音<'), false, 'the period-less muted copy is gone');
 });
 
 test('ssr + developer panel: enabled=false with menubarEnabled shows the menu-bar-only hint and 5 diagnostics rows', () => {
@@ -1068,7 +1126,7 @@ test('ssr: developer panel disables the three test buttons and shows the hint wh
   const offBoth = { ...defaultSettings(), enabled: false, menubarEnabled: false };
   const html = renderDeveloper(baseState({ settings: offBoth, menubar: { supported: true, enabled: false, active: false, unreadCount: 0 } }));
   assert.ok(html.includes('data-dsh-notify-test-channels-off=""'), 'the channels-off hint is rendered');
-  assert.ok(html.includes('提醒通道均已关闭，请先开启桌面通知或菜单栏角标。'));
+  assert.ok(html.includes('提醒通道均已关闭，请先开启桌面通知或菜单栏图标。'));
   for (const kind of ['approval', 'completed', 'failed']) {
     const button = new RegExp(`<button[^>]*data-dsh-notify-test="${kind}"[^>]*disabled=""`).test(html) || new RegExp(`<button[^>]*disabled=""[^>]*data-dsh-notify-test="${kind}"`).test(html);
     assert.ok(button, `the ${kind} test button is disabled`);
@@ -1085,7 +1143,7 @@ test('ssr: developer panel disables the three test buttons and shows the hint wh
     onTest: () => {},
     t: en,
   }));
-  assert.ok(enHtml.includes('All alert channels are off. Turn on desktop notifications or the menu-bar badge first.'));
+  assert.ok(enHtml.includes('All alert channels are off. Turn on desktop notifications or the menu bar icon first.'));
 });
 
 test('ssr: developer panel keeps test buttons live on the menu-bar-only channel with the hint', () => {

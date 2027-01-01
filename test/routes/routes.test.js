@@ -151,8 +151,11 @@ describe('routes: health', () => {
     assert.equal(res.body.menubar.supported, process.platform === 'darwin');
     assert.equal(res.body.menubar.enabled, true);
     assert.equal(typeof res.body.menubar.active, 'boolean');
-    if (process.platform === 'darwin') assert.equal(res.body.menubar.active, true, 'menubarEnabled defaults to true on darwin');
-    else assert.equal(res.body.menubar.active, false, 'no helper is spawned off darwin');
+    // The launch writes the fresh view before spawning, so on darwin `active` flips to true
+    // a moment after the plugin mounted: wait for it instead of assuming a sync spawn.
+    if (process.platform === 'darwin') {
+      await waitForHealth(harness.base, (health) => health.menubar.active === true, 'menubarEnabled defaults to true on darwin: the helper becomes active');
+    } else assert.equal(res.body.menubar.active, false, 'no helper is spawned off darwin');
     assert.equal(res.body.menubar.unreadCount, 0);
     assert.deepEqual(Object.keys(res.body.menubar).sort(), ['active', 'enabled', 'supported', 'unreadCount']);
   });
@@ -1090,7 +1093,9 @@ describe('routes: unread ledger and the menu-bar health field', () => {
     const h = await startRoutes({ menubar: { spawnImpl, throttleMs: 0, quitGraceMs: 10 } });
     try {
       if (process.platform === 'darwin') {
-        assert.equal(spawnCalls.length, 1, 'menubarEnabled defaults to true on darwin: the helper starts once');
+        // The launch writes the fresh view before spawning: wait for the spawn instead of
+        // assuming it happened synchronously with apply().
+        assert.equal(await waitFor(() => spawnCalls.length === 1, 2000), true, 'menubarEnabled defaults to true on darwin: the helper starts once');
         assert.equal(spawnCalls[0].command, '/usr/bin/osascript');
         const off = await call(h.base, 'POST', ROUTES.settings, { body: { menubarEnabled: false } });
         assert.equal(off.status, 200);
@@ -1100,7 +1105,7 @@ describe('routes: unread ledger and the menu-bar health field', () => {
         const on = await call(h.base, 'POST', ROUTES.settings, { body: { menubarEnabled: true } });
         assert.equal(on.status, 200);
         assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.enabled, true);
-        assert.equal(spawnCalls.length, 2, 'turning the switch on starts a fresh helper');
+        assert.equal(await waitFor(() => spawnCalls.length === 2, 2000), true, 'turning the switch on starts a fresh helper');
       } else {
         assert.equal(spawnCalls.length, 0, 'off darwin no helper is ever spawned');
         assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.active, false);
@@ -1322,7 +1327,7 @@ describe('routes: desktop popups vs menu-bar badge are fully decoupled', () => {
       await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the pending approval reaches the ledger');
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
       const before = (await call(h.base, 'GET', ROUTES.health)).body;
-      assert.equal(child?.stdout instanceof Readable, true, 'the helper child carries the stdout pipe the action protocol reads');
+      assert.equal(await waitFor(() => child?.stdout instanceof Readable, 2000), true, 'the helper child carries the stdout pipe the action protocol reads');
 
       // The helper reports the toggle action over stdout.
       child.stdout.push(`${JSON.stringify({ action: 'toggle-enabled' })}\n`);
@@ -1578,6 +1583,51 @@ describe('routes: POST /test writes the menu-bar ledger (plan B)', () => {
       assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 2);
       const after = await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'the withdraw timeout clears only the test entry');
       assert.equal(after.menubar.unreadCount, 1, 'only the test entry expires; the real session stays unread');
+    } finally {
+      await h.dispose();
+    }
+  });
+});
+
+describe('routes: POST /test publishes the localized test title as sessionTitle (v0.2.2)', () => {
+  it('the show event carries the localized title for zh and en, so diagnostics never read "untitled"', async () => {
+    const spawnImpl = () => ({ pid: 1, killed: false, unref() {}, kill() {}, on() { return this; }, once() { return this; } });
+    const h = await startRoutes({ menubar: { spawnImpl, throttleMs: 0, quitGraceMs: 10 } });
+    try {
+      const post = (path, body) => call(h.base, 'POST', path, { body });
+      const presence = (locale) => post(ROUTES.presence, { windowId: 'w-title', focused: false, activeSessionId: null, locale });
+
+      // zh: the desktop notice carries 「测试通知」 as its session title.
+      await presence('zh');
+      const beforeZh = (await call(h.base, 'GET', ROUTES.health)).body.seq;
+      const zhRes = await post(ROUTES.test, { kind: 'approval' });
+      assert.equal(zhRes.status, 200);
+      const zhEvents = (await call(h.base, 'GET', `${ROUTES.events}?after=${String(beforeZh)}&timeout=0`)).body.events;
+      const zhShow = zhEvents.find((event) => event.kind === 'show' && event.key === 'dsh-notify-test');
+      assert.ok(zhShow, 'the test notice is published to the queue');
+      assert.equal(zhShow.sessionTitle, '测试通知', 'the published notice carries the localized test title');
+      assert.equal(zhShow.source, 'test');
+      assert.equal(zhShow.sessionId, 'dsh-notify-test');
+
+      // en: after the locale hot-switch the same notice carries "Test Notification".
+      await presence('en');
+      const beforeEn = (await call(h.base, 'GET', ROUTES.health)).body.seq;
+      const enRes = await post(ROUTES.test, { kind: 'failed' });
+      assert.equal(enRes.status, 200);
+      const enEvents = (await call(h.base, 'GET', `${ROUTES.events}?after=${String(beforeEn)}&timeout=0`)).body.events;
+      const enShow = enEvents.find((event) => event.kind === 'show' && event.key === 'dsh-notify-test');
+      assert.ok(enShow, 'the second test notice is published');
+      assert.equal(enShow.sessionTitle, 'Test Notification', 'the English locale publishes the English test title');
+      assert.notEqual(enShow.sessionTitle, zhShow.sessionTitle);
+
+      // An unknown locale keeps the previous copy (no untitled fallback either way).
+      await presence('fr');
+      const beforeFr = (await call(h.base, 'GET', ROUTES.health)).body.seq;
+      await post(ROUTES.test, { kind: 'approval' });
+      const frEvents = (await call(h.base, 'GET', `${ROUTES.events}?after=${String(beforeFr)}&timeout=0`)).body.events;
+      const frShow = frEvents.find((event) => event.kind === 'show' && event.key === 'dsh-notify-test');
+      assert.equal(frShow.sessionTitle, 'Test Notification', 'an unsupported locale leaves the last valid title in place');
+      assert.equal(typeof frShow.sessionTitle === 'string' && frShow.sessionTitle.length > 0, true);
     } finally {
       await h.dispose();
     }

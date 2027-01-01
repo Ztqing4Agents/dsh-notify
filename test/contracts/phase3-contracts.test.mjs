@@ -66,11 +66,13 @@ test('bundle contract: no direct new Notification, no icon key, no DOM mutation 
   assert.ok(!/\bnew Notification\b/.test(bundle));
   assert.ok(!/(^|[^A-Za-z0-9_$-])icon\s*:/.test(bundle), 'no `icon:` key in the bundle');
   assert.ok(!/"icon"\s*:/.test(bundle));
-  // The only icon occurrences are the removed legacy slot guard, the data attribute and
-  // the user-facing English menu-bar copy (keys `settings.menubar.*` / `settings.summary.menubar*`).
-  for (const m of bundle.matchAll(/\bicon\b/g)) {
-    const around = bundle.slice(Math.max(0, m.index - 70), m.index + 40);
-    assert.ok(/settings\.section\.icon|data-dsh-notify-icon|settings\.(?:menubar|summary\.menubar)/.test(around), `unexpected icon identifier: ${around}`);
+  // User-facing copy legitimately says "icon" (the English menu-bar labels); string
+  // literals are stripped first so the scan only sees code identifiers — no `icon`
+  // identifier may remain there (the Notification options object never carries one).
+  const codeOnly = bundle.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+  for (const m of codeOnly.matchAll(/\bicon\b/g)) {
+    const around = codeOnly.slice(Math.max(0, m.index - 40), m.index + 40);
+    assert.ok(/settings\.section\.icon|data-dsh-notify-icon/.test(around), `unexpected icon identifier: ${around}`);
   }
   for (const api of ['MutationObserver', 'querySelector', 'getElementById', 'innerHTML', 'dangerouslySetInnerHTML', 'setInterval', 'eval(']) {
     assert.ok(!bundle.includes(api), `bundle free of ${api}`);

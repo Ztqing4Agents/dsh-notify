@@ -2,7 +2,13 @@
  * dsh-notify macOS menu-bar unread badge helper (JavaScript for Automation).
  *
  * Run by the dsh-notify Host with:
- *   /usr/bin/osascript -l JavaScript assets/menubar-darwin.js <view.json> <hostPid>
+ *   /usr/bin/osascript -l JavaScript assets/menubar-darwin.js <view.json> <hostPid> <instanceId>
+ *
+ * The third argument is this process's instance identity. The view file carries the identity
+ * of the helper it addresses: a `quit: true` view is honoured only when it names this
+ * instance (or carries no identity at all), and a normal view addressed to a DIFFERENT
+ * instance makes this (older) helper remove its icon and exit, so a restart never leaves two
+ * status items behind. A `quit: true` view found at startup is a leftover and is ignored.
  *
  * Copy is NEVER hardcoded here: every label and status text comes from view.json, which
  * the Host rewrites atomically (temp file + rename) from locale/{zh,en}.json. A repeating
@@ -166,12 +172,13 @@ function buildWhaleIcon() {
  * osascript entry point: JXA calls the top-level `run(args)` function with the script
  * arguments (not the `argv` global, which does not exist in osascript).
  *
- * @param {string[]} args - `[view.json path, hostPid]`.
+ * @param {string[]} args - `[view.json path, hostPid, instanceId]`.
  * @returns {string} empty string.
  */
 function run(args) {
   var viewPath = args && args[0] ? String(args[0]) : '';
   var hostPid = parseInt(args && args[1] ? String(args[1]) : '0', 10);
+  var myInstanceId = args && args[2] ? String(args[2]) : '';
   if (viewPath === '') return '';
 
   ObjC.import('AppKit');
@@ -225,10 +232,12 @@ function run(args) {
       if (!info || info.isNil()) return '';
       var mtime = info.objectForKey($('NSFileModificationDate'));
       var size = info.objectForKey($('NSFileSize'));
+      var inode = info.objectForKey($('NSFileSystemFileNumber'));
       var rawMt = mtime && !mtime.isNil() ? mtime.timeIntervalSince1970 : '';
       var mt = typeof rawMt === 'number' ? String(rawMt) : (rawMt ? String(ObjC.unwrap(rawMt)) : '');
       var sz = size && !size.isNil() ? String(ObjC.unwrap(size)) : '';
-      return mt + ':' + sz;
+      var ino = inode && !inode.isNil() ? String(ObjC.unwrap(inode)) : '';
+      return mt + ':' + sz + ':' + ino;
     } catch (e) {
       return '';
     }
@@ -253,6 +262,23 @@ function run(args) {
   if (icon !== null) {
     button.setImage(icon);
     button.setImagePosition($.NSImageLeft);
+  }
+
+  /**
+   * Take our own status item out of the menu bar first (terminating the app alone can leave
+   * a ghost icon behind), then terminate the app.
+   */
+  function shutdown() {
+    try {
+      $.NSStatusBar.systemStatusBar.removeStatusItem(statusItem);
+    } catch (e) {
+      // the item may already be gone
+    }
+    try {
+      app.terminate($());
+    } catch (e) {
+      // ignore
+    }
   }
 
   /** Keep the block objects referenced for the whole run (JSC may otherwise collect them). */
@@ -333,19 +359,21 @@ function run(args) {
 
   function applyView(v) {
     if (!v || typeof v !== 'object') return;
-    // Host-initiated graceful quit: pull our own status item out of the menu bar first
-    // (terminating the app alone can leave a ghost icon behind), then exit cleanly.
+    // Host-initiated graceful quit. The quit view names the instance it is meant for: an
+    // older helper that has already been replaced must NOT honour it (it would leave the
+    // new helper iconless), so only our own identity (or an identity-less view) quits.
     if (v.quit === true) {
-      try {
-        $.NSStatusBar.systemStatusBar.removeStatusItem(statusItem);
-      } catch (e) {
-        // the item may already be gone
+      if (myInstanceId === '' || !v.instanceId || v.instanceId === myInstanceId) {
+        shutdown();
+        return;
       }
-      try {
-        app.terminate($());
-      } catch (e) {
-        // ignore
-      }
+      // A stale quit view addressed to another instance: ignore it without poisoning
+      // `signature`, and fall back to the safe empty bar.
+      v = { count: 0, items: [], i18n: {}, countText: '', leftClick: 'open-app' };
+    }
+    if (myInstanceId !== '' && typeof v.instanceId === 'string' && v.instanceId !== '' && v.instanceId !== myInstanceId) {
+      // Another instance owns the view now: this process is stale and leaves the menu bar.
+      shutdown();
       return;
     }
     var sig = JSON.stringify(v);
@@ -406,7 +434,7 @@ function run(args) {
   /** Timer tick: Host liveness + view change. */
   function pollOnce() {
     if (!processAlive(hostPid)) {
-      app.terminate($());
+      shutdown();
       return;
     }
     var key = statKey(viewPath);
@@ -420,7 +448,11 @@ function run(args) {
   // First paint: the Host writes the view right after spawn; fall back to an empty bar
   // so the item always appears (the timer picks the real view up on its first tick).
   var initial = parseJson(readText(viewPath));
-  if (initial !== null) {
+  if (initial !== null && initial.quit === true) {
+    // A leftover quit view from a previous instance: never honour it at startup.
+    applyView({ count: 0, items: [], i18n: {}, countText: '', leftClick: 'open-app' });
+    lastKey = statKey(viewPath);
+  } else if (initial !== null) {
     applyView(initial);
     lastKey = statKey(viewPath);
   } else {
