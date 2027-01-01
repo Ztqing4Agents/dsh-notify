@@ -17,6 +17,8 @@ export interface SettingsRuntimeView {
   getSnapshot(): RuntimeState;
   updateSettings(patch: SettingsPatch): Promise<boolean>;
   triggerTest(kind: TestKind): Promise<TestResponse | null>;
+  /** Optional in previews/fakes: re-read GET /health (menubar status, muted titles). */
+  refreshHealth?: (() => Promise<void>) | undefined;
   readonly translate: Translate;
 }
 

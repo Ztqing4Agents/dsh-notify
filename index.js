@@ -35,7 +35,7 @@ import { createRequire } from 'node:module';
 
 import { withTimeout } from './lib/http.js';
 import { createFocusService } from './lib/focus.js';
-import { createMenubarController } from './lib/menubar.js';
+import { createMenubarController, readLocaleDictionary } from './lib/menubar.js';
 import { NoticeQueue, isUnreadAllowed } from './lib/notices.js';
 import { createRoutes } from './lib/routes.js';
 import { createSettingsStore, resolveDshHome } from './lib/settings-store.js';
@@ -666,6 +666,17 @@ export function apply(ctx, config, options) {
     unreadCount: unreadLedger.count(),
   } : menubar.status());
 
+  /**
+   * Localized display title for the synthetic test unread entry: same dictionary the
+   * menu bar reads, falling back to the English copy when a locale file is unavailable.
+   * @returns {string} the title, or '' when no dictionary carries one.
+   */
+  const testTitle = () => {
+    const dict = readLocaleDictionary(resolveMenubarLocale());
+    const value = dict['menubar.testTitle'];
+    return typeof value === 'string' && value !== '' ? value : '';
+  };
+
   runtime = createRoutes({
     version: pkgVersion,
     platform,
@@ -680,6 +691,7 @@ export function apply(ctx, config, options) {
     unreadLedger,
     menubar: menubarStatus,
     resolveSessionTitles,
+    testTitle,
     onSettingsUpdated: (updated) => {
       syncMenubarFromSettings(updated);
     },

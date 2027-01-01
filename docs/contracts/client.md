@@ -36,7 +36,9 @@
 
 **AttentionGate**：活动监听只有 `pointerdown`、`keydown`、`wheel`，`lastActiveAt` 写入 1 秒节流；无 `setInterval`，闲置状态按需计算。窗口失焦，或 `idleAwayMinutes > 0` 且距上次活动达到阈值，即视为 away；`0` 关闭前台闲置规则。
 
-**投递判定**（`suppressionReason`）顺序固定：`disabled` → `kind-off` → `muted`（按 `sessionId` 或 `key`）→ `subagent-muted` → 非 `completed` 放行 → 完成策略：`never` → `policy-never`；`other-session` 仅非当前会话放行（当前会话 → `policy-other-session-current`）；`always` 放行；`background`（默认）仅 away 时放行，否则 `policy-background-active`。`/test` 合成通知同样经过判定。
+**投递判定**（`suppressionReason`）顺序固定：`disabled` → `kind-off` → `muted`（按 `sessionId` 或 `key`）→ `subagent-muted` → 非 `completed` 放行 → 完成策略：`never` → `policy-never`；
+`other-session` 仅非当前会话放行（当前会话 → `policy-other-session-current`）；`always` 放行；`background`（默认）仅 away 时放行，否则 `policy-background-active`。
+`/test` 合成通知同样经过判定，但 `source === 'test'` 时仍校验 `enabled` / `kind-off` / 静音，跳过前台完成的策略抑制（点「测试：回复完成」时前台窗口也会弹窗）。
 
 **ClickHandler**：点击后依次 `window.focus()`、`ctx.uiWorkspace.openSession(sessionId)`（签名见 [host-support.md](host-support.md)）；仅当页面看起来是 Windows 时发起 `POST /api/dsh-notify/focus`，错误吞掉并记 `focus-request-failed`；macOS / Linux 不发起。`handleEvent` 收到 `focus` 事件（菜单栏点击某会话）时复用同一路径：`clickHandler.onClick(event.sessionId)`，不构造通知。
 
@@ -52,22 +54,28 @@
 
 **入口与槽位**：插件 → `@ztqing4agents/dsh-notify` → 设置。配置界面只挂 `plugins.bundle.config`（`key: '@ztqing4agents/dsh-notify'`）；状态只保存在 `$DSH_HOME/dsh-notify/settings.json`，经 `POST /api/dsh-notify/settings` 写入。组件适配 `PluginConfigViewProps`（`view: 'summary' | 'page'`、忽略 `form`）：`summary`（`SettingsSummaryView`）输出一行紧凑状态摘要，`page` 渲染完整设置页。
 
-**完整设置页**无自身业务状态：读运行时快照、写经 `runtime.updateSettings(patch)`、测试经 `runtime.triggerTest(kind)`。`SettingsSection.tsx` 拆为 `DesktopNotifyCard` / `MenubarCard` / `RulesCard` / `DeveloperPanel` 四个小组件；体例对齐宿主「包含的组件」卡片规范——纯 `--dsw-*` token、`1px solid var(--dsw-alias-border-l2)` 边框、`10px` 圆角、`4px 16px` 内边距、标题 13px/600，不用页签，一屏可见全部核心配置。
+**完整设置页**无自身业务状态：读运行时快照、写经 `runtime.updateSettings(patch)`、测试经 `runtime.triggerTest(kind)`；挂载与展开开发者面板时调用 `runtime.refreshHealth()` 刷新 `/health`（`mutedSessionTitles` 与诊断栏 `menubar`），写设置或测试成功后也自动补一次。`SettingsSection.tsx` 拆为 `DesktopNotifyCard` / `MenubarCard` / `RulesCard` / `DeveloperPanel` 四个小组件；
+体例对齐宿主「包含的组件」卡片规范——纯 `--dsw-*` token、`1px solid var(--dsw-alias-border-l2)` 边框、`10px` 圆角、`4px 16px` 内边距、标题 13px/600，不用页签，一屏可见全部核心配置。
 顶部异常提示横幅只在 `Notification.permission === 'denied'`、`compatHint === 'unknown-host'`、`settingsError`（保存失败）时条件渲染，健康时零占位。
 
 - **桌面通知卡片**：`启用桌面通知` Switch → `enabled`；`离开多久后仍提醒` SegmentedControl → `idleAwayMinutes`（关闭 0 / 1 / 3 / 5 分钟四档），`enabled === false` 时该档位弱化禁用。
 - **macOS 菜单栏卡片**（仅 `health.menubar.supported !== false` 时渲染，非 macOS 整卡隐藏）：`启用菜单栏未读角标` Switch → `menubarEnabled`；
   `左键点击行为` SegmentedControl → `menubarLeftClick`（唤起应用 / 展开菜单，副文案注明右键始终展开菜单）；`在图标旁显示未读数` Switch → `menubarShowCount`；`menubarEnabled === false` 时后两项禁用。
-- **提醒规则卡片**：触发事件紧凑 2×2 网格（审批请求 `approval` / 需要回复或选择 `choice` + `input` 联动 / 任务完成 `completed` / 执行失败 `failed`；`events.burst` 默认开启，设置页不再提供开关）；
+- **提醒规则卡片**：触发事件紧凑 2×2 网格（审批请求 `approval` / 需要回复或选择 `choice` + `input` 联动 / 任务完成 `completed` / 执行失败 `failed`；`events.burst` 默认开启，设置页不再提供开关；事件文字点击同步切换）；
+  桌面通知与菜单栏角标均关闭时，卡片顶部给出「当前所有提醒通道已关闭，以下规则将在重新开启后生效」弱化说明，控件仍可编辑；
   `隐私模式` Switch → `privacyMode`；`忽略子代理消息` Switch → `muteSubagents`；`已静音会话` 列表 → `mutedSessionIds`：无输入框与「静音当前会话」按钮，为空显示一行轻提示，
   非空时优先显示 `mutedSessionTitles[id]`，查不到时截断 ID 并以 `title` 悬浮完整 ID，每项右侧「取消静音」，数量 ≥2 时标题右侧「全部取消静音」。
-- **底部工具栏**（卡片之外）：左侧 `开发者与诊断` Switch（纯前端本地态，默认关闭）展开 `DeveloperPanel`——一键测试（审批请求 / 回复完成 / 任务中断三个按钮，
-  `enabled === false && menubarEnabled === true` 时提示测试结果仅写入菜单栏未读）与运行诊断（6px 语义状态点，通知权限、`pollPhase`、窗口身份、最近一次投递、菜单栏角标状态，非 macOS 该行显示「当前平台不支持」）；
-  右侧 `恢复默认`（`Button variant="ghost"`，与默认值一致时禁用，首次点击变行内二次确认「确认恢复默认？」3 秒自动复原，二次点击提交默认配置补丁）。
+- **底部工具栏**（卡片之外）：左侧 `开发者与诊断` Switch（纯前端本地态，默认关闭，文字点击同步切换）展开 `DeveloperPanel`——一键测试（审批请求 / 回复完成 / 任务中断三个按钮；
+  `enabled === false && menubarEnabled === true` 时保留按钮并提示测试只写菜单栏未读；两通道全关时禁用三按钮并提示「提醒通道均已关闭，请先开启桌面通知或菜单栏角标」）
+  与运行诊断（6px 语义状态点，通知权限、`pollPhase`、窗口身份、最近一次投递、菜单栏角标状态，非 macOS 显示「当前平台不支持」）；
+  右侧 `恢复默认`（`Button variant="ghost"`，与默认值一致时禁用，首次点击变「确认恢复默认？」3 秒复原，二次点击提交补丁；补丁只重置偏好开关，保留 `mutedSessionIds`，该列表由「全部取消静音」单独处理）。
 
 **设置摘要**：`SettingsSummaryView`（`view === 'summary'`）不再展示提示音，改为反映桌面通知与菜单栏状态（如「桌面通知已开启 · 菜单栏角标已开启」），非 macOS 只显示桌面通知状态。
+**诊断行顺序**：permission / connection / role / last，`menubar` 行仅在 `state.menubar` 非空时追加。
 
-**诊断卡菜单栏字段**：`describeDiagnostics` 读 `state.menubar`（来自 `/health` 的可选 `menubar` 块，Host 不提供时为 `null` → 空串）：`!supported` → 「当前平台不支持」，`!enabled` → 「已关闭」，`active` → 「运行中 · {count} 个未读会话」，否则「未运行 · {count} 个未读会话」（键见 `settings.diag.menubar.*`）。
+**诊断卡**：`describeDiagnostics` 读 `state.menubar`（`/health` 的可选 `menubar` 块）；`null` / `undefined` 时不渲染该行，避免孤立灰点。
+有值时 `!supported` → 「当前平台不支持」，`!enabled` → 「已关闭」，`active` → 「运行中 · {count} 个未读会话」，否则「未运行 · {count} 个未读会话」（键见 `settings.diag.menubar.*`）。
+「最近一次投递」只反映真正最近的事件：投递成功写 `lastNotification` 时清 `lastSuppressed`，抑制写 `lastSuppressed` 时清 `lastNotification`。
 
 **只读宿主原语**：客户端只导出 `Button`、`SegmentedControl`、`Switch`（`host-shell/primitives.ts` 的 `PRIMITIVE_NAMES` 与 [architecture.md](architecture.md) 一致）；`Input` 原语在本版移除，静音会话不再手工输入 ID。
 

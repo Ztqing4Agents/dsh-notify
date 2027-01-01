@@ -99,6 +99,7 @@ export interface RuntimeState {
   bootId: string;
   seq: number;
   pendingCount: number;
+  /** Derived from `pendingCount` for diagnostics; no OS app-badge call exists. */
   badgeCount: number;
   activeKeys: string[];
   currentSessionKey: string | null;
@@ -167,6 +168,8 @@ export interface AppRuntime {
   readonly diag: RuntimeDiag;
   /** Force a settings refresh (diagnostics). */
   refreshSettings(): Promise<void>;
+  /** Re-read GET /health (menubar status, muted titles, pending count) without touching the Long-Poll cursor. */
+  refreshHealth(): Promise<void>;
   /** Apply a partial settings patch through `POST /settings`; resolves to whether it landed. */
   updateSettings(patch: SettingsPatch): Promise<boolean>;
   /** Fire one synthetic test notice through `POST /test`; resolves to the Host answer or null. */
@@ -484,13 +487,19 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     // and synthetic /test notices (which bypass host-side filtering) must obey the
     // same rules so the automated gate observes the real suppression path.
     const currentSessionKey = watcher.currentKey;
+    // `source === 'test'` marks the synthetic POST /test notices (KEY `dsh-notify-test`).
+    const isTest = event.source === 'test';
     const reason: string | null = suppressionReason(gate, settings, event.notice, {
       sessionId: event.sessionId,
       key: event.key,
       subagent: event.subagent,
       currentSessionKey,
+      test: isTest,
     });
     if (reason !== null) {
+      // The latest event is a suppression: drop any earlier delivery so diagnostics
+      // never keep showing a stale green row next to a newer red one.
+      lastNotification = null;
       lastSuppressed = { seq: event.seq, notice: event.notice, reason };
       notifyListeners();
       return;
@@ -499,6 +508,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     const instance = notifier.show(formatted);
     if (instance === null) {
       const denied = readPermission() === 'denied';
+      lastNotification = null;
       lastSuppressed = {
         seq: event.seq,
         notice: event.notice,
@@ -509,6 +519,9 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       return;
     }
     showCount += 1;
+    // A delivered notice supersedes an older suppression: the diagnostics row must
+    // reflect the truly most recent event, not a red row stuck from earlier.
+    lastSuppressed = null;
     lastNotification = formatted;
     bus.post({ type: 'notification-shown', key: formatted.key, sessionId: formatted.sessionId, tag: formatted.tag });
     pendingCount = status.pendingCount;
@@ -854,8 +867,29 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     note(`handshake-failed:${error instanceof Error ? error.message : 'unknown'}`);
   });
 
+  /** Re-read GET /health: menubar status, muted titles, pending count; never moves the cursor. */
+  const refreshHealth = async (): Promise<void> => {
+    try {
+      const raw: HealthResponse = await api.health();
+      if (disposed) return;
+      const health = normalizeHealth(raw);
+      if (health === null) {
+        note('malformed-health');
+        return;
+      }
+      menubar = health.menubar ?? null;
+      mutedSessionTitles = health.mutedSessionTitles ?? {};
+      pendingCount = health.pendingCount;
+      syncBadgeCount();
+      notifyListeners();
+    } catch (error) {
+      if (!disposed) note(`health-refresh-failed:${error instanceof ApiError ? error.code : 'network'}`);
+    }
+  };
+
   return {
     diag,
+    refreshHealth,
     async refreshSettings(): Promise<void> {
       try {
         const loaded = await api.getSettings();
@@ -883,6 +917,9 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
         // event, which every window applies (applying twice is harmless and idempotent).
         bus.post({ type: 'settings', settings: cloneSettings(normalized) });
         publishState();
+        // Muting a session changes the /health title map and the menu-bar state; keep
+        // the settings page's diagnostics and muted list in step without a page reload.
+        void refreshHealth();
         return true;
       } catch (error) {
         const code = error instanceof ApiError ? error.code : 'network';
@@ -898,6 +935,9 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
         if (disposed) return null;
         testOutcome = { kind, ok: true, seq: response.seq };
         notifyListeners();
+        // A test notice may have been written into the menu-bar ledger; re-read health so
+        // the diagnostics row shows the new unread count right away.
+        void refreshHealth();
         return response;
       } catch (error) {
         const code = error instanceof ApiError ? error.code : 'network';

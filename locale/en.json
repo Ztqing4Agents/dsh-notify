@@ -112,16 +112,17 @@
   "menubar.status.many": "{count} sessions have new activity",
   "menubar.unknownSession": "Untitled session",
   "menubar.item": "{title} · {kind}",
-  "menubar.itemAria": "Open {title}",
   "menubar.markAll": "Mark all as read",
   "menubar.openApp": "Open DeepSeek Harness",
   "menubar.pause": "Pause desktop popups",
   "menubar.resume": "Resume desktop popups",
   "menubar.pausedSuffix": "desktop popups paused",
-  "menubar.quit": "Quit",
   "menubar.kind.approval": "Approval request",
   "menubar.kind.choice": "Choice request",
   "menubar.kind.input": "Input request",
   "menubar.kind.completed": "Reply ready",
-  "menubar.kind.failed": "Task interrupted"
+  "menubar.kind.failed": "Task interrupted",
+  "menubar.testTitle": "Test Notification",
+  "settings.test.channelsOff": "All alert channels are off. Turn on desktop notifications or the menu-bar badge first.",
+  "settings.rules.allChannelsOff": "All alert channels are off. These rules take effect once a channel is turned back on."
 }

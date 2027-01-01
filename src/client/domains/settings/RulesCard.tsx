@@ -4,9 +4,10 @@
  */
 import type { ReactElement } from 'react';
 import { Button, Switch } from '../../host-shell/primitives.ts';
-import type { Settings, SettingsPatch } from '../../shared/types.ts';
+import type { MenubarStatus, Settings, SettingsPatch } from '../../shared/types.ts';
 import {
   EVENT_SWITCH_VIEWS,
+  allChannelsOff,
   isEventSwitchOn,
   mutedRows,
   patchEventSwitch,
@@ -27,6 +28,8 @@ const EVENT_SWITCH_LABEL_KEYS: Record<EventSwitchView, string> = {
 export interface RulesCardProps {
   /** Settings snapshot. */
   settings: Settings;
+  /** Menu-bar status from /health (drives the all-channels-off note). */
+  menubar?: MenubarStatus | null | undefined;
   /** Resolved muted-session titles from /health. */
   mutedSessionTitles: Record<string, string>;
   /** Submit one settings patch. */
@@ -44,12 +47,16 @@ export interface RulesCardProps {
  * @returns the card element.
  */
 export function RulesCard(props: RulesCardProps): ReactElement {
-  const { settings, mutedSessionTitles, update, t, idPrefix } = props;
+  const { settings, menubar, mutedSessionTitles, update, t, idPrefix } = props;
   const muted = settings.mutedSessionIds;
   const rows = mutedRows(muted, mutedSessionTitles);
   const titleId = `${idPrefix}-rules-card`;
+  const channelsOff = allChannelsOff(settings, menubar);
   return (
     <SettingsCardShell card="rules" title={t('settings.card.rules')} titleId={titleId}>
+      {channelsOff ? (
+        <p className="ntf_channelNote" data-dsh-notify-channels-off="">{t('settings.rules.allChannelsOff')}</p>
+      ) : null}
       <div className="ntf_gridHead">
         <span className="ntf_label" id={`${idPrefix}-events`}>{t('settings.events.title')}</span>
         <span className="ntf_hint" id={`${idPrefix}-events-hint`}>{t('settings.events.hint')}</span>
@@ -66,7 +73,13 @@ export function RulesCard(props: RulesCardProps): ReactElement {
                 onChange={(next) => update(patchEventSwitch(view, next))}
                 describedBy={hintId}
               />
-              <span className="ntf_eventLabel">{label}</span>
+              <button
+                type="button"
+                className="ntf_eventLabelButton"
+                onClick={() => update(patchEventSwitch(view, !isEventSwitchOn(settings.events, view)))}
+              >
+                {label}
+              </button>
             </div>
           );
         })}

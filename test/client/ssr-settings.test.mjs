@@ -357,12 +357,12 @@ test('pure: event switch mapping, mute toggles, idle presets, reset diff, diagno
   assert.equal(pure.defaultsPatch(defaultSettings()), null);
   const changed = { ...defaultSettings(), enabled: false, idleAwayMinutes: 1, menubarLeftClick: 'open-menu', mutedSessionIds: ['s1'], events: { ...defaultSettings().events, approval: false } };
   assert.equal(pure.isDefaultSettings(changed), false);
+  // Muted sessions are user data, not a preference: restore defaults leaves them alone.
   assert.deepEqual(pure.defaultsPatch(changed), {
     events: { approval: true },
     enabled: true,
     idleAwayMinutes: 3,
     menubarLeftClick: 'open-app',
-    mutedSessionIds: [],
   });
 
   assert.equal(pure.sameSettingsPatch(defaultSettings(), { enabled: true }), true);
@@ -384,8 +384,9 @@ test('pure: event switch mapping, mute toggles, idle presets, reset diff, diagno
   assert.equal(view.connection, '请求中');
   assert.equal(view.role, '已停止');
   assert.ok(view.last.includes('未知原因（unheard-of）'));
-  assert.deepEqual(view.rows.map((row) => row.field), ['permission', 'connection', 'role', 'last', 'menubar']);
-  assert.deepEqual(view.rows.map((row) => row.tone), ['neutral', 'neutral', 'neutral', 'error', 'neutral']);
+  // No menubar block in this base state: the menubar row is omitted instead of a blank dot.
+  assert.deepEqual(view.rows.map((row) => row.field), ['permission', 'connection', 'role', 'last']);
+  assert.deepEqual(view.rows.map((row) => row.tone), ['neutral', 'neutral', 'neutral', 'error']);
   assert.equal(pure.kindLabel('weird', zh), '其他事件');
   assert.equal(pure.reasonLabel('muted', zh), '该会话已静音');
   assert.equal(pure.reasonLabel('permission-denied', zh), '系统通知权限未授权');
@@ -854,7 +855,7 @@ test('ssr + developer panel: enabled=false with menubarEnabled shows the menu-ba
 
 test('ssr: restore-defaults is enabled once settings differ and the two-step confirmation text exists', () => {
   const pure = mods.pure;
-  const changed = { ...defaultSettings(), enabled: false, menubarShowCount: false, mutedSessionIds: ['s1'] };
+  const changed = { ...defaultSettings(), enabled: false, menubarShowCount: false };
   const html = renderToStaticMarkup(createElement(SettingsSection, {
     runtime: makeRuntime(baseState({ settings: changed })),
   }));
@@ -866,9 +867,10 @@ test('ssr: restore-defaults is enabled once settings differ and the two-step con
   assert.equal(zh('settings.toolbar.reset.confirm'), '确认恢复默认？');
   assert.equal(en('settings.toolbar.reset.confirm'), 'Restore defaults?');
   // The reset patch covers every differing field and nothing else.
-  assert.deepEqual(pure.defaultsPatch(changed), { enabled: true, menubarShowCount: true, mutedSessionIds: [] });
+  assert.deepEqual(pure.defaultsPatch(changed), { enabled: true, menubarShowCount: true });
   assert.equal(pure.defaultsPatch(defaultSettings()), null);
   assert.equal(pure.isDefaultSettings(defaultSettings()), true);
+  assert.deepEqual(pure.defaultsPatch({ ...defaultSettings(), mutedSessionIds: ['s1'] }), null, 'muted sessions never arm a reset');
 });
 
 test('pure: isDefaultSettings / defaultsPatch cover every scalar and event switch', () => {
@@ -890,8 +892,9 @@ test('pure: isDefaultSettings / defaultsPatch cover every scalar and event switc
     assert.equal(pure.isDefaultSettings(changed), false, `events.${eventKey}=false`);
     assert.deepEqual(pure.defaultsPatch(changed), { events: { [eventKey]: true } }, `the events patch carries only ${eventKey}`);
   }
-  assert.equal(pure.isDefaultSettings({ ...defaults, mutedSessionIds: ['x'] }), false);
-  assert.deepEqual(pure.defaultsPatch({ ...defaults, mutedSessionIds: ['x'] }), { mutedSessionIds: [] });
+  // Muted sessions are user data: neither isDefaultSettings nor defaultsPatch touches them.
+  assert.equal(pure.isDefaultSettings({ ...defaults, mutedSessionIds: ['x'] }), true);
+  assert.equal(pure.defaultsPatch({ ...defaults, mutedSessionIds: ['x'] }), null);
   // A full mutation collapses every differing field into one minimal patch.
   const everything = {
     ...defaults,
@@ -901,7 +904,7 @@ test('pure: isDefaultSettings / defaultsPatch cover every scalar and event switc
     events: { approval: false, choice: false, input: false, failed: false, completed: false, burst: false },
   };
   const patch = pure.defaultsPatch(everything);
-  assert.equal(Object.keys(patch).length, 11, 'ten scalars/arrays plus the events block');
+  assert.equal(Object.keys(patch).length, 10, 'nine scalars plus the events block; mutedSessionIds is left alone');
   assert.deepEqual(patch.events, { approval: true, choice: true, input: true, failed: true, completed: true, burst: true });
   assert.equal(patch.schemaVersion, undefined, 'schemaVersion is never part of a reset patch');
   assert.equal('schemaVersion' in patch, false);
@@ -947,7 +950,7 @@ test('pure: describeBanners orders permission -> settings-error -> unknown-host 
   assert.ok(all[2].text.includes('A newer DSH host version was detected'));
 });
 
-test('pure: describeDiagnostics always yields the five rows with semantic tones', () => {
+test('pure: describeDiagnostics yields five rows with a menubar block and four without one', () => {
   const pure = mods.pure;
   const base = {
     permission: 'granted', pollPhase: 'connected', role: 'leader', settings: defaultSettings(),
@@ -956,6 +959,10 @@ test('pure: describeDiagnostics always yields the five rows with semantic tones'
   const view = pure.describeDiagnostics({ ...base, menubar: { supported: true, enabled: true, active: true, unreadCount: 1 } }, zh);
   assert.deepEqual(view.rows.map((r) => r.field), ['permission', 'connection', 'role', 'last', 'menubar']);
   assert.deepEqual(view.rows.map((r) => r.tone), ['ok', 'ok', 'neutral', 'neutral', 'ok']);
+  // Without a menubar block (null / undefined) the row is omitted, never a blank dot.
+  for (const menubar of [null, undefined]) {
+    assert.deepEqual(pure.describeDiagnostics({ ...base, menubar }, zh).rows.map((r) => r.field), ['permission', 'connection', 'role', 'last']);
+  }
   const bad = pure.describeDiagnostics({
     ...base,
     permission: 'denied',
@@ -966,14 +973,94 @@ test('pure: describeDiagnostics always yields the five rows with semantic tones'
   assert.deepEqual(bad.rows.map((r) => r.tone), ['error', 'error', 'neutral', 'error', 'neutral']);
   // Tone mapping for the menubar row: unsupported / off / idle are neutral, running is ok.
   for (const [menubar, tone] of [
-    [null, 'neutral'],
-    [undefined, 'neutral'],
     [{ supported: false, enabled: true, active: false, unreadCount: 0 }, 'neutral'],
     [{ supported: true, enabled: false, active: false, unreadCount: 0 }, 'neutral'],
     [{ supported: true, enabled: true, active: false, unreadCount: 0 }, 'neutral'],
     [{ supported: true, enabled: true, active: true, unreadCount: 0 }, 'ok'],
   ]) {
     const row = pure.describeDiagnostics({ ...base, menubar }, zh).rows.find((r) => r.field === 'menubar');
+    assert.ok(row !== undefined, `menubar row present for ${JSON.stringify(menubar)}`);
     assert.equal(row.tone, tone, JSON.stringify(menubar));
   }
+});
+
+test('channels: hasEnabledChannel / allChannelsOff decide the test-button gate', () => {
+  const pure = mods.pure;
+  const desktop = { ...defaultSettings(), enabled: true, menubarEnabled: false };
+  assert.equal(pure.hasEnabledChannel(desktop, null), true, 'desktop popups on is enough');
+  assert.equal(pure.allChannelsOff(desktop, null), false);
+  // Desktop off + menu bar off on a supporting Host: no channel left.
+  const offBoth = { ...defaultSettings(), enabled: false, menubarEnabled: false };
+  assert.equal(pure.hasEnabledChannel(offBoth, { supported: true, enabled: false, active: false, unreadCount: 0 }), false);
+  assert.equal(pure.allChannelsOff(offBoth, { supported: true, enabled: false, active: false, unreadCount: 0 }), true);
+  // Desktop off + menu bar on: the menu bar channel is still alive.
+  const menubarOnly = { ...defaultSettings(), enabled: false, menubarEnabled: true };
+  assert.equal(pure.hasEnabledChannel(menubarOnly, { supported: true, enabled: true, active: true, unreadCount: 0 }), true);
+  // Desktop off + menu bar switch on, but the platform has no menu bar: no channel.
+  assert.equal(pure.hasEnabledChannel(menubarOnly, { supported: false, enabled: true, active: false, unreadCount: 0 }), false);
+  assert.equal(pure.allChannelsOff(menubarOnly, { supported: false, enabled: true, active: false, unreadCount: 0 }), true);
+  // No menubar block (older Host) keeps the menu-bar switch meaningful.
+  assert.equal(pure.hasEnabledChannel(menubarOnly, null), true);
+});
+
+test('ssr: developer panel disables the three test buttons and shows the hint when every channel is off', () => {
+  const offBoth = { ...defaultSettings(), enabled: false, menubarEnabled: false };
+  const html = renderDeveloper(baseState({ settings: offBoth, menubar: { supported: true, enabled: false, active: false, unreadCount: 0 } }));
+  assert.ok(html.includes('data-dsh-notify-test-channels-off=""'), 'the channels-off hint is rendered');
+  assert.ok(html.includes('提醒通道均已关闭，请先开启桌面通知或菜单栏角标。'));
+  for (const kind of ['approval', 'completed', 'failed']) {
+    const button = new RegExp(`<button[^>]*data-dsh-notify-test="${kind}"[^>]*disabled=""`).test(html) || new RegExp(`<button[^>]*disabled=""[^>]*data-dsh-notify-test="${kind}"`).test(html);
+    assert.ok(button, `the ${kind} test button is disabled`);
+  }
+  assert.equal(html.includes('data-dsh-notify-test-menubar-only=""'), false, 'the menu-bar-only hint is not shown when both channels are off');
+  // English copy is wired too.
+  const enHtml = renderToStaticMarkup(createElement(DeveloperPanel, {
+    diagnostics: {
+      permission: 'granted', pollPhase: 'connected', role: 'leader', settings: offBoth,
+      lastNotification: null, lastSuppressed: null, testOutcome: null, settingsError: null, compatHint: null,
+      menubar: { supported: true, enabled: false, active: false, unreadCount: 0 },
+    },
+    testOutcome: null,
+    onTest: () => {},
+    t: en,
+  }));
+  assert.ok(enHtml.includes('All alert channels are off. Turn on desktop notifications or the menu-bar badge first.'));
+});
+
+test('ssr: developer panel keeps test buttons live on the menu-bar-only channel with the hint', () => {
+  const menubarOnly = { ...defaultSettings(), enabled: false, menubarEnabled: true };
+  const html = renderDeveloper(baseState({ settings: menubarOnly, menubar: { supported: true, enabled: true, active: true, unreadCount: 0 } }));
+  assert.ok(html.includes('data-dsh-notify-test-menubar-only=""'), 'the menu-bar-only hint is shown');
+  assert.ok(html.includes('桌面通知已关闭，测试结果只写入菜单栏未读。'));
+  assert.equal(html.includes('data-dsh-notify-test-channels-off=""'), false);
+  for (const kind of ['approval', 'completed', 'failed']) {
+    const disabled = new RegExp(`<button[^>]*data-dsh-notify-test="${kind}"[^>]*disabled=""`).test(html) || new RegExp(`<button[^>]*disabled=""[^>]*data-dsh-notify-test="${kind}"`).test(html);
+    assert.equal(disabled, false, `the ${kind} test button stays enabled`);
+  }
+});
+
+test('ssr: rules card shows a light all-channels-off note while keeping its controls editable', () => {
+  const offBoth = { ...defaultSettings(), enabled: false, menubarEnabled: false };
+  const html = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ settings: offBoth, menubar: { supported: true, enabled: false, active: false, unreadCount: 0 } })),
+  }));
+  assert.ok(html.includes('data-dsh-notify-channels-off=""'), 'the rules card carries the all-channels-off note');
+  assert.ok(html.includes('当前所有提醒通道已关闭，以下规则将在重新开启后生效。'));
+  // The event switches stay editable.
+  for (const view of ['approval', 'question', 'completed', 'failed']) {
+    assert.ok(html.includes(`data-dsh-notify-row="event-${view}"`));
+  }
+  // With one channel on the note is absent.
+  const on = renderToStaticMarkup(createElement(SettingsSection, {
+    runtime: makeRuntime(baseState({ menubar: { supported: true, enabled: true, active: true, unreadCount: 0 } })),
+  }));
+  assert.equal(on.includes('data-dsh-notify-channels-off=""'), false);
+});
+
+test('pure: defaultsPatch preserves mutedSessionIds; restoring defaults never clears them', () => {
+  const pure = mods.pure;
+  const settings = { ...defaultSettings(), enabled: false, menubarShowCount: false, mutedSessionIds: ['sess-a', 'sess-b'] };
+  const patch = pure.defaultsPatch(settings);
+  assert.deepEqual(patch, { enabled: true, menubarShowCount: true });
+  assert.equal('mutedSessionIds' in patch, false, 'muted sessions are user data, not a preference');
 });

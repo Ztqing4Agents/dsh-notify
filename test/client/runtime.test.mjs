@@ -1324,3 +1324,127 @@ test('runtime: handleEvent(focus) goes through the click handler path: window.fo
   assert.equal(focusCalls, 1, 'the click handler called window.focus once');
   runtime_dispose(env);
 });
+
+test('runtime: refreshHealth re-reads /health (menubar + muted titles + pending) without moving the cursor', async () => {
+  const host = makeHost();
+  host.state.menubar = { supported: true, enabled: true, active: true, unreadCount: 1 };
+  host.state.mutedSessionTitles = { 'sess-m': 'First' };
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+    assert.deepEqual(env.runtime.diag.state().menubar, { supported: true, enabled: true, active: true, unreadCount: 1 });
+    assert.deepEqual(env.runtime.diag.state().mutedSessionTitles, { 'sess-m': 'First' });
+    const bootBefore = env.runtime.diag.state().bootId;
+    const seqBefore = env.runtime.diag.state().seq;
+    // The Host changed underneath (e.g. the sidebar muted a session): refreshHealth picks it up.
+    host.state.menubar = { supported: true, enabled: true, active: true, unreadCount: 4 };
+    host.state.mutedSessionTitles = { 'sess-m': 'Renamed', 'sess-n': 'Second' };
+    host.state.pendingCount = 2;
+    let notified = 0;
+    env.runtime.subscribe(() => { notified += 1; });
+    await env.runtime.refreshHealth();
+    const st = env.runtime.diag.state();
+    assert.deepEqual(st.menubar, { supported: true, enabled: true, active: true, unreadCount: 4 });
+    assert.deepEqual(st.mutedSessionTitles, { 'sess-m': 'Renamed', 'sess-n': 'Second' });
+    assert.equal(st.pendingCount, 2);
+    assert.equal(st.bootId, bootBefore, 'the Long-Poll baseline cursor is untouched');
+    assert.equal(st.seq, seqBefore, 'the Long-Poll cursor seq is untouched');
+    assert.ok(notified >= 1, 'subscribers were notified');
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: refreshHealth failure is swallowed into a diagnostic note and never throws', async () => {
+  const host = makeHost();
+  host.state.menubar = { supported: true, enabled: true, active: true, unreadCount: 2 };
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready, 2000, 'ready');
+    host.state.failHealth = true;
+    await env.runtime.refreshHealth();
+    assert.deepEqual(env.runtime.diag.state().menubar, { supported: true, enabled: true, active: true, unreadCount: 2 }, 'a failed refresh keeps the last known state');
+    assert.ok(env.runtime.diag.notes.some((note) => note.startsWith('health-refresh-failed')), 'the failure is recorded as a diagnostic note');
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: updateSettings / triggerTest follow up with refreshHealth', async () => {
+  const host = makeHost();
+  host.state.mutedSessionTitles = { 'sess-a': 'Before' };
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+    host.state.mutedSessionTitles = { 'sess-a': 'After mute' };
+    host.state.menubar = { supported: true, enabled: true, active: true, unreadCount: 1 };
+    const before = host.state.calls.filter((c) => c.url === '/api/dsh-notify/health').length;
+    assert.equal(await env.runtime.updateSettings({ mutedSessionIds: ['sess-a'] }), true);
+    await until(() => env.runtime.diag.state().mutedSessionTitles['sess-a'] === 'After mute', 2000, 'titles refreshed after save');
+    assert.ok(host.state.calls.filter((c) => c.url === '/api/dsh-notify/health').length > before, 'updateSettings triggered a /health read');
+    const afterSettings = host.state.calls.filter((c) => c.url === '/api/dsh-notify/health').length;
+    await env.runtime.triggerTest('approval');
+    await until(() => env.runtime.diag.state().menubar?.unreadCount === 1, 2000, 'menubar refreshed after test');
+    assert.ok(host.state.calls.filter((c) => c.url === '/api/dsh-notify/health').length > afterSettings, 'triggerTest triggered a /health read');
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: a delivered notice clears an older suppression so diagnostics shows the latest event', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+    // 1) suppressed event (completed while the window is focused and not idle)
+    host.pushEvent({ bootId: BOOT_A, seq: 20, pendingCount: 0, events: [makeShow({ seq: 20, notice: 'completed' })] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 20, 2000, 'suppressed event processed');
+    assert.equal(env.runtime.diag.state().lastSuppressed.reason, 'policy-background-active');
+    assert.equal(env.runtime.diag.state().lastNotification, null);
+    // 2) then a delivered notice (approval): it supersedes the suppression.
+    host.pushEvent({ bootId: BOOT_A, seq: 21, pendingCount: 1, events: [makeShow({ seq: 21, notice: 'approval' })] });
+    await until(() => env.spy.state.constructed.length === 1, 2000, 'approval shown');
+    const st = env.runtime.diag.state();
+    assert.notEqual(st.lastNotification, null, 'the delivered notice is recorded');
+    assert.equal(st.lastSuppressed, null, 'the older suppression is cleared');
+    // 3) and a newer suppression clears the delivered notice in turn.
+    host.pushEvent({ bootId: BOOT_A, seq: 22, pendingCount: 0, events: [makeShow({ seq: 22, notice: 'completed' })] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 22, 2000, 'second suppressed event processed');
+    assert.equal(env.runtime.diag.state().lastNotification, null);
+    assert.equal(env.runtime.diag.state().lastSuppressed.seq, 22);
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: a test:true completed notice bypasses the foreground suppression (focused window)', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+    // The window is focused and not idle (fakeDoc(true) / fresh clock): a normal
+    // completed notice is suppressed, but a synthetic test one must still be shown.
+    host.pushEvent({ bootId: BOOT_A, seq: 30, pendingCount: 0, events: [makeShow({ seq: 30, sessionId: 'dsh-notify-test', key: 'dsh-notify-test', tag: 'dsh-notify:dsh-notify-test', notice: 'completed', source: 'test' })] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 30, 2000, 'test event processed');
+    assert.equal(env.spy.state.constructed.length, 1, 'the test completed banner is shown even while the window is focused');
+    assert.equal(env.runtime.diag.state().lastSuppressed, null);
+    assert.equal(env.runtime.diag.state().lastNotification?.key, 'dsh-notify-test');
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: a test:true notice still respects the enabled master switch', async () => {
+  const host = makeHost();
+  host.state.settings = makeSettings({ enabled: false });
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+    host.pushEvent({ bootId: BOOT_A, seq: 31, pendingCount: 0, events: [makeShow({ seq: 31, sessionId: 'dsh-notify-test', key: 'dsh-notify-test', tag: 'dsh-notify:dsh-notify-test', notice: 'completed', source: 'test' })] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 31, 2000, 'test event processed');
+    assert.equal(env.spy.state.constructed.length, 0, 'enabled=false still suppresses the popup');
+    assert.equal(env.runtime.diag.state().lastSuppressed.reason, 'disabled');
+  } finally {
+    runtime_dispose(env);
+  }
+});

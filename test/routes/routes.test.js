@@ -1398,3 +1398,80 @@ describe('routes: deprecated keys and the new menu-bar fields over HTTP', () => 
     }
   });
 });
+
+describe('routes: POST /test writes the menu-bar ledger (plan B)', () => {
+  it('menubarEnabled=true: a test notice lands in unreadLedger with the localized test title', async () => {
+    // On darwin with a mock child the controller writes menubar-view.json, so the localized
+    // test title can be asserted on the real view file; off darwin the ledger count is
+    // asserted through /health (no helper is spawned there).
+    const spawnImpl = () => ({ pid: 1, killed: false, unref() {}, kill() {}, on() { return this; }, once() { return this; } });
+    const h = await startRoutes({ menubar: { spawnImpl, throttleMs: 0 } });
+    try {
+      const before = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(before.menubar.unreadCount, 0);
+      assert.equal(before.menubar.enabled, true);
+      const res = await call(h.base, 'POST', ROUTES.test, { body: { kind: 'approval' } });
+      assert.equal(res.status, 200);
+      const after = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(after.menubar.unreadCount, 1, 'the test notice is recorded as one unread session');
+      if (process.platform === 'darwin') {
+        const { readFile } = await import('node:fs/promises');
+        const { join: joinPath } = await import('node:path');
+        const viewPath = joinPath(h.dshHome, 'dsh-notify', 'menubar-view.json');
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        const view = JSON.parse(await readFile(viewPath, 'utf8'));
+        const row = view.items.find((item) => item.sessionId === 'dsh-notify-test');
+        assert.ok(row !== undefined, 'the view lists the test session');
+        assert.equal(row.title, '测试通知', 'the localized test title comes from the locale');
+        assert.equal(row.kind, 'approval');
+      }
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('menubarEnabled=false: a test notice is not written to the ledger', async () => {
+    const h = await startRoutes();
+    try {
+      await call(h.base, 'POST', ROUTES.settings, { body: { menubarEnabled: false } });
+      await call(h.base, 'POST', ROUTES.test, { body: { kind: 'failed' } });
+      const health = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(health.menubar.unreadCount, 0, 'the menu bar is off so the ledger stays empty');
+      // The desktop popup queue still publishes the test notice.
+      const poll = await call(h.base, 'GET', `${ROUTES.events}?after=${String(health.seq - 1)}&timeout=0`);
+      assert.equal(poll.body.events.some((event) => event.source === 'test'), true);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('withdrawAfterMs cleans the test entry from the ledger when the banner timeout fires', async () => {
+    const h = await startRoutes();
+    try {
+      const fired = await call(h.base, 'POST', ROUTES.test, { body: { kind: 'approval', withdrawAfterMs: 80 } });
+      assert.equal(fired.status, 200);
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 'entered the ledger immediately');
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      const after = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(after.menubar.unreadCount, 0, 'the withdraw timeout clears the test entry');
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('a real notice plus a test notice are separate ledger entries; the timeout only clears the test one', async () => {
+    const h = await startRoutes();
+    try {
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      sessionEvent?.({ id: 'sess-real', header: { id: 'sess-real' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap-real', toolName: 'bash' } });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      await call(h.base, 'POST', ROUTES.test, { body: { kind: 'approval', withdrawAfterMs: 60 } });
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 2);
+      await new Promise((resolve) => setTimeout(resolve, 160));
+      const after = (await call(h.base, 'GET', ROUTES.health)).body;
+      assert.equal(after.menubar.unreadCount, 1, 'only the test entry expires; the real session stays unread');
+    } finally {
+      await h.dispose();
+    }
+  });
+});

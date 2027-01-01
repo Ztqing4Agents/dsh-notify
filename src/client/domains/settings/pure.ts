@@ -186,15 +186,17 @@ export function sameSettingsPatch(settings: Settings, patch: SettingsPatch): boo
   return true;
 }
 
-/** Whether the current settings already equal the schema defaults. */
+/** Whether the current settings already equal the schema defaults (muted sessions aside). */
 export function isDefaultSettings(settings: Settings): boolean {
   return defaultsPatch(settings) === null;
 }
 
 /**
  * Build the minimal patch that restores the schema defaults: only the fields that differ
- * are included (an `events` patch carries just the differing switches). Returns null when
- * the settings already equal the defaults.
+ * are included (an `events` patch carries just the differing switches). The muted-session
+ * list is a user data choice rather than a preference, so it is deliberately left alone
+ * (it has its own "clear all" control). Returns null when no preference differs from the
+ * defaults.
  * @param settings - current settings.
  * @returns the reset patch, or null.
  */
@@ -216,7 +218,6 @@ export function defaultsPatch(settings: Settings): SettingsPatch | null {
   for (const key of scalarKeys) {
     if (settings[key] !== defaults[key]) patch[key] = defaults[key];
   }
-  if (settings.mutedSessionIds.length !== 0) patch.mutedSessionIds = [];
   return Object.keys(patch).length === 0 ? null : patch as SettingsPatch;
 }
 
@@ -350,14 +351,19 @@ export function describeDiagnostics(state: DiagnosticsInput, t: Lookup): Diagnos
   const connection = t(`settings.diag.phase.${state.pollPhase}`);
   const role = t(`settings.diag.role.${state.role}`);
   const menubar = menubarLabel(state.menubar, t);
+  const rows: DiagnosticRow[] = [
+    { field: 'permission', labelKey: 'settings.diag.permission', value: permission, tone: permissionTone(state.permission) },
+    { field: 'connection', labelKey: 'settings.diag.connection', value: connection, tone: connectionTone(state.pollPhase) },
+    { field: 'role', labelKey: 'settings.diag.role', value: role, tone: 'neutral' },
+    { field: 'last', labelKey: 'settings.diag.last', value: last, tone: lastTone },
+  ];
+  // Without a menubar block from /health (older Host or before the first health read) the
+  // row would be a lone neutral dot next to an empty label, so it is omitted entirely.
+  if (state.menubar !== undefined && state.menubar !== null) {
+    rows.push({ field: 'menubar', labelKey: 'settings.diag.menubar', value: menubar, tone: menubarTone(state.menubar) });
+  }
   return {
-    rows: [
-      { field: 'permission', labelKey: 'settings.diag.permission', value: permission, tone: permissionTone(state.permission) },
-      { field: 'connection', labelKey: 'settings.diag.connection', value: connection, tone: connectionTone(state.pollPhase) },
-      { field: 'role', labelKey: 'settings.diag.role', value: role, tone: 'neutral' },
-      { field: 'last', labelKey: 'settings.diag.last', value: last, tone: lastTone },
-      { field: 'menubar', labelKey: 'settings.diag.menubar', value: menubar, tone: menubarTone(state.menubar) },
-    ],
+    rows,
     permission,
     connection,
     role,
@@ -365,6 +371,34 @@ export function describeDiagnostics(state: DiagnosticsInput, t: Lookup): Diagnos
     test,
     menubar,
   };
+}
+
+/* ------------------------------------------------------------------ channels */
+
+/**
+ * Whether the desktop popup channel is on (the settings-page test buttons need at least
+ * one channel; the menu-bar badge counts only when the Host reports it as supported).
+ * @param settings - current settings snapshot.
+ * @param menubar - menubar status from /health, or null.
+ * @returns true when a synthetic test notice should be allowed to run.
+ */
+export function hasEnabledChannel(settings: Settings, menubar: MenubarStatus | null | undefined): boolean {
+  if (settings.enabled) return true;
+  if (!settings.menubarEnabled) return false;
+  // The menu-bar switch is only meaningful where the Host reports a menu bar; a Host
+  // without the block (older Host) or an unsupported platform has no second channel.
+  return menubar !== undefined && menubar !== null ? menubar.supported === true : true;
+}
+
+/**
+ * Whether every alert channel is off: desktop popups are off and the menu-bar badge is
+ * off (or unsupported on this platform). Used by the muted rules-card note.
+ * @param settings - current settings snapshot.
+ * @param menubar - menubar status from /health, or null.
+ * @returns true when no channel can deliver.
+ */
+export function allChannelsOff(settings: Settings, menubar: MenubarStatus | null | undefined): boolean {
+  return !hasEnabledChannel(settings, menubar);
 }
 
 /* ------------------------------------------------------------------ banners */

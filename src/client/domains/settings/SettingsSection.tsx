@@ -106,6 +106,12 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
     if (resetTimer.current !== null) clearTimeout(resetTimer.current);
   }, []);
 
+  // Refresh /health once when the page mounts: a session muted from the sidebar right
+  // click menu must resolve its title here instead of showing a bare truncated id.
+  useEffect(() => {
+    if (runtime !== null) void runtime.refreshHealth?.();
+  }, [runtime]);
+
   const banners = describeBanners(state, t);
   const menubarVisible = showMenubarCard(state.menubar);
   const resetPatch = defaultsPatch(settings);
@@ -124,6 +130,12 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
   const update = (patch: Parameters<SettingsRuntimeView['updateSettings']>[0]): void => {
     if (runtime === null || sameSettingsPatch(settings, patch)) return;
     void runtime.updateSettings(patch);
+  };
+
+  const onDeveloperChange = (next: boolean): void => {
+    setDeveloperOpen(next);
+    // Opening the diagnostics panel re-reads the live menu-bar state and unread count.
+    if (next && runtime !== null) void runtime.refreshHealth?.();
   };
 
   const disarmReset = (): void => {
@@ -168,6 +180,7 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
       {menubarVisible ? <MenubarCard settings={settings} update={update} t={t} idPrefix={baseId} /> : null}
       <RulesCard
         settings={settings}
+        menubar={state.menubar}
         mutedSessionTitles={state.mutedSessionTitles}
         update={update}
         t={t}
@@ -179,11 +192,17 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
           <Switch
             label={t('settings.toolbar.developer')}
             checked={developerOpen}
-            onChange={setDeveloperOpen}
+            onChange={onDeveloperChange}
             describedBy={`${baseId}-developer-hint`}
           />
           <div className="ntf_rowText">
-            <span className="ntf_label">{t('settings.toolbar.developer')}</span>
+            <button
+              type="button"
+              className="ntf_labelButton"
+              onClick={() => onDeveloperChange(!developerOpen)}
+            >
+              {t('settings.toolbar.developer')}
+            </button>
             <span className="ntf_hint" id={`${baseId}-developer-hint`}>{t('settings.toolbar.developer.hint')}</span>
           </div>
         </div>

@@ -531,6 +531,49 @@ describe('menubar: stdout line protocol and actions', () => {
     }
   });
 
+  it('open:<test session> settles the test entry, calls onCleared and raises DSH without a focus event', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-notify-menubar-open-test-'));
+    const timers = fakeTimers();
+    const spawn = spawnSpy();
+    const mem = memoryFs();
+    const ledger = createUnreadLedger({ now: () => timers.now() });
+    const queue = new NoticeQueue({ bootId: 'boot-menubar-open-test' });
+    let clearedCalls = 0;
+    const controller = createMenubarController({
+      dshHome: home,
+      platform: 'darwin',
+      enabled: true,
+      pid: 889,
+      spawnImpl: spawn.spawnImpl,
+      unreadLedger: ledger,
+      queue,
+      onCleared: () => { clearedCalls += 1; },
+      logger: { warn: () => {} },
+      timers: { setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout },
+      fs: mem.fs,
+    });
+    try {
+      controller.start();
+      await controller.flush();
+      ledger.markUnread({ sessionId: 'dsh-notify-test', kind: 'approval', title: 'Test Notification' });
+      ledger.markUnread({ sessionId: 'sess-real', kind: 'completed', title: 'Real' });
+      spawn.children[0].emitStdout(`${JSON.stringify({ action: 'open:dsh-notify-test' })}\n`);
+      await settle();
+      const openCall = spawn.calls.find((call) => call.command === '/usr/bin/open');
+      assert.ok(openCall, 'the DSH window is raised');
+      assert.deepEqual(openCall.args, ['dsh://open']);
+      assert.equal(ledger.get('dsh-notify-test'), undefined, 'the test entry is cleared');
+      assert.equal(ledger.get('sess-real')?.kind, 'completed', 'a real unread session is untouched');
+      // No focus event: the client must never try to open a synthetic session id.
+      const payload = await queue.waitForEvents({ after: 0, timeoutMs: 0 });
+      assert.equal(payload.events.some((event) => event.kind === 'focus'), false);
+      assert.equal(clearedCalls, 1, 'onCleared refreshes the emptied view');
+    } finally {
+      controller.dispose();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('a stdout line {"action":"show-app"} (status button left click) opens dsh://open only', async () => {
     const f = await fixture();
     try {
@@ -858,7 +901,7 @@ describe('menubar: leftClick and showCount options (view builder + controller)',
     // Every i18n field the view builder emits is backed by a non-empty dictionary string.
     for (const language of ['zh', 'en']) {
       const view = buildMenubarView({ count: 2, items: [] }, { privacyMode: false, locale: language, enabled: true, now: () => 1 });
-      for (const key of ['none', 'some', 'many', 'unknownSession', 'item', 'itemAria', 'markAll', 'openApp', 'pause', 'resume', 'pausedSuffix', 'quit']) {
+      for (const key of ['none', 'some', 'many', 'unknownSession', 'item', 'markAll', 'openApp', 'pause', 'resume', 'pausedSuffix']) {
         assert.equal(typeof view.i18n[key], 'string', `${language} i18n.${key}`);
         assert.ok(view.i18n[key].length > 0, `${language} i18n.${key} is non-empty`);
       }

@@ -55,7 +55,8 @@ Host 与 Client 的数据形状：Settings、StreamEvent、NoticeQueue、Session
 - **Host 设置过滤**（合成通知除外）：与 `isNoticeAllowed` 同规则，任一拦截成立即不发布。
 - **高优先级不延迟、不合并**：`HIGH_PRIORITY_KINDS` 立即发布，不参与也不重置突发窗口。
 - **突发合并**（`BURST_WINDOW_MS`，仅 `completed`、非合成且 `events.burst !== false`）：第一条 `completed` 立即以自身 key 发布并开窗；窗口内后续 `completed` 只记入集合；到期集合非空则发布摘要 `show`，否则关闭。`events.burst = false` 时每条直接发布，不开窗。
-- **合成通知**（`/test`）：`input.test === true` 时绕过 Host 过滤与突发合并，`key = sessionId = 'dsh-notify-test'`、`tag = 'dsh-notify:dsh-notify-test'`、`source = 'test'`、`meta = { test: 'true' }`；`withdrawAfterMs` 到期调用 `withdraw('dsh-notify-test', 'test-timeout')`。
+- **合成通知**（`/test`）：`input.test === true` 时绕过 Host 过滤与突发合并，`key = sessionId = 'dsh-notify-test'`、`tag = 'dsh-notify:dsh-notify-test'`、`source = 'test'`、`meta = { test: 'true' }`；`withdrawAfterMs` 到期调用 `withdraw('dsh-notify-test', 'test-timeout')`；
+  当 `menubarEnabled !== false` 时，测试条目也以本地化标题写入未读账本，到期或点击测试项时清理（见 backend-api 的 POST /test 节）。
 - **等待者**：`waitForEvents({ after, timeoutMs, signal })` 已有 `seq > after` 时立即返回；否则挂起到新事件、超时（空 `events`）或 signal 中止（`null`）；`after > currentSeq` 时截断到 `currentSeq`。
 
 ## SessionTracker

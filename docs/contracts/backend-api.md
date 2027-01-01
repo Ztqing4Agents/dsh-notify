@@ -77,6 +77,10 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 - `kind` 必填，取值 `approval` / `completed` / `failed`，否则 `400 E_BAD_REQUEST`；响应字段以 `TestResponse` 为准。
 - `withdrawAfterMs` 可选，整数 `0..TEST_WITHDRAW_MAX_MS`；给出时到期后以 `test-timeout` 原因撤回该通知，未给出时响应中的该字段为 `null`。
 - 响应的 `seq` / `key` / `notice` / `tag` 取自刚发布的 `show` 事件。
+- 真实写入菜单栏账本（方案 B）：`unreadLedger` 已注入且 `settings.menubarEnabled !== false` 时，`/test` 同步 `unreadLedger.markUnread({ sessionId: TEST_SESSION_ID, kind, title })`，
+  `title` 取 `testTitle` 回调的本地化测试标题（`index.js` 注入 `locale/*.json` 的 `menubar.testTitle`），避免菜单栏显示未命名会话；
+  `withdrawAfterMs` 到期撤通知时同步 `clearOnFocus(TEST_SESSION_ID)`。
+  菜单栏 `open:<sessionId>` 对合成测试会话只清账本、`onCleared` 并唤起 DSH，不广播 `focus` 流事件。
 
 ## POST /presence
 
@@ -105,7 +109,7 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 
 ## 生命周期与释放
 
-`createRoutes(deps)` 返回 `{ routes, authorizeHook, isViewingSession, dispose }`。`dispose()` 置位 `disposed`、中止全部挂起的 Long-Poll（`AbortController.abort()`）、清除 `/test` 的 `withdrawAfterMs` 定时器、清空 `presence`；此后的 `/events` 请求立即以基线空事件返回。`RouteDeps` 的可选注入项：`unreadLedger`、`menubar`（状态 getter）、`onSettingsUpdated`（写设置后的同步钩子）。
+`createRoutes(deps)` 返回 `{ routes, authorizeHook, isViewingSession, dispose }`。`dispose()` 置位 `disposed`、中止全部挂起的 Long-Poll（`AbortController.abort()`）、清除 `/test` 的 `withdrawAfterMs` 定时器、清空 `presence`；此后的 `/events` 请求立即以基线空事件返回。`RouteDeps` 的可选注入项：`unreadLedger`、`menubar`（状态 getter）、`onSettingsUpdated`（写设置后的同步钩子）、`resolveSessionTitles`、`testTitle`（`/test` 未读条目的本地化标题）。
 
 `index.js` 在 `ctx.effect` 的清理函数里撤销宿主订阅与路由注册、调用 `runtime.dispose()` 与 `queue.dispose()`（取消突发窗口定时器、以 `null` 结束 waiter），并从 `appliedContexts` 移除 `ctx`，使同一上下文可以重新 `apply`；`apply` 中途注册失败时按相反顺序撤销已注册项后重新抛出。
 

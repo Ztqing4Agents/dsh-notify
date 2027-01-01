@@ -5,7 +5,7 @@
 import type { ReactElement } from 'react';
 import { Button } from '../../host-shell/primitives.ts';
 import type { TestKind } from '../../shared/types.ts';
-import { describeDiagnostics } from './pure.ts';
+import { describeDiagnostics, hasEnabledChannel } from './pure.ts';
 import type { DiagnosticsInput } from './pure.ts';
 import type { SettingsTranslate } from './runtime-view.ts';
 
@@ -47,7 +47,8 @@ export function DeveloperPanel(props: DeveloperPanelProps): ReactElement {
   const statusClass = testOutcome === null
     ? 'ntf_status'
     : testOutcome.ok ? 'ntf_status ntf_statusOk' : 'ntf_status ntf_statusError';
-  const menubarOnly = diagnostics.settings.enabled === false && diagnostics.settings.menubarEnabled;
+  const channelOn = hasEnabledChannel(diagnostics.settings, diagnostics.menubar);
+  const menubarOnly = channelOn && diagnostics.settings.enabled === false;
   return (
     <div className="ntf_devPanel" data-dsh-notify-developer="">
       <div className="ntf_row">
@@ -62,6 +63,7 @@ export function DeveloperPanel(props: DeveloperPanelProps): ReactElement {
             variant="outline"
             size="sm"
             data-dsh-notify-test={trigger.kind}
+            disabled={!channelOn}
             onClick={() => onTest(trigger.kind)}
           >
             {t(trigger.labelKey)}
@@ -72,6 +74,9 @@ export function DeveloperPanel(props: DeveloperPanelProps): ReactElement {
       {menubarOnly ? (
         <span className="ntf_hint" data-dsh-notify-test-menubar-only="">{t('settings.test.menubarOnly')}</span>
       ) : null}
+      {channelOn ? null : (
+        <span className="ntf_hint" data-dsh-notify-test-channels-off="">{t('settings.test.channelsOff')}</span>
+      )}
 
       <dl className="ntf_diag" data-dsh-notify-diag="" aria-live="polite">
         {diag.rows.map((row) => (

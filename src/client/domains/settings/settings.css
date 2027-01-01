@@ -163,11 +163,43 @@
   min-width: 0;
 }
 
-.ntf_eventLabel {
+.ntf_eventLabelButton,
+.ntf_labelButton {
   min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
   color: var(--dsw-alias-label-primary);
+  font: inherit;
   font-size: 13px;
   line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.ntf_labelButton {
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.ntf_eventLabelButton:hover,
+.ntf_labelButton:hover {
+  text-decoration: underline;
+}
+
+.ntf_eventLabelButton:focus-visible,
+.ntf_labelButton:focus-visible {
+  outline: 1px solid var(--dsw-alias-border-l2);
+  outline-offset: 2px;
+}
+
+.ntf_channelNote {
+  margin: 0;
+  padding: 8px 0 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
   overflow-wrap: anywhere;
 }
 

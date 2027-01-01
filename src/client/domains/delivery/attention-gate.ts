@@ -205,6 +205,11 @@ export function decideNotice(
 /**
  * Explain why a notice is suppressed, or return null when it may be delivered.
  *
+ * A synthetic test notice (`facts.test === true`, the settings page's "Test: reply
+ * ready" button) keeps the `enabled` / `kind-off` / mute checks so a disabled switch is
+ * still observable, but skips the foreground-completed policy: the user deliberately
+ * asked to see a banner right now, even though this window is focused and not idle.
+ *
  * @param gate - attention gate.
  * @param settings - current settings snapshot.
  * @param notice - notice kind.
@@ -215,13 +220,14 @@ export function suppressionReason(
   gate: AttentionGate,
   settings: Settings,
   notice: NoticeKind,
-  facts: { sessionId: string; key: string; subagent?: boolean | undefined; currentSessionKey?: string | null | undefined },
+  facts: { sessionId: string; key: string; subagent?: boolean | undefined; currentSessionKey?: string | null | undefined; test?: boolean | undefined },
 ): string | null {
   if (!settings.enabled) return 'disabled';
   if (!settings.events[notice]) return 'kind-off';
   if (settings.mutedSessionIds.includes(facts.sessionId) || settings.mutedSessionIds.includes(facts.key)) return 'muted';
   if (facts.subagent === true && settings.muteSubagents) return 'subagent-muted';
   if (notice !== 'completed') return null;
+  if (facts.test === true) return null;
   if (settings.completedPolicy === 'never') return 'policy-never';
   const idleMs = gate.resolveIdleMs(settings);
   const away = gate.isAway(idleMs);

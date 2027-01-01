@@ -112,16 +112,17 @@
   "menubar.status.many": "{count} 个会话有新消息",
   "menubar.unknownSession": "未命名会话",
   "menubar.item": "{title} · {kind}",
-  "menubar.itemAria": "打开 {title}",
   "menubar.markAll": "全部标记已读",
   "menubar.openApp": "打开 DeepSeek Harness",
   "menubar.pause": "暂停桌面弹窗",
   "menubar.resume": "恢复桌面弹窗",
   "menubar.pausedSuffix": "弹窗已暂停",
-  "menubar.quit": "退出",
   "menubar.kind.approval": "审批请求",
   "menubar.kind.choice": "选择请求",
   "menubar.kind.input": "输入请求",
   "menubar.kind.completed": "回复完成",
-  "menubar.kind.failed": "任务中断"
+  "menubar.kind.failed": "任务中断",
+  "menubar.testTitle": "测试通知",
+  "settings.test.channelsOff": "提醒通道均已关闭，请先开启桌面通知或菜单栏角标。",
+  "settings.rules.allChannelsOff": "当前所有提醒通道已关闭，以下规则将在重新开启后生效。"
 }
