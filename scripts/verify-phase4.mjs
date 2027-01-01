@@ -31,8 +31,9 @@
  *      method:'dsh-url', reason:'spawn-failed'); on win32 it answers
  *      raised:false, method:'none', reason:'not-desktop' and on other platforms
  *      raised:false, method:'renderer', reason:'renderer-only'. A spied
- *      notification onclick calls uiWorkspace.openSession(sessionId) and (with a
- *      Windows-like navigator) POSTs /focus, whose simulated 501 is swallowed silently.
+ *      onclick on the synthetic test notice calls window.focus() only (never
+ *      uiWorkspace.openSession) and (with a Windows-like navigator) POSTs /focus,
+ *      whose simulated 501 is swallowed silently.
  *
  * Isolation: NEVER touches `~/.dsh`. `DSH_HOME` is a fresh temp dir; the host is
  * spawned detached (own process group) and the whole group is killed on teardown;
@@ -828,8 +829,8 @@ try {
     const focusCalls = await pageD.evaluate('window.__focusCalls');
     const notes = await readJson(pageD, 'window.__dshNotify.notes.slice()');
     const exceptions = pageD.exceptions.slice();
-    check('E2', res.body?.ok === true && shown && clicked.ok === true && Array.isArray(calls) && calls.length === 1 && calls[0] === 'dsh-notify-test' && focusCalls >= 1,
-      'spied onclick() calls uiWorkspace.openSession(sessionId) and window.focus() with zero exceptions', `calls=${JSON.stringify(calls)} focusCalls=${String(focusCalls)} clicked=${JSON.stringify(clicked)}`);
+    check('E2', res.body?.ok === true && shown && clicked.ok === true && Array.isArray(calls) && calls.length === 0 && focusCalls >= 1,
+      'spied onclick() on the synthetic test notice calls window.focus() and never uiWorkspace.openSession(sessionId), with zero exceptions', `calls=${JSON.stringify(calls)} focusCalls=${String(focusCalls)} clicked=${JSON.stringify(clicked)}`);
     check('E3', focusRequests >= 1 && notes.includes('focus-request-failed') && exceptions.length === 0,
       'with a Windows-like navigator the click handler POSTs /focus and swallows the simulated 501 silently (diagnostic note only, no uncaught exception)', `focusRequests=${String(focusRequests)} notes=[${notes.join(',')}] exceptions=${JSON.stringify(exceptions)}`);
     await pageD.send('Fetch.disable');

@@ -13,8 +13,8 @@
  *       POST /api/dsh-notify/test returns in < 300 ms with the test event and a
  *       monotonically increasing seq;
  *   P4  proxy header X-Forwarded-For → 403; wrong method → 405; foreign Origin write
- *       → 403; Origin: dsh-app://app write → 200; /focus on macOS → 200 renderer-only
- *       no-op (idempotent); /test for
+ *       → 403; Origin: dsh-app://app write → 200; /focus → 200 idempotent (macOS:
+ *       method dsh-url; other non-Windows: renderer-only); /test for
  *       each kind produces an event; /events short timeout → empty array;
  *       /events?boot=<old>&after=<old> → cold-start baseline (empty events).
  *
@@ -320,15 +320,21 @@ try {
   check('P4.4b', loopbackLocalhost.status === 200, 'Origin http://localhost:<port> write → 200', `status=${String(loopbackLocalhost.status)}`);
   const focus = await call('POST', '/focus', {}, browser);
   const focusAgain = await call('POST', '/focus', {}, browser);
+  // lib/focus.js platform contract: darwin raises through `open dsh://open` (method
+  // 'dsh-url', raised:true with no reason field unless the spawn failed), linux/freebsd
+  // stay renderer-only, and win32 without the Desktop shell answers not-desktop.
+  const focusExpectOk = process.platform === 'win32'
+    ? focus.body?.raised === false && focus.body?.method === 'none' && focus.body?.reason === 'not-desktop'
+    : process.platform === 'darwin'
+      ? focus.body?.method === 'dsh-url' && (focus.body?.raised === true ? focus.body?.reason === undefined : focus.body?.raised === false && focus.body?.reason === 'spawn-failed')
+      : focus.body?.raised === false && focus.body?.method === 'renderer' && focus.body?.reason === 'renderer-only';
   const focusOk = focus.status === 200
     && focus.body?.ok === true
     && focus.body?.platform === process.platform
     && focus.body?.desktop === false
-    && focus.body?.raised === false
-    && focus.body?.method === 'renderer'
-    && focus.body?.reason === 'renderer-only'
+    && focusExpectOk
     && JSON.stringify(focusAgain.body) === JSON.stringify(focus.body);
-  check('P4.5', focusOk, 'POST /focus on macOS → 200 { ok, raised:false, method:renderer, reason:renderer-only } and idempotent', `status=${String(focus.status)} body=${JSON.stringify(focus.body)} again=${JSON.stringify(focusAgain.body)}`);
+  check('P4.5', focusOk, 'POST /focus → 200 idempotent on this platform (macOS: method:dsh-url, raised:true and no reason; Linux: raised:false method:renderer reason:renderer-only; Windows: method:none reason:not-desktop)', `status=${String(focus.status)} body=${JSON.stringify(focus.body)} again=${JSON.stringify(focusAgain.body)}`);
 
   /* ---------------- P4.6 /test each kind + P3 concurrent long-poll wake-up */
   const before = (await call('GET', '/health')).body;

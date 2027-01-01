@@ -15,7 +15,7 @@
  *   H5  zero module-table errors (host output + page console) and no diagnostic notes;
  *   H6  route guards: X-Forwarded-For / CF-Connecting-IP -> 403, DELETE -> 405, bad
  *       Origin write -> 403, dsh-app://app and same-origin writes -> 200, /focus -> 200
- *       renderer-only no-op on non-Windows,
+ *       idempotent (macOS: method dsh-url; other non-Windows: renderer-only),
  *       /events /presence /test /settings reachable and validated;
  *   H7  GET /settings -> schema-1 document with every default field (incl. events.burst);
  *   H8  the client entry was loaded by the host (window.__dshNotify ready) and the
@@ -554,10 +554,16 @@ try {
     check('H6.4', appOrigin.status === 200 && appOrigin.body?.keepOnReturn === true && sameOrigin.status === 200 && sameOrigin.body?.keepOnReturn === false, 'writes from dsh-app://app and the same origin -> 200 and land', `app=${String(appOrigin.status)} same=${String(sameOrigin.status)}`);
     const focus = await raw(port, 'POST', `${ROUTE}/focus`, { headers: o, body: {} });
     const focusAgain = await raw(port, 'POST', `${ROUTE}/focus`, { headers: o, body: {} });
-    const focusOk = process.platform === 'win32'
-      ? focus.status === 200 && focus.body?.ok === true && focus.body?.raised === false && focus.body?.desktop === false && focus.body?.method === 'none' && focus.body?.reason === 'not-desktop'
-      : focus.status === 200 && focus.body?.ok === true && focus.body?.raised === false && focus.body?.desktop === false && focus.body?.method === 'renderer' && focus.body?.reason === 'renderer-only';
-    check('H6.5', focusOk && JSON.stringify(focusAgain.body) === JSON.stringify(focus.body), 'POST /focus -> 200 idempotent no-op (macOS/Linux: raised:false method:renderer reason:renderer-only)', `status=${String(focus.status)} body=${JSON.stringify(focus.body)}`);
+    // lib/focus.js platform contract: darwin raises through `open dsh://open` (method
+    // 'dsh-url', raised:true with no reason field unless the spawn failed), linux/freebsd
+    // stay renderer-only, and win32 without the Desktop shell answers not-desktop.
+    const focusExpectOk = process.platform === 'win32'
+      ? focus.body?.raised === false && focus.body?.method === 'none' && focus.body?.reason === 'not-desktop'
+      : process.platform === 'darwin'
+        ? focus.body?.method === 'dsh-url' && (focus.body?.raised === true ? focus.body?.reason === undefined : focus.body?.raised === false && focus.body?.reason === 'spawn-failed')
+        : focus.body?.raised === false && focus.body?.method === 'renderer' && focus.body?.reason === 'renderer-only';
+    const focusOk = focus.status === 200 && focus.body?.ok === true && focus.body?.desktop === false && focusExpectOk;
+    check('H6.5', focusOk && JSON.stringify(focusAgain.body) === JSON.stringify(focus.body), 'POST /focus -> 200 idempotent (macOS: method:dsh-url, raised:true and no reason; Linux: raised:false method:renderer reason:renderer-only; Windows: method:none reason:not-desktop)', `status=${String(focus.status)} body=${JSON.stringify(focus.body)}`);
     const events = await raw(port, 'GET', `${ROUTE}/events?after=${String(bootSeq)}&boot=${encodeURIComponent(bootId)}&timeout=0`, { headers: o });
     check('H6.6', events.status === 200 && Array.isArray(events.body?.events) && events.body?.bootId === bootId, 'GET /events?after=<seq>&boot=<bootId>&timeout=0 -> 200 empty envelope', `status=${String(events.status)} seq=${String(events.body?.seq)} events=${Array.isArray(events.body?.events) ? events.body.events.length : 'n/a'}`);
     const presence = await raw(port, 'POST', `${ROUTE}/presence`, { headers: o, body: { windowId: 'compat-probe', focused: false, activeSessionId: null } });
@@ -621,10 +627,10 @@ try {
     return { text, body: parsed };
   }
   async function postSettings(page, patch) {
-    const text = await page.evaluate(`fetch(${JSON.stringify(`${ROUTE}/settings`)}, { method: 'POST', headers: { 'content-type': 'application/json' }, body: ${JSON.stringify(JSON.stringify(patch))} }).then((r) => r.text())`);
+    const res = await page.evaluate(`fetch(${JSON.stringify(`${ROUTE}/settings`)}, { method: 'POST', headers: { 'content-type': 'application/json' }, body: ${JSON.stringify(JSON.stringify(patch))} }).then(async (r) => ({ status: r.status, text: await r.text() }))`);
     let parsed = null;
-    try { parsed = JSON.parse(text); } catch { parsed = null; }
-    return { text, body: parsed };
+    try { parsed = JSON.parse(res.text); } catch { parsed = null; }
+    return { status: res.status, text: res.text, body: parsed };
   }
 
   /* ---------------- N1 icon red line */
@@ -634,12 +640,12 @@ try {
     const shown = await page1.waitFor(`window.__notifySpy.constructed >= ${before + 1}`, { timeoutMs: 5000 });
     const inst = await lastInstance(page1);
     const titleIsLocalized = inst !== null && (
-      inst.title === '审批请求 · 未命名会话' || inst.title === 'Approval requested · Untitled session'
+      inst.title === '审批请求 · 测试通知' || inst.title === 'Approval requested · Test Notification'
     );
     check('N1.1', res.body?.ok === true && shown && inst !== null, 'POST /test {kind:"approval"} reaches the leader and constructs one Notification', `seq=${String(res.body?.seq)} title=${JSON.stringify(inst?.title)}`);
     check('N1.2', inst !== null && inst.iconIn === false && inst.options.icon === undefined, 'options.icon === undefined and no "icon" key exists on the options object', `keys=[${inst?.keys.join(',')}] iconIn=${String(inst?.iconIn)}`);
     check('N1.3', inst !== null && JSON.stringify([...inst.keys].sort()) === JSON.stringify(['body', 'renotify', 'silent', 'tag']), 'options keys are exactly body, renotify, silent, tag', `keys=[${inst?.keys.join(',')}] renotify=${String(inst?.options?.renotify)}`);
-    check('N1.4', titleIsLocalized && inst.options.tag === 'dsh-notify:dsh-notify-test' && inst.options.silent === false && inst.hasOnclick === true, 'title is localized (kind + untitled session fallback), tag matches the Host, silent is always false', `title=${JSON.stringify(inst?.title)} tag=${String(inst?.options?.tag)} silent=${String(inst?.options?.silent)}`);
+    check('N1.4', titleIsLocalized && inst.options.tag === 'dsh-notify:dsh-notify-test' && inst.options.silent === false && inst.hasOnclick === true, 'title is localized with the synthetic test title (kind · 测试通知), tag matches the Host, silent is always false', `title=${JSON.stringify(inst?.title)} tag=${String(inst?.options?.tag)} silent=${String(inst?.options?.silent)}`);
     const st = await stateOf(page1);
     check('N1.5', JSON.stringify(st.activeKeys) === JSON.stringify(['dsh-notify-test']) && st.showCount === 1 && st.lastEventSeq === res.body?.seq, 'runtime tracks the active notice and the consumed sequence', `active=${JSON.stringify(st.activeKeys)} showCount=${String(st.showCount)} lastEventSeq=${String(st.lastEventSeq)}`);
     check('H8.2', inst !== null && inst.iconIn === false && inst.options.icon === undefined && st.lastNotification !== null, 'the host-loaded client bundle constructs Notification without an icon key (merged with N1.2) and records the delivery', `iconIn=${String(inst?.iconIn)} lastNotification=${st.lastNotification === null ? 'null' : 'present'}`);
@@ -657,7 +663,7 @@ try {
     // The deprecated sound keys are stripped: an old client patch is accepted, no key comes back.
     const legacy = await postSettings(page1, { soundMode: 'off', badgeEnabled: false });
     const afterLegacy = await stateOf(page1);
-    check('N2.3', legacy.body?.ok === true && !('soundMode' in (legacy.body ?? {})) && !('badgeEnabled' in (legacy.body ?? {})) && afterLegacy.settings.enabled === true, 'deprecated keys (soundMode / badgeEnabled) are stripped silently on POST /settings', `status=${String(legacy.body?.ok)} keys=[${Object.keys(legacy.body ?? {}).join(',')}]`);
+    check('N2.3', legacy.status === 200 && legacy.body?.schemaVersion === 1 && legacy.body?.enabled === true && !('soundMode' in (legacy.body ?? {})) && !('badgeEnabled' in (legacy.body ?? {})) && afterLegacy.settings.enabled === true, 'POST /settings answers 200 with the normalized settings object (schemaVersion 1); deprecated keys (soundMode / badgeEnabled) are stripped silently', `status=${String(legacy.status)} schemaVersion=${String(legacy.body?.schemaVersion)} keys=[${Object.keys(legacy.body ?? {}).join(',')}]`);
   }
 
   /* ---------------- N3 auto withdraw */
@@ -710,7 +716,7 @@ try {
     const clicked = await readJson(page1, `(() => { const n = window.__notifySpy.instances[${inst.id}]; try { n.onclick(); return { ok: true }; } catch (e) { return { ok: false, error: String(e) }; } })()`);
     const calls = await readJson(page1, 'window.__openSessionCalls');
     const focusCalls = await page1.evaluate('window.__focusCalls');
-    check('N4.1', clicked.ok === true && Array.isArray(calls) && calls.length === 1 && calls[0] === 'dsh-notify-test', 'spied n.onclick() calls ctx.uiWorkspace.openSession(sessionId) with the notice session id', `calls=${JSON.stringify(calls)}`);
+    check('N4.1', clicked.ok === true && Array.isArray(calls) && calls.length === 0 && focusCalls >= 1, 'spied n.onclick() on the synthetic test notice calls window.focus() and never ctx.uiWorkspace.openSession(sessionId)', `calls=${JSON.stringify(calls)} focusCalls=${String(focusCalls)}`);
     check('N4.2', focusCalls >= 1, 'the click also calls window.focus() to bring the window forward', `focusCalls=${String(focusCalls)}`);
     await page1.evaluate('(() => { try { window.__dshNotify.ctx.uiWorkspace.openSession = window.__openSessionOriginal; } catch (e) {} })()');
     await raw(port, 'POST', `${ROUTE}/presence`, { body: { windowId: 'compat-cleanup', focused: true, activeSessionId: 'dsh-notify-test' }, headers: { origin } });
@@ -771,7 +777,7 @@ try {
     const resIdle = await trigger(page2, { kind: 'completed' });
     const shownIdle = await page2.waitFor(`window.__notifySpy.constructed >= ${beforeIdle + 1}`, { timeoutMs: 5000 });
     const instIdle = await lastInstance(page2);
-    const isCompletedTitle = instIdle !== null && (instIdle.title === '回复完成 · 未命名会话' || instIdle.title === 'Reply ready · Untitled session');
+    const isCompletedTitle = instIdle !== null && (instIdle.title === '回复完成 · 测试通知' || instIdle.title === 'Reply ready · Test Notification');
     check('N6.4', resIdle.body?.ok === true && shownIdle && isCompletedTitle && instIdle.options.silent === false, 'a completed event after 1.2 s of idle in the foreground IS shown as a notification', `seq=${String(resIdle.body?.seq)} title=${JSON.stringify(instIdle?.title)} silent=${String(instIdle?.options?.silent)} newInstances=${String((await page2.evaluate('window.__notifySpy.constructed')) - beforeIdle)}`);
 
     await page2.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', text: 'a', windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65 });
@@ -787,8 +793,8 @@ try {
     const consumed = await page2.waitFor(`window.__dshNotify.state().lastEventSeq >= ${seqActive}`, { timeoutMs: 5000 });
     await sleep(200);
     const afterActive = await readJson(page2, `(() => { const s = window.__dshNotify.state(); return { constructed: window.__notifySpy.constructed, showCount: s.showCount, lastSuppressed: s.lastSuppressed }; })()`);
-    check('N6.6', consumed && afterActive.constructed === beforeActive && afterActive.showCount === showCountBefore, 'immediately after the keydown the next completed event is suppressed: no new Notification', `seq=${String(seqActive)} constructed ${String(beforeActive)} -> ${String(afterActive.constructed)}`);
-    check('N6.7', afterActive.lastSuppressed !== null && afterActive.lastSuppressed.seq === seqActive && afterActive.lastSuppressed.notice === 'completed' && afterActive.lastSuppressed.reason === 'policy-background-active', 'the suppression is recorded with the exact reason (policy-background-active)', `suppressed=${JSON.stringify(afterActive.lastSuppressed)}`);
+    check('N6.6', consumed && afterActive.constructed === beforeActive + 1 && afterActive.showCount === showCountBefore + 1, 'a synthetic test notice bypasses the foreground completed policy: the completed test event right after the keydown is still shown (one new Notification, showCount + 1)', `seq=${String(seqActive)} constructed ${String(beforeActive)} -> ${String(afterActive.constructed)} showCount ${String(showCountBefore)} -> ${String(afterActive.showCount)}`);
+    check('N6.7', afterActive.lastSuppressed === null || afterActive.lastSuppressed.seq !== seqActive, 'no suppression is recorded for the test event (lastSuppressed is null or from an earlier seq)', `suppressed=${JSON.stringify(afterActive.lastSuppressed)}`);
     await page2.evaluate('window.__dshNotify.setTestIdleMs(null)');
   }
 
