@@ -481,4 +481,34 @@ test('settings page: flipping the desktop and menu-bar switches collapses and ex
   }
 });
 
+test('settings page: the primary rows keep their label tier in the mounted DOM', async () => {
+  const runtime = makeRuntime(baseState());
+  const container = dom.document.createElement('div');
+  dom.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => { root.render(React.createElement(SettingsSection, { runtime })); });
+    const row = (value) => findElement(container, (node) => node.getAttribute('data-dsh-notify-row') === value);
+    for (const value of ['enabled', 'menubarEnabled', 'developer']) {
+      const rowEl = row(value);
+      assert.ok(rowEl, `row ${value} is mounted`);
+      assert.equal(rowEl.getAttribute('class'), 'ntf_row ntf_rowPrimary', `row ${value} is a primary row`);
+      const label = findElement(rowEl, (node) => node.getAttribute('class') === 'ntf_label ntf_labelPrimary');
+      assert.ok(label, `row ${value} label carries the primary tier`);
+    }
+    for (const value of ['idleAwayMinutes', 'menubarLeftClick', 'menubarShowCount']) {
+      const rowEl = row(value);
+      assert.ok(rowEl, `sub-row ${value} is mounted`);
+      assert.equal(rowEl.getAttribute('class'), 'ntf_row', `sub-row ${value} stays a regular row`);
+      assert.equal(
+        findElement(rowEl, (node) => (node.getAttribute('class') || '').includes('ntf_labelPrimary')),
+        null,
+        `sub-row ${value} label is not primary`,
+      );
+    }
+  } finally {
+    if (container.parentNode) container.parentNode.removeChild(container);
+  }
+});
+
 test.after(() => { dom.uninstall(); });

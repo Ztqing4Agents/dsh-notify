@@ -145,7 +145,25 @@ test('css contract: every class is ntf_*, no colour literal, no !important, ever
   assert.ok(/color:\s*var\(--dsw-alias-label-primary\)/.test(active[1]));
   assert.ok(/background:\s*var\(--dsw-alias-bg-base\)/.test(active[1]));
   assert.ok(!/\.ntf_title\b/.test(settingsCss), 'no heavyweight top heading in the inline layout');
-  assert.ok(/\.ntf_cardTitle\s*\{[^}]*font-weight: 600/.test(settingsCss), 'card titles are 13px / 600');
+  assert.ok(/\.ntf_cardTitle\s*\{[^}]*font-weight: 600/.test(settingsCss), 'card titles are 14px / 600');
+  // Typographic hierarchy: card title and card-level primary label share the 14px / 600
+  // tier, sub-option labels sit at 13px / 400, and primary rows get the roomier padding.
+  const cssRule = (selector) => {
+    const match = new RegExp(`${selector.replace(/\./g, '\\.')}\\s*\\{([^}]*)\\}`).exec(settingsCss);
+    assert.ok(match !== null, `settings.css declares ${selector}`);
+    return match[1];
+  };
+  for (const selector of ['.ntf_cardTitle', '.ntf_labelPrimary']) {
+    const body = cssRule(selector);
+    assert.ok(/font-size:\s*14px/.test(body), `${selector} is 14px`);
+    assert.ok(/line-height:\s*22px/.test(body), `${selector} line height is 22px`);
+    assert.ok(/font-weight:\s*600/.test(body), `${selector} is 600`);
+  }
+  const labelBody = cssRule('.ntf_label');
+  assert.ok(/font-size:\s*13px/.test(labelBody), '.ntf_label is 13px');
+  assert.ok(/line-height:\s*20px/.test(labelBody), '.ntf_label line height is 20px');
+  assert.ok(/font-weight:\s*400/.test(labelBody), '.ntf_label is 400');
+  assert.ok(/padding:\s*10px 0/.test(cssRule('.ntf_rowPrimary')), '.ntf_rowPrimary pads 10px 0');
   // The CSS block is inlined into the bundle as text.
   assert.ok(bundle.includes('.ntf_active'));
   assert.ok(bundle.includes('data-dsh-notify-settings'));

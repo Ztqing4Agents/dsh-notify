@@ -12,7 +12,7 @@
 
 ## 分层与组合根
 
-`src/client/app/index.tsx` 是浏览器入口（`client.js` 以包名注册到 `window.__ModuleLoader__`）。`apply(ctx)` 每次页面加载执行一次：`createAppRuntime({ ctx })` 建运行时，`injectStyles()` 注入样式，`registerSeats()` 注册两个槽位；`ctx.effect` 清理时释放槽位、移除样式并 `runtime.dispose()`。
+`src/client/app/index.tsx` 是浏览器入口（`client.js` 以包名注册到 `window.__ModuleLoader__`）。`apply(ctx)` 每次页面加载执行一次、返回 `void`：`createAppRuntime({ ctx })` 建运行时，`injectStyles()` 注入样式，`registerSeats()` 注册两个槽位；`ctx.effect` 清理时释放槽位、移除样式并 `runtime.dispose()`。
 
 `createAppRuntime(options)` 组装 API 客户端、投递与传输子系统：启动读 `GET /health`（采纳 `bootId`、`seq`、`pendingCount`、`hostVersion`、`supportedHosts`、`mutedSessionTitles` 基线）与 `GET /settings`，再 `ready = true` 并 `leader.start()`；`dispose()` 幂等，中止 Long-Poll、释放 leader 锁、退订监听、关闭通知并移除诊断全局。
 
@@ -55,7 +55,7 @@
 **入口与槽位**：插件 → `@ztqing4agents/dsh-notify` → 设置。只挂 `plugins.bundle.config`（`key` 同包名）；状态只保存在 `$DSH_HOME/dsh-notify/settings.json`，经 `POST /api/dsh-notify/settings` 写入。组件适配 `PluginConfigViewProps`（`view: 'summary' | 'page'`、忽略 `form`）：`summary` 输出一行紧凑状态摘要，`page` 渲染完整设置页。
 
 **完整设置页**无自身业务状态：读运行时快照、写经 `runtime.updateSettings(patch)`、测试经 `runtime.triggerTest(kind)`；挂载、展开开发者面板、写设置或测试成功后调用 `runtime.refreshHealth()` 刷新 `/health`（`mutedSessionTitles` 与诊断栏 `menubar`），开发者面板展开期间页面 `focus` / `visibilitychange`（visible）也刷新。组件拆为 `DesktopNotifyCard` / `MenubarCard` / `RulesCard` / `DeveloperPanel`；
-体例对齐宿主「包含的组件」卡片规范——纯 `--dsw-*` token、`1px solid var(--dsw-alias-border-l2)` 边框、`10px` 圆角、`4px 16px` 内边距、标题 13px/600，不用页签，一屏见全部核心配置。
+体例对齐宿主「包含的组件」卡片规范——纯 `--dsw-*` token、`1px solid var(--dsw-alias-border-l2)` 边框、`10px` 圆角、`4px 16px` 内边距、标题 14px/600、子项 13px/400，不用页签，一屏见全部配置。
 顶部异常提示横幅只在 `Notification.permission === 'denied'`、`compatHint === 'unknown-host'`、`settingsError`（保存失败）时渲染，健康时零占位。
 
 - **桌面通知卡片**（首行开关即卡片头）：`桌面通知` Switch → `enabled`；仅 `enabled === true` 时展开 `前台闲置后提醒` SegmentedControl → `idleAwayMinutes`（关闭 0 / 1 / 3 / 5 分钟四档），`false` 直接收起；副文案按 `menubarVisible` 取 `settings.enabled.hint` 或 `settings.enabled.hintNoMenubar`。

@@ -96,12 +96,15 @@ function registerSeats(ctx: HostCtxLike): Disposer[] {
 /**
  * Mount the delivery runtime, the plugin stylesheet and the native UI seats. Never
  * throws: a failure to start one subsystem is recorded in the runtime diagnostics and
- * degrades quietly.
+ * degrades quietly. Returns nothing: Cordis validates the value returned by `apply`, and a
+ * plain object is rejected with `TypeError: Invalid effect`, which rolls back the whole
+ * client scope (the settings seat included). The runtime stays reachable through
+ * `runtimeHolder.current` and `window.__dshNotify`.
  *
  * @param ctx - host client plugin context.
- * @returns the runtime handle (also exposed as `window.__dshNotify`).
+ * @returns {void}
  */
-export function apply(ctx: HostCtxLike): AppRuntime {
+export function apply(ctx: HostCtxLike): void {
   const runtime = createAppRuntime({ ctx });
   activeRuntime = runtime;
   runtimeHolder.current = runtime;
@@ -131,5 +134,4 @@ export function apply(ctx: HostCtxLike): AppRuntime {
   } catch {
     // A context without effect support still keeps the runtime alive for the page.
   }
-  return runtime;
 }

@@ -27,6 +27,7 @@ export function MenubarCard(props: SettingsCardProps): ReactElement {
     <SettingsCardShell card="menubar" titleId={labelId}>
       <SettingsRow
         row="menubarEnabled"
+        primary
         labelId={labelId}
         hintId={`${idPrefix}-menubar-hint`}
         label={t('settings.menubar.label')}

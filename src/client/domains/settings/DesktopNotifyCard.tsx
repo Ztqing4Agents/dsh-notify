@@ -30,6 +30,7 @@ export function DesktopNotifyCard(props: DesktopNotifyCardProps): ReactElement {
     <SettingsCardShell card="desktop" titleId={labelId}>
       <SettingsRow
         row="enabled"
+        primary
         labelId={labelId}
         hintId={`${idPrefix}-enabled-hint`}
         label={t('settings.enabled.label')}

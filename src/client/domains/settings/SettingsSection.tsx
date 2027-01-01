@@ -238,6 +238,7 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
         <div className="ntf_cardBody">
           <SettingsRow
             row="developer"
+            primary
             labelId={`${baseId}-developer`}
             hintId={`${baseId}-developer-hint`}
             label={t('settings.toolbar.developer')}

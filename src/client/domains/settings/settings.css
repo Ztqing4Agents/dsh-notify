@@ -74,8 +74,8 @@
   margin: 0;
   padding: 10px 0 6px;
   color: var(--dsw-alias-label-primary);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: 14px;
+  line-height: 22px;
   font-weight: 600;
 }
 
@@ -92,6 +92,12 @@
   gap: 12px;
   min-width: 0;
   padding: 8px 0;
+}
+
+/* The primary entry of a card (the head switch of an expanding card, the developer
+ * switch): same 14px / 600 tier as a card title, with roomier vertical padding. */
+.ntf_rowPrimary {
+  padding: 10px 0;
 }
 
 /* A hairline between consecutive blocks of one card. The event grid stays joined to its
@@ -111,9 +117,17 @@
 .ntf_label {
   min-width: 0;
   color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+/* Card-level entry label: one tier above the regular sub-option label. */
+.ntf_labelPrimary {
   font-size: 14px;
   line-height: 22px;
-  overflow-wrap: anywhere;
+  font-weight: 600;
 }
 
 .ntf_hint {

@@ -65,7 +65,7 @@ function baseState(patch = {}) {
   };
 }
 
-const mods = await loadClientModules(['section', 'menuItem', 'pure', 'entry', 'developer', 'desktopCard', 'menubarCard', 'rulesCard']);
+const mods = await loadClientModules(['section', 'menuItem', 'pure', 'entry', 'runtime', 'developer', 'desktopCard', 'menubarCard', 'rulesCard']);
 const { SettingsSection, SettingsConfigView, SettingsSummaryView } = mods.section;
 const { SessionMenuMuteItem } = mods.menuItem;
 const { DeveloperPanel } = mods.developer;
@@ -569,7 +569,9 @@ test('entry: apply registers plugins.bundle.config and the session menu item, wi
     },
     effect(callback) { cleanups.push(callback()); },
   };
-  const runtime = apply(ctx);
+  assert.equal(apply(ctx), undefined, 'client apply() must return undefined so Cordis never throws Invalid effect');
+  const runtime = mods.runtime.runtimeHolder.current;
+  assert.ok(runtime !== null && runtime !== undefined, 'apply() exposes the runtime through runtimeHolder.current');
   try {
     const names = registrations.map((r) => r.registration.name).sort();
     assert.deepEqual(names, ['plugins.bundle.config', 'sidebar.workspaces.session.menu.item']);
@@ -592,6 +594,7 @@ test('entry: apply registers plugins.bundle.config and the session menu item, wi
     runtime.dispose();
   }
   assert.equal(registrations.length, 0, 'effect cleanup disposes every seat registration');
+  assert.equal(mods.runtime.runtimeHolder.current, null, 'effect cleanup clears the runtime holder');
 });
 
 /* ------------------------------------------------------------------ QA: new page coverage */
@@ -616,12 +619,53 @@ test('ssr: the three setting cards render in desktop -> menubar -> rules order, 
   for (const card of ['desktop', 'menubar']) {
     const match = new RegExp(`<section[^>]*data-dsh-notify-card="${card}"[^>]*aria-labelledby="([^"]+)"`).exec(html);
     assert.ok(match, `card ${card} has aria-labelledby`);
-    assert.ok(html.includes(`<span class="ntf_label" id="${match[1]}"`), `card ${card} label id matches its head row`);
+    assert.ok(html.includes(`<span class="ntf_label ntf_labelPrimary" id="${match[1]}"`), `card ${card} label id matches its head row`);
   }
   // The developer card is labelled by its own row label.
   const dev = /<section[^>]*data-dsh-notify-card="developer"[^>]*aria-labelledby="([^"]+)"/.exec(html);
   assert.ok(dev, 'the developer card has aria-labelledby');
   assert.ok(html.includes(`id="${dev[1]}"`), 'the developer card label id exists');
+});
+
+test('ssr: primary rows carry ntf_rowPrimary / ntf_labelPrimary while sub-rows keep the regular classes', () => {
+  const html = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState()) }));
+  /**
+   * Slice one row's markup and read its container and label class lists.
+   * @param row - data-dsh-notify-row value.
+   * @returns the row container classes and its label span classes.
+   */
+  function rowClasses(row) {
+    const at = html.indexOf(`data-dsh-notify-row="${row}"`);
+    assert.ok(at >= 0, `row ${row} renders`);
+    const start = html.lastIndexOf('<div ', at);
+    const next = html.indexOf('data-dsh-notify-row=', at + 1);
+    const block = html.slice(start, next < 0 ? html.length : next);
+    const container = /^<div class="([^"]*)"/.exec(block);
+    assert.ok(container !== null, `row ${row} has a class attribute`);
+    const label = /<span class="([^"]*)" id="[^"]*"/.exec(block);
+    assert.ok(label !== null, `row ${row} has a label span`);
+    return { container: container[1].split(' '), label: label[1].split(' ') };
+  }
+
+  // The three card-level entries (the two head switches and the developer switch) sit one
+  // tier above the sub-options: 14px / 600 label and roomier row padding.
+  for (const row of ['enabled', 'menubarEnabled', 'developer']) {
+    const classes = rowClasses(row);
+    assert.ok(classes.container.includes('ntf_row'), `row ${row} keeps ntf_row`);
+    assert.ok(classes.container.includes('ntf_rowPrimary'), `row ${row} is a primary row`);
+    assert.ok(classes.label.includes('ntf_label'), `row ${row} label keeps ntf_label`);
+    assert.ok(classes.label.includes('ntf_labelPrimary'), `row ${row} label is a primary label`);
+  }
+  // Sub-options stay at the regular tier.
+  for (const row of ['idleAwayMinutes', 'menubarLeftClick', 'menubarShowCount']) {
+    const classes = rowClasses(row);
+    assert.ok(classes.container.includes('ntf_row'), `sub-row ${row} keeps ntf_row`);
+    assert.equal(classes.container.includes('ntf_rowPrimary'), false, `sub-row ${row} is not a primary row`);
+    assert.ok(classes.label.includes('ntf_label'), `sub-row ${row} label keeps ntf_label`);
+    assert.equal(classes.label.includes('ntf_labelPrimary'), false, `sub-row ${row} label is not a primary label`);
+  }
+  // The alert-rules card keeps its own h3 title tier.
+  assert.ok(html.includes('<h3 class="ntf_cardTitle"'), 'the rules card h3 keeps ntf_cardTitle');
 });
 
 test('ssr: a supporting Host (menubar.supported=true) renders the menu-bar card between desktop and rules', () => {
@@ -928,7 +972,7 @@ test('ssr: the desktop card is headed by its switch row, keeps its card id, and 
   assert.equal(onCard.includes('ntf_cardTitle'), false, 'no duplicate card title in the desktop card');
   const onLabel = desktopLabelledBy(on);
   assert.ok(onLabel !== undefined, 'the desktop card carries aria-labelledby');
-  assert.ok(onCard.includes(`<span class="ntf_label" id="${onLabel}">桌面通知</span>`), 'aria-labelledby hits the first-row label span');
+  assert.ok(onCard.includes(`<span class="ntf_label ntf_labelPrimary" id="${onLabel}">桌面通知</span>`), 'aria-labelledby hits the first-row label span');
   assert.ok(onCard.includes('data-dsh-notify-row="enabled"'), 'the master switch row is the card head');
   assert.ok(onCard.includes('data-dsh-notify-row="idleAwayMinutes"'), 'enabled=true expands the idle row');
   assert.ok(onCard.indexOf('data-dsh-notify-row="enabled"') < onCard.indexOf('data-dsh-notify-row="idleAwayMinutes"'), 'the switch row comes first');
@@ -962,7 +1006,7 @@ test('ssr: the menu-bar card is headed by its switch row, keeps its card id, and
   assert.equal(onCard.includes('ntf_cardTitle'), false, 'no duplicate card title in the menu-bar card');
   const onLabel = menubarLabelledBy(on);
   assert.ok(onLabel !== undefined, 'the menu-bar card carries aria-labelledby');
-  assert.ok(onCard.includes(`<span class="ntf_label" id="${onLabel}">macOS 菜单栏</span>`), 'aria-labelledby hits the first-row label span');
+  assert.ok(onCard.includes(`<span class="ntf_label ntf_labelPrimary" id="${onLabel}">macOS 菜单栏</span>`), 'aria-labelledby hits the first-row label span');
   assert.ok(onCard.includes('data-dsh-notify-row="menubarEnabled"'), 'the badge switch row is the card head');
   assert.ok(onCard.includes('data-dsh-notify-row="menubarLeftClick"'), 'menubarEnabled=true expands the left-click row');
   assert.ok(onCard.includes('data-dsh-notify-row="menubarShowCount"'), 'menubarEnabled=true expands the show-count row');

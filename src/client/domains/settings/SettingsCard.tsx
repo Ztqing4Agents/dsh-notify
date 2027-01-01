@@ -56,6 +56,8 @@ export interface SettingsRowProps {
   hintId?: string | undefined;
   /** Localized label. */
   label: string;
+  /** Marks the row as its card's primary entry (14px / 600 label, roomier row padding). */
+  primary?: boolean | undefined;
   /** Optional localized hint. */
   hint?: string | undefined;
   /** Control on the right. */
@@ -69,10 +71,11 @@ export interface SettingsRowProps {
  * @returns the row element.
  */
 export function SettingsRow(props: SettingsRowProps): ReactElement {
+  const primary = props.primary === true;
   return (
-    <div className="ntf_row" data-dsh-notify-row={props.row}>
+    <div className={primary ? 'ntf_row ntf_rowPrimary' : 'ntf_row'} data-dsh-notify-row={props.row}>
       <div className="ntf_rowText">
-        <span className="ntf_label" id={props.labelId}>{props.label}</span>
+        <span className={primary ? 'ntf_label ntf_labelPrimary' : 'ntf_label'} id={props.labelId}>{props.label}</span>
         {props.hint === undefined ? null : <span className="ntf_hint" id={props.hintId}>{props.hint}</span>}
       </div>
       <div className="ntf_control">{props.children}</div>

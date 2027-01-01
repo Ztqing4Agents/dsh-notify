@@ -29,6 +29,7 @@ const SOURCES = {
   runtimeView: 'domains/settings/runtime-view.ts',
   styles: 'host-shell/styles.ts',
   entry: 'app/index.tsx',
+  runtime: 'app/runtime.ts',
   validate: 'shared/validate.ts',
   i18n: 'shared/i18n.ts',
 };
