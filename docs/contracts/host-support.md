@@ -8,15 +8,15 @@
 
 ## 范围
 
-支持区间与已验证宿主、`0.4.0-rc.1` 基线要点、漂移分级（L1 / L2 / L3）、版本与发布门禁、真机验收面、不支持的平台与兜底。宿主接口见 [backend-api.md](backend-api.md)，客户端依赖见 [client.md](client.md)。
+支持区间与已验证宿主、`0.4.1-alpha.2` 基线要点、漂移分级（L1 / L2 / L3）、版本与发布门禁、真机验收面、不支持的平台与兜底。宿主接口见 [backend-api.md](backend-api.md)，客户端依赖见 [client.md](client.md)。
 
 ## 支持区间与已验证宿主
 
 - `engines.dsh` 为 `>=0.4.0-0 <0.5.0-0`，与 `scripts/hosts.mjs` 的 `peerRange` 逐字一致（`check:hosts` 与 `check:version` 双重校验）。下界写成 `0.4.0-0`：semver 只有比较器带预发布标签才接纳预发布版，`>=0.4.0` 会排除 `0.4.0-rc.1`。
-- `supportedHosts` 定义在 `lib/shared/constants.js` 的 `SUPPORTED_HOSTS`（当前仅 `0.4.0-rc.1`）；`scripts/hosts.mjs` 再导出同一数组，`/health` 以 `supportedHosts` 上报，`check:hosts` 校验其升序且落在 `peerRange` 内。
-- `developmentHost` 为 `0.4.0-rc.1`（本机 `app.asar` 内版本），必须登记在 `supportedHosts` 中。
+- `supportedHosts` 定义在 `lib/shared/constants.js` 的 `SUPPORTED_HOSTS`（当前为 `0.4.0-rc.1` 与 `0.4.1-alpha.2`）；`scripts/hosts.mjs` 再导出同一数组，`/health` 以 `supportedHosts` 上报，`check:hosts` 校验其升序且落在 `peerRange` 内。
+- `developmentHost` 为 `0.4.1-alpha.2`（本机 `app.asar` 内版本），必须登记在 `supportedHosts` 中。
 
-## 宿主基线要点（0.4.0-rc.1）
+## 宿主基线要点（0.4.1-alpha.2）
 
 基线 `docs/reference/host-baseline.json` 由 `scripts/asar-read.mjs` 从本机 `app.asar`（`DSH_APP_ASAR` 可覆盖）确定性提取，含宿主版本、槽位、事件、`sessionQuery`、客户端上下文与主题 token；实测见 [host-baseline-notes.md](../reference/host-baseline-notes.md)。
 
@@ -76,11 +76,11 @@ GitHub Release 在发布成功后创建：未到达 npm 的版本不应留下 Re
 ## 真机验收面
 
 - Long-Poll / SSE 实测、macOS `usernoted` 实证与宿主基线发现见 [host-baseline-notes.md](../reference/host-baseline-notes.md)。
-- `test-compat.mjs --host 0.4.0-rc.1` 覆盖真实宿主兼容套件（H1–H12、N1–N6）；`verify:phase4` 覆盖同端口重启自愈、权限降级、Leader 故障转移、未知宿主自检与 `/focus`；`verify-phase1` / `verify-phase2` 覆盖路由、持久化与投递。
+- `test-compat.mjs --host 0.4.1-alpha.2` 覆盖真实宿主兼容套件（H1–H12、N1–N6）；`verify:phase4` 覆盖同端口重启自愈、权限降级、Leader 故障转移、未知宿主自检与 `/focus`；`verify-phase1` / `verify-phase2` 覆盖路由、持久化与投递。
 
 ## 不支持的平台与兜底
 
-- **宿主版本**：低于 `0.4.0-0` 或高于等于 `0.5.0-0` 的宿主不在支持区间；`0.4.0-rc.1` 之外的 0.4 版本未经实机验证，`supportedHosts` 只登记 `0.4.0-rc.1`。未知宿主自检规则见 [client.md](client.md) 的「权限降级与未知宿主自检」。
+- **宿主版本**：低于 `0.4.0-0` 或高于等于 `0.5.0-0` 的宿主不在支持区间；`0.4.0-rc.1` 与 `0.4.1-alpha.2` 之外的 0.4 版本未经实机验证，`supportedHosts` 只登记这两版。未知宿主自检规则见 [client.md](client.md) 的「权限降级与未知宿主自检」。
 - **Windows 便携版**：未实测；不引入 WinRT 纯通知开关或外部二进制助手（Swift `.app`、PowerShell COM、外来 AUMID、`dbus-next`、`terminal-notifier`）。
 - **抬窗**：只有 Windows + Desktop 使用 `/focus` 的 Electron 单实例 `second-instance` 抬窗；macOS / Linux 的 `/focus` 是幂等 no-op（`raised: false, method: 'renderer', reason: 'renderer-only'`），由渲染层 `window.focus()` 处理；Windows 非 Desktop 返回 `not-desktop`。
 - **传输**：只有 Long-Poll 一条主链；SSE 仅作为对照测量。
@@ -91,6 +91,6 @@ GitHub Release 在发布成功后创建：未到达 npm 的版本不应留下 Re
 - `npm run check:host-drift` 基线一致时输出 L1 并退出 0；缺 asar 时打印 SKIP 并退出 3。
 - `node scripts/asar-read.mjs --check` 退出 0（入库基线与本机 asar 一致）。
 - `npm run check:version` 退出 0。
-- `node scripts/test-compat.mjs --host 0.4.0-rc.1` 退出 0。
+- `node scripts/test-compat.mjs --host 0.4.1-alpha.2` 退出 0。
 - `node scripts/verify-phase4.mjs` 退出 0。
 - `npm pack --dry-run` 的文件清单不含 `.docs-standards.json`、`scripts/`、`docs/` 与测试目录。

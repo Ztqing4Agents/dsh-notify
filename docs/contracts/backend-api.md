@@ -18,7 +18,7 @@ Host 半部的 HTTP 接口：路由清单、鉴权模型、守卫顺序、`/heal
 
 ## 鉴权模型与守卫
 
-Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cookie 时宿主回 401/503；`auth: 'anonymous'` 只跳过 Peer 检查，宿主 `dsh-client-connection` 的同源围栏仍然生效。
+Host `0.4.1-alpha.2` 的路由默认 `auth: 'required'`：无 live Peer 签名 cookie 时宿主回 401/503；`auth: 'anonymous'` 只跳过 Peer 检查，宿主 `dsh-client-connection` 的同源围栏仍然生效。
 本插件全部路由使用 `auth: 'anonymous'`，并在 `ctx.effect` 内用 `{ prepend: true }` 注册 `webserver/authorize` 监听：仅当策略 `anonymous`、传输 http、路径为 `/api/dsh-notify` 或 `/api/dsh-notify/*` 时返回 `{ kind: 'allow' }`，其余交还宿主默认处理，使 `dsh-app://app` 渲染层写请求不先被同源围栏拒掉。
 
 真正授权由每个 handler 第一句执行的 `checkRequest(request, { mutating })` 完成，顺序固定：
@@ -119,6 +119,6 @@ Host `0.4.0-rc.1` 的路由默认 `auth: 'required'`：无 live Peer 签名 cook
 ## 验收
 
 - `npm test` 退出 0；`node scripts/verify-phase1.mjs` 退出 0。
-- `node scripts/test-compat.mjs --host 0.4.0-rc.1` 退出 0。
+- `node scripts/test-compat.mjs --host 0.4.1-alpha.2` 退出 0。
 - 带 `X-Forwarded-For` 的请求返回 `403 E_FORBIDDEN`；`DELETE /api/dsh-notify/events` 返回 `405` 且带 `Allow`。
 - `POST /api/dsh-notify/settings` 提交未知键返回 `422 E_INVALID_SETTINGS`，提交 `soundMode` 返回 `200` 且回包无该键；空对象返回当前设置；`GET /api/dsh-notify/events?boot=stale&after=0` 立即返回空 `events` 与新 `bootId`。

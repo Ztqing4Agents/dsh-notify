@@ -23,7 +23,7 @@
 | 项目 | 说明 |
 | --- | --- |
 | 宿主区间 | `>=0.4.0-0 <0.5.0-0` |
-| 已验证宿主 | DeepSeek Harness Desktop `0.4.0-rc.1`（macOS arm64） |
+| 已验证宿主 | DeepSeek Harness Desktop `0.4.0-rc.1` 与 `0.4.1-alpha.2`（macOS arm64） |
 | 平台 | macOS Desktop 已实机验证；Windows / Linux 使用渲染层通知，Windows Desktop 支持点击抬窗 |
 | 运行时依赖 | 无第三方运行时依赖 |
 

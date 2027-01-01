@@ -124,6 +124,6 @@ Client 的 `apply(ctx)` 创建运行时、注入样式，再通过 `ctx.slots.in
 ## 验收
 
 - `npm run build` 退出 0（两次构建逐字节一致）；`npm run check`、`npm test` 退出 0。
-- `node scripts/test-compat.mjs --host 0.4.0-rc.1` 与 `node scripts/verify-phase4.mjs` 退出 0。
+- `node scripts/test-compat.mjs --host 0.4.1-alpha.2` 与 `node scripts/verify-phase4.mjs` 退出 0。
 - 构建后 `git diff --exit-code -- client.js` 为空，入库产物与源码一致。
 - 打开插件详情页，单页四卡片（桌面通知 / 菜单栏 / 提醒规则 / 开发者模式）与恢复默认页脚渲染完整；全局设置弹窗侧栏无本插件分区。

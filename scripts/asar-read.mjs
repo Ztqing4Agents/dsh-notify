@@ -40,8 +40,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 /** Default host asar location; override with `DSH_APP_ASAR`. */
 export const HOST_ASAR = process.env.DSH_APP_ASAR ?? '/Applications/DeepSeek Harness.app/Contents/Resources/app.asar';
 
-/** Host version this project targets in Phase 0. */
-export const EXPECTED_HOST_VERSION = '0.4.0-rc.1';
+/** Host version this project currently targets (the version installed on the dev machine). */
+export const EXPECTED_HOST_VERSION = '0.4.1-alpha.2';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const OUTPUT_PATH = join(ROOT, 'docs', 'reference', 'host-baseline.json');
@@ -656,7 +656,7 @@ export function extractBaseline(asarPath = HOST_ASAR) {
       value: activeSessionIdSearch.matches > 0 ? 'see hits' : null,
       note: activeSessionIdSearch.matches > 0
         ? 'symbol found in host sources'
-        : 'no symbol named activeSessionId exists in 0.4.0-rc.1; use the alternatives below for the currently viewed Session',
+        : 'no symbol named activeSessionId exists in the host sources; use the alternatives below for the currently viewed Session',
       search: {
         scope: 'dsh/node_modules/@deepseek-ai/dsh-{client,api}-*/src/**/*.{ts,tsx}',
         regex: '/\\bactiveSessionId\\b/',

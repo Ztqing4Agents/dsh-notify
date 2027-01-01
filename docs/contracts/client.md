@@ -112,5 +112,5 @@
 ## 验收
 
 - `npm test` 退出 0（含 runtime、transport、delivery 与 SSR 设置页测试）。
-- `node scripts/test-compat.mjs --host 0.4.0-rc.1` 退出 0。
+- `node scripts/test-compat.mjs --host 0.4.1-alpha.2` 退出 0。
 - `node scripts/verify-phase2.mjs` 退出 0；`node scripts/verify-phase4.mjs` 退出 0。

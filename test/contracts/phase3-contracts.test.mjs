@@ -96,12 +96,12 @@ test('tokens contract: tokens.css equals the deterministic render and is scoped 
     assert.ok(selector.includes('.ntf_tokens'), `scoped selector: ${selector}`);
   }
   assert.ok(!/^\s*:root\s*\{/m.test(generated));
-  // Counts match the host baseline (light 240 / dark 238).
+  // Counts match the host baseline (light 241 / dark 239).
   const lightBlock = generated.slice(generated.indexOf('.ntf_tokens {'), generated.indexOf('body[data-ds-dark-theme] .ntf_tokens'));
   const darkBlock = generated.slice(generated.indexOf('body[data-ds-dark-theme] .ntf_tokens'));
   const countVars = (text) => [...text.matchAll(/^\s+(--dsw-[a-z0-9-]+):/gm)].length;
-  assert.equal(countVars(lightBlock), 240);
-  assert.equal(countVars(darkBlock), 238);
+  assert.equal(countVars(lightBlock), 241);
+  assert.equal(countVars(darkBlock), 239);
   // The sheet is NOT imported into the runtime stylesheet (it is static reference only).
   const styles = readFileSync(join(ROOT, 'src', 'client', 'host-shell', 'styles.ts'), 'utf8');
   assert.ok(!styles.includes('tokens.css'));

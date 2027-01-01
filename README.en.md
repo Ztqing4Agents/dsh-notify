@@ -23,7 +23,7 @@ Native OS desktop notifications for DeepSeek Harness - preserves DSH's native ap
 | Item | Value |
 | --- | --- |
 | Supported host range | `>=0.4.0-0 <0.5.0-0` |
-| Verified host | DeepSeek Harness Desktop `0.4.0-rc.1` (macOS arm64) |
+| Verified host | DeepSeek Harness Desktop `0.4.0-rc.1` and `0.4.1-alpha.2` (macOS arm64) |
 | Platforms | macOS Desktop verified on real hardware; Windows / Linux use renderer notifications, and Windows Desktop can raise the window on click |
 | Runtime dependencies | No third-party runtime dependencies |
 

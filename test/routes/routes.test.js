@@ -141,7 +141,7 @@ describe('routes: health', () => {
     assert.equal(typeof res.body.pendingCount, 'number');
     assert.ok(Array.isArray(res.body.faults));
     assert.equal(res.body.hostVersion, null, 'the fake host context has no profileContext service');
-    assert.deepEqual(res.body.supportedHosts, ['0.4.0-rc.1']);
+    assert.deepEqual(res.body.supportedHosts, ['0.4.0-rc.1', '0.4.1-alpha.2']);
     // `mutedSessionTitles` is optional and only present once a muted id resolved a title,
     // so the fixed key set is asserted on the always-present fields.
     const healthKeys = Object.keys(res.body).sort();
@@ -167,7 +167,7 @@ describe('routes: health', () => {
     try {
       const res = await call(versioned.base, 'GET', ROUTES.health);
       assert.equal(res.body.hostVersion, '0.4.0-rc.1');
-      assert.deepEqual(res.body.supportedHosts, ['0.4.0-rc.1']);
+      assert.deepEqual(res.body.supportedHosts, ['0.4.0-rc.1', '0.4.1-alpha.2']);
     } finally {
       await versioned.dispose();
     }
@@ -178,7 +178,7 @@ describe('routes: health', () => {
       const res = await call(throwing.base, 'GET', ROUTES.health);
       assert.equal(res.status, 200);
       assert.equal(res.body.hostVersion, null, 'a throwing ctx.get degrades to null, never a 500');
-      assert.deepEqual(res.body.supportedHosts, ['0.4.0-rc.1']);
+      assert.deepEqual(res.body.supportedHosts, ['0.4.0-rc.1', '0.4.1-alpha.2']);
     } finally {
       await throwing.dispose();
     }

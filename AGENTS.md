@@ -13,7 +13,7 @@ npm run check                                    # 静态门禁链，顺序见 p
 npm test                                         # 全部单测与契约测试
 node scripts/check-docs.mjs --root .             # 官方文档门禁（G1–G14）
 npm run verify:phase4                            # 隔离宿主 + CDP 实机验收
-node scripts/test-compat.mjs --host 0.4.0-rc.1   # 真实宿主兼容套件
+node scripts/test-compat.mjs --host 0.4.1-alpha.2 # 真实宿主兼容套件
 npm run check:host-drift                         # 本机 app.asar 与宿主基线对比
 npm run prepublishOnly                           # build + check + test + check-version
 ```

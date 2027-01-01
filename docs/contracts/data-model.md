@@ -112,5 +112,5 @@ Promise 结算以 `answered` 结算 token，`signal` 中止或 `next()` 拒绝�
 
 ## 验收
 
-- `npm test` 退出 0；`node scripts/verify-phase1.mjs` 与 `node scripts/test-compat.mjs --host 0.4.0-rc.1` 退出 0。
+- `npm test` 退出 0；`node scripts/verify-phase1.mjs` 与 `node scripts/test-compat.mjs --host 0.4.1-alpha.2` 退出 0。
 - `GET /api/dsh-notify/settings` 返回 `schemaVersion: 1` 且 `events` 含 `EventSwitches` 全部键；提交未知键返回 422，提交 `soundMode` / `badgeEnabled` 回 200 且回包不含该键。

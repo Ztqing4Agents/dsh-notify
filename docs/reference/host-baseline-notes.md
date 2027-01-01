@@ -1,12 +1,14 @@
 > 类型：参考
 > 读者：判断通信主链、原生通知归属与宿主基线依赖的维护者
-> 真源：本机 DeepSeek Harness Desktop 0.4.0-rc.1 的 `app.asar`，采集脚本 `scripts/asar-read.mjs`
+> 真源：本机 DeepSeek Harness Desktop 0.4.1-alpha.2 的 `app.asar`，采集脚本 `scripts/asar-read.mjs`
 > 更新触发：升级 DSH 宿主、重新采集 `docs/reference/host-baseline.json` 或更换通信主链时重采
 > 规模上限：600
-> 采集日期：2026-12-28
-> 来源版本：@deepseek-ai/dsh@0.4.0-rc.1
+> 采集日期：2027-01-01
+> 来源版本：@deepseek-ai/dsh@0.4.1-alpha.2
 
-# 宿主基线与原生通知实测（采集于 2026-12）
+# 宿主基线与原生通知实测（采集于 2027-01）
+
+Long-Poll / SSE 与 `usernoted` 两项实测采集于 0.4.0-rc.1（2026-12-28）；宿主基线（槽位、事件、主题 token）已于 2027-01-01 按 0.4.1-alpha.2 重采。
 
 ## Long-Poll 与 SSE 实测
 
@@ -43,7 +45,7 @@ log show --last 30s --predicate '(process == "usernoted" OR subsystem == "com.ap
 | 当前会话 | 宿主没有 `activeSessionId` 符号；当前会话改读 `ctx.uiSession.adapter.current.getSnapshot().key` | 同上 |
 | 会话订阅 | `ctx.uiSession.adapter.current.subscribe(fn: () => void): () => void`：`fn` 是无参失效回调，返回退订函数（不是 disposer 对象） | 同上 |
 | 宿主事件与服务 | `agent/status`、`agent/disposed`、`session/event`、`user-questions/request`（waterfall，`prepend` 可用）命中；`sessionQuery: SessionQueryEngine` 命中 | 同上 |
-| 主题 token | 前缀 `--dsw-*`；暗色选择器 `body[data-ds-dark-theme]`；light 240 / dark 238 个变量 | 同上 |
+| 主题 token | 前缀 `--dsw-*`；暗色选择器 `body[data-ds-dark-theme]`；light 241 / dark 239 个变量 | 同上 |
 
 ## 结论与边界
 

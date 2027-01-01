@@ -23,4 +23,4 @@ export const supportedHosts = SUPPORTED_HOSTS;
 export const peerRange = '>=0.4.0-0 <0.5.0-0';
 
 /** Development baseline: the host shipped in this machine's `app.asar`. */
-export const developmentHost = '0.4.0-rc.1';
+export const developmentHost = '0.4.1-alpha.2';
