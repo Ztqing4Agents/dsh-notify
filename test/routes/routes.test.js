@@ -1190,6 +1190,9 @@ describe('routes: desktop popups vs menu-bar badge are fully decoupled', () => {
   });
 
   it('the menu-bar toggle-enabled action flips only settings.enabled and leaves the ledger intact', async () => {
+    // The helper is only spawned on macOS; on other platforms the stdout protocol has no
+    // child to talk to, so this case is macOS-only like the other helper-driven cases.
+    if (process.platform !== 'darwin') return;
     // Mock spawn whose child exposes a pipe the test can write the JSON action line into,
     // so the whole action protocol runs: stdout line -> menubar.handler -> toggleEnabled.
     const { Readable } = await import('node:stream');
