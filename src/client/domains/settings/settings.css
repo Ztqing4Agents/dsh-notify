@@ -102,7 +102,7 @@
 
 /* A hairline between consecutive blocks of one card. The event grid stays joined to its
  * head and the muted list draws its own per-row hairlines instead. */
-.ntf_cardBody > * + *:not(.ntf_eventGrid):not(.ntf_mutedList) {
+.ntf_cardBody > * + *:not(.ntf_eventGrid):not(.ntf_mutedPanel) {
   border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
@@ -214,6 +214,12 @@
   box-sizing: border-box;
 }
 
+.ntf_mutedPanel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .ntf_mutedList {
   display: flex;
   flex-direction: column;
@@ -234,6 +240,14 @@
 }
 
 .ntf_mutedItem + .ntf_mutedItem {
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
+}
+
+.ntf_mutedFooter {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 6px 0 4px;
   border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 

@@ -143,26 +143,28 @@ export function RulesCard(props: RulesCardProps): ReactElement {
       </div>
 
       {mutedOpen ? (
-        <div className="ntf_mutedList" data-dsh-notify-muted-list="">
-          {rows.length === 0 ? (
-            <span className="ntf_mutedEmpty">{t('settings.muted.empty')}</span>
-          ) : (
-            rows.map((row) => (
-              <div className="ntf_mutedItem" key={row.sessionId} data-dsh-notify-muted-item={row.sessionId}>
-                <span className="ntf_mutedId" title={row.title === '' ? undefined : row.title}>{row.label}</span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={t('settings.muted.removeAria', { session: row.resolved ? row.label : row.sessionId })}
-                  onClick={() => update({ mutedSessionIds: muted.filter((id) => id !== row.sessionId) })}
-                >
-                  {t('settings.muted.remove')}
-                </Button>
-              </div>
-            ))
-          )}
+        <div className="ntf_mutedPanel">
+          <div className="ntf_mutedList" data-dsh-notify-muted-list="">
+            {rows.length === 0 ? (
+              <span className="ntf_mutedEmpty">{t('settings.muted.empty')}</span>
+            ) : (
+              rows.map((row) => (
+                <div className="ntf_mutedItem" key={row.sessionId} data-dsh-notify-muted-item={row.sessionId}>
+                  <span className="ntf_mutedId" title={row.title === '' ? undefined : row.title}>{row.label}</span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={t('settings.muted.removeAria', { session: row.resolved ? row.label : row.sessionId })}
+                    onClick={() => update({ mutedSessionIds: muted.filter((id) => id !== row.sessionId) })}
+                  >
+                    {t('settings.muted.remove')}
+                  </Button>
+                </div>
+              ))
+            )}
+          </div>
           {muted.length >= 2 ? (
-            <div className="ntf_mutedItem">
+            <div className="ntf_mutedFooter">
               <Button
                 variant="ghost"
                 size="sm"
