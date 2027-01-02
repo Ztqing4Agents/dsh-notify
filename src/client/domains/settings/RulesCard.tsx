@@ -3,6 +3,7 @@
  * switch and the muted-session list (titles from /health, no manual id entry).
  */
 import type { ReactElement } from 'react';
+import { useState } from 'react';
 import { Button, Switch } from '../../host-shell/primitives.ts';
 import type { MenubarStatus, Settings, SettingsPatch } from '../../shared/types.ts';
 import {
@@ -50,6 +51,7 @@ export interface RulesCardProps {
  */
 export function RulesCard(props: RulesCardProps): ReactElement {
   const { settings, menubar, mutedSessionTitles, update, t, idPrefix } = props;
+  const [mutedOpen, setMutedOpen] = useState(false);
   const menubarVisible = props.menubarVisible !== false;
   const muted = settings.mutedSessionIds;
   const rows = mutedRows(muted, mutedSessionTitles);
@@ -121,40 +123,58 @@ export function RulesCard(props: RulesCardProps): ReactElement {
       <div className="ntf_row ntf_mutedHead" data-dsh-notify-row="muted">
         <div className="ntf_rowText">
           <span className="ntf_label">{t('settings.muted.title')}</span>
+          <span className="ntf_hint">
+            {muted.length === 0
+              ? t('settings.muted.summaryNone')
+              : t('settings.muted.summaryCount', { count: muted.length })}
+          </span>
         </div>
-        {muted.length >= 2 ? (
-          <div className="ntf_control">
-            <Button
-              variant="ghost"
-              size="sm"
-              data-dsh-notify-muted-clear=""
-              onClick={() => update({ mutedSessionIds: [] })}
-            >
-              {t('settings.muted.clearAll')}
-            </Button>
-          </div>
-        ) : null}
+        <div className="ntf_control">
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-expanded={mutedOpen}
+            data-dsh-notify-muted-toggle=""
+            onClick={() => setMutedOpen((v) => !v)}
+          >
+            {mutedOpen ? t('settings.muted.collapse') : t('settings.muted.manage')}
+          </Button>
+        </div>
       </div>
 
-      <div className="ntf_mutedList" data-dsh-notify-muted-list="">
-        {rows.length === 0 ? (
-          <span className="ntf_mutedEmpty">{t('settings.muted.empty')}</span>
-        ) : (
-          rows.map((row) => (
-            <div className="ntf_mutedItem" key={row.sessionId} data-dsh-notify-muted-item={row.sessionId}>
-              <span className="ntf_mutedId" title={row.title === '' ? undefined : row.title}>{row.label}</span>
+      {mutedOpen ? (
+        <div className="ntf_mutedList" data-dsh-notify-muted-list="">
+          {rows.length === 0 ? (
+            <span className="ntf_mutedEmpty">{t('settings.muted.empty')}</span>
+          ) : (
+            rows.map((row) => (
+              <div className="ntf_mutedItem" key={row.sessionId} data-dsh-notify-muted-item={row.sessionId}>
+                <span className="ntf_mutedId" title={row.title === '' ? undefined : row.title}>{row.label}</span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={t('settings.muted.removeAria', { session: row.resolved ? row.label : row.sessionId })}
+                  onClick={() => update({ mutedSessionIds: muted.filter((id) => id !== row.sessionId) })}
+                >
+                  {t('settings.muted.remove')}
+                </Button>
+              </div>
+            ))
+          )}
+          {muted.length >= 2 ? (
+            <div className="ntf_mutedItem">
               <Button
                 variant="ghost"
                 size="sm"
-                aria-label={t('settings.muted.removeAria', { session: row.resolved ? row.label : row.sessionId })}
-                onClick={() => update({ mutedSessionIds: muted.filter((id) => id !== row.sessionId) })}
+                data-dsh-notify-muted-clear=""
+                onClick={() => update({ mutedSessionIds: [] })}
               >
-                {t('settings.muted.remove')}
+                {t('settings.muted.clearAll')}
               </Button>
             </div>
-          ))
-        )}
-      </div>
+          ) : null}
+        </div>
+      ) : null}
     </SettingsCardShell>
   );
 }

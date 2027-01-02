@@ -557,11 +557,20 @@ test('settings mute item: muting with displayTitle shows the full title immediat
     ], 'the menu row remembers the display title before updating settings');
     assert.equal(runtime.state.mutedSessionTitles['session-long-identifier'], 'Muted Build Pipeline');
     assert.equal(item.getAttribute('data-muted'), 'true');
+    const mutedToggle = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-toggle') === '');
+    assert.ok(mutedToggle, 'the muted summary row exposes a toggle button');
+    assert.equal(mutedToggle.getAttribute('aria-expanded'), 'false', 'the muted list is collapsed by default');
+    assert.equal(findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-list') === ''), null, 'the muted list is not mounted while collapsed');
+    await act(async () => { mutedToggle.click(); });
+    assert.equal(mutedToggle.getAttribute('aria-expanded'), 'true', 'clicking the toggle expands the muted list');
+    assert.ok(findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-list') === ''), 'the muted list is mounted when expanded');
     assert.ok(findElement(container, (node) => node.getAttribute('class') === 'ntf_mutedId' && node.textContent === 'Muted Build Pipeline'), 'the settings page shows the full title instead of the truncated id');
     assert.equal(findElement(container, (node) => node.getAttribute('class') === 'ntf_mutedId' && node.textContent === 'session-long-…'), null);
     await act(async () => { item.click(); });
     assert.equal(runtime.state.mutedSessionTitles['session-long-identifier'], undefined, 'the optimistic title is cleared on unmute');
     assert.equal(item.getAttribute('data-muted'), 'false');
+    assert.ok(findElement(container, (node) => node.getAttribute('class') === 'ntf_mutedEmpty'), 'the expanded list shows the empty hint after unmuting the last session');
+    assert.equal(findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-item') === 'session-long-identifier'), null, 'the muted row is gone');
     assert.equal(findElement(item, (node) => node.getAttribute('class') === 'ntf_menuItemGlyph')?.getAttribute('aria-hidden'), 'true', 'the glyph stays decorative in both states');
   } finally {
     if (container.parentNode) container.parentNode.removeChild(container);
@@ -592,6 +601,52 @@ test('settings mute item: blank or absent displayTitle never remembers a fallbac
     } finally {
       if (container.parentNode) container.parentNode.removeChild(container);
     }
+  }
+});
+
+test('settings muted list: expand shows titles, truncated ids, single and bulk unmute patches', async () => {
+  const runtime = makeRuntime(baseState({
+    settings: { ...defaultSettings(), mutedSessionIds: ['session-alpha', 'session-beta', 'short'] },
+    mutedSessionTitles: { 'session-alpha': 'Refactor build', 'session-beta': '   ' },
+  }));
+  const container = dom.document.createElement('div');
+  dom.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => { root.render(React.createElement(SettingsSection, { runtime })); });
+    const toggle = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-toggle') === '');
+    assert.ok(toggle, 'the muted summary row exposes a toggle button');
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false', 'the muted list is collapsed by default');
+    assert.equal(findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-list') === ''), null, 'no list is mounted before expanding');
+    assert.equal(findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-clear') === ''), null, 'bulk unmute stays hidden while collapsed');
+    assert.ok(findElement(container, (node) => node.getAttribute('class') === 'ntf_hint' && node.textContent === '已静音 3 个会话'), 'the summary row shows the count');
+    await act(async () => { toggle.click(); });
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true', 'the toggle expands the muted list');
+    assert.ok(findElement(container, (node) => node.textContent === '收起'), 'the button copy switches to collapse');
+    assert.ok(findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-list') === ''), 'the muted list is mounted when expanded');
+    assert.ok(findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-clear') === ''), 'bulk unmute appears for >= 2 muted sessions');
+
+    // Resolved title wins with no tooltip; blank/unresolved ids fall back to truncated label + id tooltip.
+    const alpha = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-item') === 'session-alpha');
+    assert.equal(findElement(alpha, (node) => node.getAttribute('class') === 'ntf_mutedId')?.textContent, 'Refactor build');
+    assert.equal(findElement(alpha, (node) => node.getAttribute('class') === 'ntf_mutedId')?.getAttribute('title'), null);
+    assert.equal(findElement(alpha, (node) => node.getAttribute('aria-label') === '取消静音 Refactor build')?.tagName, 'BUTTON');
+    const beta = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-item') === 'session-beta');
+    assert.equal(findElement(beta, (node) => node.getAttribute('class') === 'ntf_mutedId')?.textContent, 'session-…');
+    assert.equal(findElement(beta, (node) => node.getAttribute('class') === 'ntf_mutedId')?.getAttribute('title'), 'session-beta');
+    const short = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-item') === 'short');
+    assert.equal(findElement(short, (node) => node.getAttribute('class') === 'ntf_mutedId')?.textContent, 'short');
+    assert.equal(findElement(short, (node) => node.getAttribute('class') === 'ntf_mutedId')?.getAttribute('title'), 'short');
+
+    // Single-row unmute removes only that id; bulk unmute clears the rest.
+    const removeBeta = findElement(beta, (node) => node.getAttribute('aria-label') === '取消静音 session-beta');
+    await act(async () => { removeBeta.click(); });
+    assert.deepEqual(runtime.calls.updateSettings.at(-1), { mutedSessionIds: ['session-alpha', 'short'] });
+    const clearAll = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-clear') === '');
+    await act(async () => { clearAll.click(); });
+    assert.deepEqual(runtime.calls.updateSettings.at(-1), { mutedSessionIds: [] });
+  } finally {
+    if (container.parentNode) container.parentNode.removeChild(container);
   }
 });
 

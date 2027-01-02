@@ -218,6 +218,8 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  max-height: 220px;
+  overflow-y: auto;
   padding-bottom: 4px;
 }
 
@@ -383,11 +385,12 @@
 .ntf_menuItem {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  padding: 8px 12px;
+  min-height: 34px;
+  padding: 6px 8px;
   border: none;
   border-radius: var(--dsw-radius-sm);
   background: transparent;

@@ -194,9 +194,14 @@ test('ssr: settings page renders the three cards and the bottom toolbar', () => 
   for (const label of ['关闭', '1 分钟', '3 分钟', '5 分钟']) assert.ok(html.includes(`>${label}</button>`), `idle preset ${label}`);
   assert.ok(html.includes('aria-selected="true"'));
   assert.ok(!html.includes('type="number"'), 'the idle number input is gone');
-  // Muted list: empty hint only, no id input and no add / mute-current buttons.
-  assert.ok(html.includes('data-dsh-notify-muted-list=""'));
-  assert.ok(html.includes('暂无静音会话，可在左侧会话列表右键静音'));
+  // Muted summary row is collapsed by default: summary + manage toggle, no list mounted.
+  assert.ok(html.includes('data-dsh-notify-muted-toggle=""'));
+  assert.ok(html.includes('aria-expanded="false"'));
+  assert.ok(html.includes('>未设置</span>'));
+  assert.ok(html.includes('>管理</button>'));
+  assert.ok(!html.includes('data-dsh-notify-muted-list=""'));
+  assert.ok(!html.includes('data-dsh-notify-muted-clear=""'));
+  assert.ok(!html.includes('暂无静音会话，可在左侧会话列表右键静音'));
   assert.ok(!html.includes('静音当前会话'));
   assert.ok(!html.includes('>添加</button>'));
   // Bottom toolbar: developer switch + restore defaults (disabled on defaults).
@@ -264,30 +269,20 @@ test('ssr: english locale renders the english copy', () => {
   assert.ok(html.includes('>Restore defaults</button>'));
 });
 
-test('ssr: muted sessions list shows each id with its unmute button, and titles when /health resolved them', () => {
+test('ssr: muted summary shows the count while the list stays collapsed by default', () => {
   const settings = { ...defaultSettings(), mutedSessionIds: ['session-alpha', 'session-beta'] };
   const html = renderToStaticMarkup(createElement(SettingsSection, { runtime: makeRuntime(baseState({ settings })) }));
-  assert.ok(html.includes('data-dsh-notify-muted-item="session-alpha"'));
-  assert.ok(html.includes('data-dsh-notify-muted-item="session-beta"'));
-  // Unresolved ids fall back to a truncated label with the full id as tooltip.
-  assert.ok(html.includes('title="session-alpha"'));
-  assert.ok(html.includes('>session-…</span>'));
-  assert.ok(html.includes('aria-label="取消静音 session-alpha"'));
-  assert.ok(html.includes('aria-label="取消静音 session-beta"'));
-  // Two or more muted sessions expose the bulk unmute button.
-  assert.ok(html.includes('data-dsh-notify-muted-clear=""'));
-  assert.ok(html.includes('>全部取消静音</button>'));
-  // Resolved titles replace the truncated id; no tooltip is needed for them.
-  const titled = renderToStaticMarkup(createElement(SettingsSection, {
-    runtime: makeRuntime(baseState({ settings, mutedSessionTitles: { 'session-alpha': 'Refactor build' } })),
-  }));
-  assert.ok(titled.includes('>Refactor build</span>'));
-  assert.ok(titled.includes('aria-label="取消静音 Refactor build"'));
-  // A single muted session has no bulk unmute button.
+  assert.ok(html.includes('data-dsh-notify-muted-toggle=""'));
+  assert.ok(html.includes('aria-expanded="false"'));
+  assert.ok(html.includes('>已静音 2 个会话</span>'));
+  assert.ok(html.includes('>管理</button>'));
+  assert.ok(!html.includes('data-dsh-notify-muted-list=""'));
+  assert.ok(!html.includes('data-dsh-notify-muted-clear=""'));
+  assert.ok(!html.includes('data-dsh-notify-muted-item'));
   const single = renderToStaticMarkup(createElement(SettingsSection, {
     runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), mutedSessionIds: ['session-alpha'] } })),
   }));
-  assert.ok(!single.includes('data-dsh-notify-muted-clear'));
+  assert.ok(single.includes('>已静音 1 个会话</span>'));
   // No "mute current session" action and no id input remain.
   assert.ok(!html.includes('静音当前会话'));
   assert.ok(!html.includes('type="text"'));
@@ -306,7 +301,7 @@ test('ssr: SessionMenuMuteItem renders a real role=menuitem button in both state
   assert.ok(mutedHtml.includes('>静音此会话</span>'));
   assert.ok(mutedHtml.includes('aria-label="静音此会话：Refactor build"'));
   assert.ok(/<svg\b[^>]*aria-hidden="true"[^>]*class="ntf_menuItemGlyph"/.test(mutedHtml), 'the mute row renders a decorative glyph');
-  assert.equal(mutedHtml.includes('d="M2 2l20 20"'), false, 'a plain bell is shown before the session is muted');
+  assert.ok(mutedHtml.includes('d="M2 2l20 20"'), 'a struck-through bell is shown before the session is muted');
   assert.ok(mutedHtml.indexOf('<svg') < mutedHtml.indexOf('<span class="ntf_menuItemLabel">'), 'the glyph precedes the label');
 
   const runtimeMuted = makeRuntime(baseState({ settings: { ...defaultSettings(), mutedSessionIds: ['session-z'] } }));
@@ -316,7 +311,7 @@ test('ssr: SessionMenuMuteItem renders a real role=menuitem button in both state
   assert.ok(unmuteHtml.includes('aria-label="取消静音此会话：未命名会话"'));
   assert.ok(unmuteHtml.includes('role="menuitem"'));
   assert.ok(/<svg\b[^>]*aria-hidden="true"[^>]*class="ntf_menuItemGlyph"/.test(unmuteHtml), 'the unmute row renders a decorative glyph');
-  assert.ok(unmuteHtml.includes('d="M2 2l20 20"'), 'a struck-through bell is shown once the session is muted');
+  assert.equal(unmuteHtml.includes('d="M2 2l20 20"'), false, 'a plain bell is shown once the session is muted');
   assert.ok(unmuteHtml.indexOf('<svg') < unmuteHtml.indexOf('<span class="ntf_menuItemLabel">'), 'the glyph precedes the label');
   assert.equal(openCalls.length, 0, 'SSR renders do not invoke callbacks');
 });
@@ -817,37 +812,23 @@ test('pure: showMenubarCard guesses the platform from the browser navigator whil
   assert.equal(/^Node\.js\//.test(globalThis.navigator.userAgent), true, 'the original Node.js navigator is back');
 });
 
-test('ssr: the muted-session list renders titles / truncated ids without any id input', () => {
+test('ssr: the muted summary stays collapsed with count and no id input', () => {
   const settings = { ...defaultSettings(), mutedSessionIds: ['session-alpha', 'session-beta', 'short'] };
   const html = renderToStaticMarkup(createElement(SettingsSection, {
     runtime: makeRuntime(baseState({ settings, mutedSessionTitles: { 'session-alpha': 'Refactor build' } })),
   }));
-  // Resolved title: no tooltip needed, aria-label uses the title.
-  assert.ok(html.includes('>Refactor build</span>'));
-  assert.ok(html.includes('aria-label="取消静音 Refactor build"'));
-  assert.equal(/title="Refactor build"/.test(html), false, 'a resolved title carries no redundant tooltip');
-  // Unresolved long id: truncated label + full id as tooltip + full id in aria.
-  assert.ok(html.includes('title="session-beta"'));
-  assert.ok(html.includes('>session-…</span>'));
-  assert.ok(html.includes('aria-label="取消静音 session-beta"'));
-  // A short id is shown in full but still carries the id as tooltip.
-  assert.ok(html.includes('title="short"'));
-  assert.ok(html.includes('>short</span>'));
-  assert.ok(html.includes('aria-label="取消静音 short"'));
-  // A blank resolved title falls back to the id label.
-  const blank = renderToStaticMarkup(createElement(SettingsSection, {
-    runtime: makeRuntime(baseState({ settings: { ...defaultSettings(), mutedSessionIds: ['session-blank'] }, mutedSessionTitles: { 'session-blank': '   ' } })),
-  }));
-  assert.ok(blank.includes('title="session-blank"'));
-  assert.ok(blank.includes('>session-…</span>'));
-  // Three muted sessions expose one bulk unmute button.
-  assert.equal(html.split('data-dsh-notify-muted-clear').length - 1, 1);
-  assert.ok(html.includes('>全部取消静音</button>'));
+  assert.ok(html.includes('data-dsh-notify-muted-toggle=""'));
+  assert.ok(html.includes('aria-expanded="false"'));
+  assert.ok(html.includes('>已静音 3 个会话</span>'));
+  assert.ok(html.includes('>管理</button>'));
+  assert.ok(!html.includes('data-dsh-notify-muted-list=""'));
+  assert.ok(!html.includes('data-dsh-notify-muted-item'));
+  assert.ok(!html.includes('data-dsh-notify-muted-clear'));
   assert.equal(html.includes('type="text"'), false, 'no manual id input');
   assert.equal(html.includes('静音当前会话'), false, 'no mute-current button');
 });
 
-test('pure + card: unmuting one row / all rows builds the exact mutedSessionIds patch', () => {
+test('pure: muted-session helpers build the exact mutedSessionIds patch', () => {
   const pure = mods.pure;
   const settings = { ...defaultSettings(), mutedSessionIds: ['a', 'b', 'c'] };
   assert.deepEqual(pure.removeMutedSession(settings.mutedSessionIds, 'b'), ['a', 'c']);
@@ -856,35 +837,19 @@ test('pure + card: unmuting one row / all rows builds the exact mutedSessionIds 
   assert.deepEqual(pure.shortSessionId(''), '');
   assert.deepEqual(pure.shortSessionId('   '), '');
   assert.deepEqual(pure.mutedRows([], null), []);
+});
 
-  // The RulesCard callbacks submit the same patches a click would send.
-  const calls = [];
-  const tree = RulesCard({
-    settings,
-    mutedSessionTitles: { b: 'Build' },
-    update: (patch) => calls.push(patch),
+test('ssr: collapsed muted summary shows zero state', () => {
+  const emptyHtml = renderToStaticMarkup(createElement(RulesCard, {
+    settings: defaultSettings(),
+    mutedSessionTitles: {},
+    update: () => {},
     t: zh,
     idPrefix: 'p',
-  });
-  const clearAll = findByType(tree, 'Button').find((node) => node.props['data-dsh-notify-muted-clear'] === '');
-  assert.ok(clearAll, 'the bulk unmute button exists for >= 2 muted sessions');
-  clearAll.props.onClick();
-  assert.deepEqual(calls.at(-1), { mutedSessionIds: [] });
-  const removeButtons = findByType(tree, 'Button').filter((node) => typeof node.props['aria-label'] === 'string' && node.props['aria-label'].startsWith('取消静音 '));
-  assert.equal(removeButtons.length, 3, 'one unmute button per muted row');
-  // Row order follows the stored ids: a, then b (titled), then c.
-  removeButtons[0].props.onClick();
-  assert.deepEqual(calls.at(-1), { mutedSessionIds: ['b', 'c'] });
-  removeButtons[1].props.onClick();
-  assert.deepEqual(calls.at(-1), { mutedSessionIds: ['a', 'c'] }, 'removing the titled row also drops its id');
-  assert.equal(removeButtons[1].props['aria-label'], '取消静音 Build');
-  // A single muted session hides the bulk-unmute control.
-  const single = RulesCard({ settings: { ...defaultSettings(), mutedSessionIds: ['a'] }, mutedSessionTitles: {}, update: () => {}, t: zh, idPrefix: 'p' });
-  assert.equal(findByType(single, 'Button').some((node) => node.props['data-dsh-notify-muted-clear'] === ''), false);
-  // No muted sessions: the empty hint, no rows, no bulk button.
-  const empty = RulesCard({ settings: defaultSettings(), mutedSessionTitles: {}, update: () => {}, t: zh, idPrefix: 'p' });
-  const emptyHtml = renderToStaticMarkup(empty);
-  assert.ok(emptyHtml.includes('暂无静音会话，可在左侧会话列表右键静音'));
+  }));
+  assert.ok(emptyHtml.includes('>未设置</span>'));
+  assert.ok(emptyHtml.includes('data-dsh-notify-muted-toggle=""'));
+  assert.ok(emptyHtml.includes('aria-expanded="false"'));
   assert.equal(emptyHtml.includes('data-dsh-notify-muted-item'), false);
   assert.equal(emptyHtml.includes('data-dsh-notify-muted-clear'), false);
 });
