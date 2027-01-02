@@ -44,9 +44,9 @@ Open **Plugins → Native Notifications → Settings**:
 
 - **Desktop notifications**: the master switch (off stops popups without affecting the menu bar) and foreground idle reminders (configurable idle threshold; a blurred window always counts as away).
 - **Menu bar (macOS only)**: controls the menu bar icon switch, the left-click action and the unread count (see "macOS menu bar" below).
-- **Alert rules**: the four trigger switches ("reply or choice needed" controls both choice and input), privacy mode, ignoring subagent alerts and managing muted sessions; reply ready notices by default appear only when the window is blurred or idle.
+- **Alert rules**: the four trigger switches ("reply or choice needed" controls both choice and input), privacy mode, ignoring subagent alerts and the session mute master switch; the muted list shows each session's workspace and jumps straight to the session on click; reply ready notices by default appear only when the window is blurred or idle.
 - **Developer mode and Restore defaults**: collapsed by default; expanded it offers one-click tests and runtime diagnostics; Restore defaults asks for a second confirmation and resets only preference switches, keeping muted sessions.
-- **Session context-menu mute**: mute or unmute directly from a sidebar session's context menu; the state is shared across windows.
+- **Session context-menu mute and badge**: mute or unmute directly from a sidebar session's context menu; muted sessions display a trailing mute icon in the sidebar, shared across windows.
 
 ### macOS menu bar
 
