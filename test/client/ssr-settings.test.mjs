@@ -305,6 +305,9 @@ test('ssr: SessionMenuMuteItem renders a real role=menuitem button in both state
   assert.ok(mutedHtml.includes('data-dsh-notify-mute-item="session-z"'));
   assert.ok(mutedHtml.includes('>静音此会话</span>'));
   assert.ok(mutedHtml.includes('aria-label="静音此会话：Refactor build"'));
+  assert.ok(/<svg\b[^>]*aria-hidden="true"[^>]*class="ntf_menuItemGlyph"/.test(mutedHtml), 'the mute row renders a decorative glyph');
+  assert.equal(mutedHtml.includes('d="M2 2l20 20"'), false, 'a plain bell is shown before the session is muted');
+  assert.ok(mutedHtml.indexOf('<svg') < mutedHtml.indexOf('<span class="ntf_menuItemLabel">'), 'the glyph precedes the label');
 
   const runtimeMuted = makeRuntime(baseState({ settings: { ...defaultSettings(), mutedSessionIds: ['session-z'] } }));
   const unmuteHtml = renderToStaticMarkup(createElement(SessionMenuMuteItem, { sessionId: 'session-z', displayTitle: '', useMenuOpenState, runtime: runtimeMuted }));
@@ -312,6 +315,9 @@ test('ssr: SessionMenuMuteItem renders a real role=menuitem button in both state
   assert.ok(unmuteHtml.includes('>取消静音此会话</span>'));
   assert.ok(unmuteHtml.includes('aria-label="取消静音此会话：未命名会话"'));
   assert.ok(unmuteHtml.includes('role="menuitem"'));
+  assert.ok(/<svg\b[^>]*aria-hidden="true"[^>]*class="ntf_menuItemGlyph"/.test(unmuteHtml), 'the unmute row renders a decorative glyph');
+  assert.ok(unmuteHtml.includes('d="M2 2l20 20"'), 'a struck-through bell is shown once the session is muted');
+  assert.ok(unmuteHtml.indexOf('<svg') < unmuteHtml.indexOf('<span class="ntf_menuItemLabel">'), 'the glyph precedes the label');
   assert.equal(openCalls.length, 0, 'SSR renders do not invoke callbacks');
 });
 

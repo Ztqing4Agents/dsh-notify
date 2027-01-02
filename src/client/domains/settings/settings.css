@@ -210,7 +210,7 @@
 /* ------------------------------------------------------------------ muted sessions */
 
 .ntf_mutedHead {
-  min-height: 44px;
+  min-height: 48px;
   box-sizing: border-box;
 }
 
@@ -229,6 +229,9 @@
   gap: 8px;
   min-width: 0;
   padding: 6px 0;
+}
+
+.ntf_mutedItem + .ntf_mutedItem {
   border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
@@ -409,4 +412,10 @@
 .ntf_menuItemLabel {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.ntf_menuItemGlyph {
+  flex: 0 0 auto;
+  display: block;
+  color: var(--dsw-alias-menu-icon);
 }

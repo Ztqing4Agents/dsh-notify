@@ -33,6 +33,32 @@ export interface SessionMenuMuteItemProps {
 }
 
 /**
+ * Linear bell glyph: a struck-through bell when muting, a plain bell when unmuting.
+ * @param props - muted state.
+ * @returns the decorative inline SVG.
+ */
+function MuteMenuGlyph(props: { muted: boolean }): ReactElement {
+  return (
+    <svg
+      width={16}
+      height={16}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="ntf_menuItemGlyph"
+    >
+      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+      {props.muted ? <path d="M2 2l20 20" /> : null}
+    </svg>
+  );
+}
+
+/**
  * Render the mute / unmute context-menu row for one session.
  *
  * @param props - host owner props + optional runtime.
@@ -78,6 +104,7 @@ export function SessionMenuMuteItem(props: SessionMenuMuteItemProps): ReactEleme
       aria-label={ariaLabel}
       onClick={onClick}
     >
+      <MuteMenuGlyph muted={muted} />
       <span className="ntf_menuItemLabel">{label}</span>
     </button>
   );

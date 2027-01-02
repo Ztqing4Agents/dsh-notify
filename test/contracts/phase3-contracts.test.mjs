@@ -68,10 +68,11 @@ test('bundle contract: no direct new Notification, no icon key, no DOM mutation 
   // User-facing copy legitimately says "icon" (the English menu-bar labels); string
   // literals are stripped first so the scan only sees code identifiers — no `icon`
   // identifier may remain there (the Notification options object never carries one).
+  // `--dsw-alias-menu-icon` is the host menu-icon CSS token, not a Notification `icon:` option.
   const codeOnly = bundle.replace(/"(?:[^"\\]|\\.)*"/g, '""');
   for (const m of codeOnly.matchAll(/\bicon\b/g)) {
     const around = codeOnly.slice(Math.max(0, m.index - 40), m.index + 40);
-    assert.ok(/settings\.section\.icon|data-dsh-notify-icon/.test(around), `unexpected icon identifier: ${around}`);
+    assert.ok(/settings\.section\.icon|data-dsh-notify-icon|--dsw-alias-menu-icon/.test(around), `unexpected icon identifier: ${around}`);
   }
   for (const api of ['MutationObserver', 'querySelector', 'getElementById', 'innerHTML', 'dangerouslySetInnerHTML', 'setInterval', 'eval(']) {
     assert.ok(!bundle.includes(api), `bundle free of ${api}`);

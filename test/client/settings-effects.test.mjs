@@ -196,6 +196,11 @@ function installDom() {
       this.HTMLIFrameElement = DomIFrameElement;
     }
     createElement(tag) { return String(tag).toLowerCase() === 'iframe' ? new DomIFrameElement(tag, this) : new DomElement(tag, this); }
+    createElementNS(namespace, tag) {
+      const element = this.createElement(tag);
+      element.namespaceURI = namespace;
+      return element;
+    }
     createTextNode(text) { return new DomText(text, this); }
     createComment(text) { return new DomText(text, this); }
   }
@@ -542,6 +547,10 @@ test('settings mute item: muting with displayTitle shows the full title immediat
     const item = findElement(container, (node) => node.getAttribute('data-dsh-notify-mute-item') === 'session-long-identifier');
     assert.ok(item, 'the session menu mute item is rendered');
     assert.equal(item.getAttribute('data-muted'), 'false');
+    const glyph = findElement(item, (node) => node.getAttribute('class') === 'ntf_menuItemGlyph');
+    assert.ok(glyph, 'the menu item renders its glyph');
+    assert.equal(glyph.getAttribute('aria-hidden'), 'true');
+    assert.equal(glyph.getAttribute('stroke-width'), '1.75', 'SVG attributes are preserved');
     await act(async () => { item.click(); });
     assert.deepEqual(runtime.calls.rememberSessionTitle, [
       { sessionId: 'session-long-identifier', title: 'Muted Build Pipeline' },
@@ -553,6 +562,7 @@ test('settings mute item: muting with displayTitle shows the full title immediat
     await act(async () => { item.click(); });
     assert.equal(runtime.state.mutedSessionTitles['session-long-identifier'], undefined, 'the optimistic title is cleared on unmute');
     assert.equal(item.getAttribute('data-muted'), 'false');
+    assert.equal(findElement(item, (node) => node.getAttribute('class') === 'ntf_menuItemGlyph')?.getAttribute('aria-hidden'), 'true', 'the glyph stays decorative in both states');
   } finally {
     if (container.parentNode) container.parentNode.removeChild(container);
   }
