@@ -323,13 +323,6 @@ export interface WindowLike extends EventTargetLike {
   readonly document?: DocumentLike | undefined;
 }
 
-/** Minimal Web Storage contract. */
-export interface StorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-}
-
 /** Minimal navigator contract (locks, badge, language). */
 export interface NavigatorLike {
   readonly locks?: LockManagerLike | undefined;

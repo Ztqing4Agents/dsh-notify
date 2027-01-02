@@ -1440,21 +1440,22 @@ test('runtime: mutedSessionWorkspaces from /health reach the state snapshot and 
   }
 });
 
-test('runtime: mutedSessionIdSet mirrors the current mutedSessionIds for O(1) sidebar badge lookups', async () => {
+test('runtime: openSession forwards a non-empty session id to ctx.uiWorkspace and never throws', async () => {
   const host = makeHost();
-  host.state.settings = makeSettings({ mutedSessionIds: ['sess-a'] });
   const env = await bootRuntime(host);
   try {
-    await until(() => env.runtime.diag.ready, 2000, 'ready');
-    const first = env.runtime.diag.state().mutedSessionIdSet;
-    assert.ok(first !== undefined, 'the snapshot exposes the membership set');
-    assert.equal(first?.has('sess-a'), true);
-    assert.equal(first?.has('sess-b'), false);
-    assert.equal(await env.runtime.updateSettings({ mutedSessionIds: ['sess-b'] }), true);
-    const next = env.runtime.diag.state().mutedSessionIdSet;
-    assert.equal(next?.has('sess-b'), true);
-    assert.equal(next?.has('sess-a'), false);
-    assert.notEqual(next, first, 'a settings change swaps the set so memoized rows re-read');
+    assert.equal(typeof env.runtime.openSession, 'function', 'the runtime exposes openSession for the muted-list jump');
+    env.runtime.openSession('session-z');
+    assert.deepEqual(env.opened, ['session-z'], 'the id is forwarded to uiWorkspace.openSession');
+    env.runtime.openSession('');
+    env.runtime.openSession('   ');
+    assert.deepEqual(env.opened, ['session-z'], 'blank ids are ignored');
+    // A throwing host navigation is swallowed.
+    env.ctx.uiWorkspace.openSession = () => { throw new Error('unknown session'); };
+    assert.doesNotThrow(() => env.runtime.openSession('session-boom'));
+    // A host without uiWorkspace is tolerated.
+    env.ctx.uiWorkspace = undefined;
+    assert.doesNotThrow(() => env.runtime.openSession('session-missing'));
   } finally {
     runtime_dispose(env);
   }

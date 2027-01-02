@@ -721,4 +721,100 @@ test('settings muted list: rows are most-recent-first and carry the workspace na
   }
 });
 
+test('settings muted list: clicking a muted session title closes the view then opens that session', async () => {
+  const order = [];
+  const runtime = makeRuntime(baseState({
+    settings: { ...defaultSettings(), mutedSessionIds: ['session-alpha', 'session-beta'] },
+    mutedSessionTitles: { 'session-alpha': 'Refactor build' },
+    mutedSessionWorkspaces: { 'session-alpha': 'dsh-notify' },
+  }));
+  runtime.openSession = (sessionId) => order.push(`open:${sessionId}`);
+  const close = () => order.push('close');
+  const container = dom.document.createElement('div');
+  dom.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => { root.render(React.createElement(SettingsSection, { runtime, close })); });
+    const toggle = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-toggle') === '');
+    assert.ok(toggle, 'the muted summary row exposes a toggle button');
+    await act(async () => { toggle.click(); });
+    const openAlpha = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-open') === 'session-alpha');
+    assert.ok(openAlpha, 'a muted row exposes the jump control when the runtime can open sessions');
+    assert.equal(openAlpha.tagName, 'BUTTON');
+    assert.equal(openAlpha.getAttribute('type'), 'button');
+    assert.equal(openAlpha.getAttribute('class'), 'ntf_mutedOpen');
+    // The label and workspace sit inside the jump button; the unmute action stays a sibling.
+    assert.equal(findElement(openAlpha, (node) => node.getAttribute('class') === 'ntf_mutedId')?.textContent, 'Refactor build');
+    assert.equal(findElement(openAlpha, (node) => node.getAttribute('class') === 'ntf_mutedWorkspace')?.textContent, 'dsh-notify');
+    const alphaItem = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-item') === 'session-alpha');
+    const removeAlpha = findElement(alphaItem, (node) => node.getAttribute('aria-label') === '取消静音 Refactor build');
+    assert.equal(removeAlpha?.tagName, 'BUTTON');
+    assert.equal(openAlpha.contains(removeAlpha), false, 'the unmute button is not nested inside the jump button');
+    await act(async () => { openAlpha.click(); });
+    assert.deepEqual(order, ['close', 'open:session-alpha'], 'close runs first, then the row session id is opened');
+    // Unmuting a row never closes the view or navigates.
+    const betaItem = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-item') === 'session-beta');
+    const removeBeta = findElement(betaItem, (node) => node.getAttribute('aria-label') === '取消静音 session-beta');
+    await act(async () => { removeBeta.click(); });
+    assert.deepEqual(order, ['close', 'open:session-alpha'], 'the unmute action does not navigate');
+    assert.deepEqual(runtime.calls.updateSettings.at(-1), { mutedSessionIds: ['session-alpha'] });
+  } finally {
+    if (container.parentNode) container.parentNode.removeChild(container);
+  }
+});
+
+test('settings muted list: a throwing close action never blocks opening the session', async () => {
+  const order = [];
+  const runtime = makeRuntime(baseState({
+    settings: { ...defaultSettings(), mutedSessionIds: ['session-alpha'] },
+    mutedSessionTitles: { 'session-alpha': 'Refactor build' },
+  }));
+  runtime.openSession = (sessionId) => order.push(`open:${sessionId}`);
+  const close = () => { order.push('close'); throw new Error('view already gone'); };
+  const container = dom.document.createElement('div');
+  dom.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => { root.render(React.createElement(SettingsSection, { runtime, close })); });
+    const toggle = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-toggle') === '');
+    await act(async () => { toggle.click(); });
+    const openAlpha = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-open') === 'session-alpha');
+    assert.ok(openAlpha);
+    await act(async () => { openAlpha.click(); });
+    assert.deepEqual(order, ['close', 'open:session-alpha'], 'the navigation still runs after the close error is swallowed');
+  } finally {
+    if (container.parentNode) container.parentNode.removeChild(container);
+  }
+});
+
+test('settings muted list: without runtime.openSession the titles stay plain non-button nodes', async () => {
+  const closeCalls = [];
+  const runtime = makeRuntime(baseState({
+    settings: { ...defaultSettings(), mutedSessionIds: ['session-alpha'] },
+    mutedSessionTitles: { 'session-alpha': 'Refactor build' },
+  }));
+  assert.equal(runtime.openSession, undefined, 'the default double cannot open sessions');
+  const close = () => closeCalls.push('close');
+  const container = dom.document.createElement('div');
+  dom.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => { root.render(React.createElement(SettingsSection, { runtime, close })); });
+    const toggle = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-toggle') === '');
+    await act(async () => { toggle.click(); });
+    assert.equal(findElement(container, (node) => node.hasAttribute('data-dsh-notify-muted-open')), null, 'no jump button is rendered');
+    const item = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-item') === 'session-alpha');
+    const meta = findElement(item, (node) => node.getAttribute('class') === 'ntf_mutedMeta');
+    assert.equal(meta?.tagName, 'DIV', 'the meta block stays a plain div');
+    assert.equal(findElement(meta, (node) => node.getAttribute('class') === 'ntf_mutedId')?.textContent, 'Refactor build');
+    const buttons = findAllElements(item, (node) => node.tagName === 'BUTTON');
+    assert.deepEqual(buttons.map((node) => node.getAttribute('aria-label')), ['取消静音 Refactor build'], 'only the unmute button remains');
+    // Clicking the title text is inert: no close, no navigation.
+    await act(async () => { meta.click(); });
+    assert.deepEqual(closeCalls, [], 'the plain title never closes the view');
+  } finally {
+    if (container.parentNode) container.parentNode.removeChild(container);
+  }
+});
+
 test.after(() => { dom.uninstall(); });

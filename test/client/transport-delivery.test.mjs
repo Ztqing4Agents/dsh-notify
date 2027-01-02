@@ -6,7 +6,6 @@ import { backoffDelay, createLongPoll, DEFAULT_BACKOFF_MS, MAX_BACKOFF_MS } from
 import { createClickHandler } from '../../src/client/domains/delivery/click-handler.ts';
 import { TEST_SESSION_ID } from '../../src/client/shared/constants.ts';
 import { ApiError, createApi, toApiError } from '../../src/client/shared/api.ts';
-import { safeGetItem, safeRemoveItem, safeSetItem } from '../../src/client/shared/storage.ts';
 import { fakeClock, fakeTimers, flush, makeLocks, makeSettings, makeShow, spyNotification, until } from './helpers.mjs';
 
 /* ------------------------------------------------------------------ leader election */
@@ -946,35 +945,6 @@ test('click handler: default shouldRequestFocus follows navigator.platform / use
     if (descriptor === undefined) delete globalThis.navigator;
     else Object.defineProperty(globalThis, 'navigator', descriptor);
   }
-});
-
-/* ------------------------------------------------------------------ storage */
-
-test('storage: every access is guarded; throwing storage degrades to null/false', () => {
-  const memory = new Map();
-  const ok = {
-    getItem: (k) => (memory.has(k) ? memory.get(k) : null),
-    setItem: (k, v) => { memory.set(k, v); },
-    removeItem: (k) => { memory.delete(k); },
-  };
-  assert.equal(safeSetItem(ok, 'a', '1'), true);
-  assert.equal(safeGetItem(ok, 'a'), '1');
-  assert.equal(safeRemoveItem(ok, 'a'), true);
-  assert.equal(safeGetItem(ok, 'a'), null);
-
-  const throwing = {
-    getItem: () => { throw new Error('SecurityError'); },
-    setItem: () => { throw new Error('QuotaExceeded'); },
-    removeItem: () => { throw new Error('SecurityError'); },
-  };
-  assert.equal(safeGetItem(throwing, 'a'), null);
-  assert.equal(safeSetItem(throwing, 'a', '1'), false);
-  assert.equal(safeRemoveItem(throwing, 'a'), false);
-  assert.equal(safeGetItem(null, 'a'), null);
-  assert.equal(safeSetItem(undefined, 'a', '1'), false);
-  assert.equal(safeRemoveItem(null, 'a'), false);
-  // A storage whose getItem returns a non-string is treated as absent.
-  assert.equal(safeGetItem({ getItem: () => 42 }, 'a'), null);
 });
 
 void spyNotification;

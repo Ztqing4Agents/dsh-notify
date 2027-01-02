@@ -20,16 +20,16 @@ import type {
 } from './types.ts';
 
 /** Route prefix owned by the plugin. */
-export const API_BASE = '/api/dsh-notify';
+const API_BASE = '/api/dsh-notify';
 
 /** Long-Poll server wait, in seconds (Host clamps to 25). */
-export const LONG_POLL_SECONDS = 25;
+const LONG_POLL_SECONDS = 25;
 
 /** Client-side hard timeout for one Long-Poll request, in milliseconds. */
-export const LONG_POLL_TIMEOUT_MS = 35_000;
+const LONG_POLL_TIMEOUT_MS = 35_000;
 
 /** Per-request timeout for ordinary JSON calls, in milliseconds. */
-export const REQUEST_TIMEOUT_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 15_000;
 
 /** Typed failure raised for any non-2xx response or malformed payload. */
 export class ApiError extends Error {

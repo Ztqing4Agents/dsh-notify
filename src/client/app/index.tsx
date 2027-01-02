@@ -33,22 +33,22 @@ import { SessionRowMuteBadge } from '../domains/settings/SessionRowMuteBadge.tsx
 export const inject = ['uiSession', 'uiWorkspace', 'locale', 'slots'];
 
 /** Key of the bundle config cell: the package name the host dispatches on its detail page. */
-export const BUNDLE_CONFIG_KEY = '@ztqing4agents/dsh-notify';
+const BUNDLE_CONFIG_KEY = '@ztqing4agents/dsh-notify';
 
 /** Locale namespace declared by the `plugins.bundle.config` registration. */
-export const SETTINGS_LOCALE_NS = 'pluginManager';
+const SETTINGS_LOCALE_NS = 'pluginManager';
 
 /** Registration id of the session context-menu mute row. */
-export const SESSION_MUTE_ITEM_ID = 'dsh-notify:session-mute';
+const SESSION_MUTE_ITEM_ID = 'dsh-notify:session-mute';
 
 /** Order of the mute row among the Legacy external session menu items. */
-export const SESSION_MUTE_ITEM_ORDER = 500;
+const SESSION_MUTE_ITEM_ORDER = 500;
 
 /** Registration id of the session-row mute badge. */
-export const SESSION_ROW_MUTE_BADGE_ID = 'dsh-notify:session-mute-badge';
+const SESSION_ROW_MUTE_BADGE_ID = 'dsh-notify:session-mute-badge';
 
 /** Order of the mute badge among the sidebar session-row trailing icons. */
-export const SESSION_ROW_MUTE_BADGE_ORDER = 500;
+const SESSION_ROW_MUTE_BADGE_ORDER = 500;
 
 /**
  * Register the native UI seats through the host slot service. Each seat is

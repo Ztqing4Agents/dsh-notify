@@ -13,6 +13,7 @@
  * accessible label, styled only with `ntf_*` classes and host `--dsw-*` tokens.
  */
 import type { ReactElement } from 'react';
+import { BellGlyph } from './BellGlyph.tsx';
 import { toggleMutedSession, isSessionMuted } from './pure.ts';
 import type { SettingsRuntimeView } from './runtime-view.ts';
 import { useRuntimeState, useSettingsRuntime, useTranslate } from './useSettingsRuntime.ts';
@@ -30,32 +31,6 @@ export interface SessionMenuMuteItemProps {
   useMenuOpenState?: UseMenuOpenState | undefined;
   /** Runtime injected by tests / previews; defaults to the page runtime created by `apply`. */
   runtime?: SettingsRuntimeView | null | undefined;
-}
-
-/**
- * Linear bell glyph: a struck-through bell when muting, a plain bell when unmuting.
- * @param props - muted state.
- * @returns the decorative inline SVG.
- */
-function MuteMenuGlyph(props: { muted: boolean }): ReactElement {
-  return (
-    <svg
-      width={14}
-      height={14}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.75}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className="ntf_menuItemGlyph"
-    >
-      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
-      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-      {!props.muted ? <path d="M2 2l20 20" /> : null}
-    </svg>
-  );
 }
 
 /**
@@ -105,7 +80,7 @@ export function SessionMenuMuteItem(props: SessionMenuMuteItemProps): ReactEleme
       aria-label={ariaLabel}
       onClick={onClick}
     >
-      <MuteMenuGlyph muted={muted} />
+      <BellGlyph size={14} struck={!muted} className="ntf_menuItemGlyph" />
       <span className="ntf_menuItemLabel">{label}</span>
     </button>
   );

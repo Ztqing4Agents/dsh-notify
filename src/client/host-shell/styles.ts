@@ -14,10 +14,10 @@ import settingsCss from '../domains/settings/settings.css';
 export const STYLE_ID = 'dsh-notify/client.css';
 
 /** Attribute carrying the plugin style identity. */
-export const STYLE_ATTRIBUTE = 'data-plugin-css';
+const STYLE_ATTRIBUTE = 'data-plugin-css';
 
 /** Full stylesheet text: the settings page styles (the token sheet is static reference only). */
-export const STYLESHEET: string = settingsCss;
+const STYLESHEET: string = settingsCss;
 
 /** Whether this page already holds the plugin style element. */
 let installed: { remove(): void } | null = null;

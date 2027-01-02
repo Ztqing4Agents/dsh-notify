@@ -260,6 +260,26 @@
   min-width: 0;
 }
 
+.ntf_mutedOpen {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 160px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ntf_mutedOpen:hover .ntf_mutedId,
+.ntf_mutedOpen:focus-visible .ntf_mutedId {
+  color: var(--dsw-alias-label-primary);
+}
+
 .ntf_mutedId {
   min-width: 0;
   font-size: 13px;

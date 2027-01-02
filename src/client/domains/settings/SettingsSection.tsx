@@ -46,7 +46,7 @@ export interface SettingsSectionProps {
   form?: unknown;
   /** Runtime injected by tests / previews; defaults to the page runtime created by `apply`. */
   runtime?: SettingsRuntimeView | null | undefined;
-  /** Host leave action (unused by this view: it never navigates away). */
+  /** Host leave action: dismisses the detail view before jumping to a muted session. */
   close?: (() => void) | undefined;
 }
 
@@ -76,7 +76,7 @@ export function SettingsSummaryView(props: SettingsSectionProps = {}): ReactElem
  */
 export function SettingsSection(props: SettingsSectionProps = {}): ReactElement {
   if (props.view === 'summary') return <SettingsSummaryView runtime={props.runtime} />;
-  return <SettingsPageView runtime={props.runtime} />;
+  return <SettingsPageView runtime={props.runtime} close={props.close} />;
 }
 
 /**
@@ -173,6 +173,17 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
     void runtime.updateSettings(patch);
   };
 
+  // Clicking a muted-session title closes the plugin detail view and jumps to that session;
+  // a runtime without `openSession` (static previews) leaves the titles non-interactive.
+  const onOpenSession = runtime?.openSession === undefined ? undefined : (sessionId: string): void => {
+    try {
+      props.close?.();
+    } catch {
+      // A throwing host close action must not block the navigation.
+    }
+    runtime?.openSession?.(sessionId);
+  };
+
   const onDeveloperChange = (next: boolean): void => {
     setDeveloperOpen(next);
     // Opening the diagnostics panel re-reads the live menu-bar state and unread count.
@@ -225,6 +236,7 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
         menubarVisible={menubarVisible}
         mutedSessionTitles={state.mutedSessionTitles}
         mutedSessionWorkspaces={state.mutedSessionWorkspaces ?? {}}
+        onOpenSession={onOpenSession}
         update={update}
         t={t}
         idPrefix={baseId}

@@ -67,7 +67,7 @@ export interface LongPollOptions {
 export const DEFAULT_BACKOFF_MS: readonly number[] = [500, 1000, 2000, 5000];
 
 /** Relative jitter around a backoff step (+/-20%). */
-export const BACKOFF_JITTER_RATIO = 0.2;
+const BACKOFF_JITTER_RATIO = 0.2;
 
 /** Hard ceiling of one backoff wait in milliseconds (the 5s step + 20% jitter). */
 export const MAX_BACKOFF_MS = 6000;

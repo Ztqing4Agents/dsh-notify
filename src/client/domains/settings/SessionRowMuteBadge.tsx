@@ -9,6 +9,7 @@
  * Styled only with `ntf_*` classes and host `--dsw-*` tokens.
  */
 import type { ReactElement } from 'react';
+import { BellGlyph } from './BellGlyph.tsx';
 import { isSessionMuted } from './pure.ts';
 import type { SettingsRuntimeView } from './runtime-view.ts';
 import { useRuntimeState, useSettingsRuntime, useTranslate } from './useSettingsRuntime.ts';
@@ -22,31 +23,6 @@ export interface SessionRowMuteBadgeProps {
 }
 
 /**
- * Linear struck-bell glyph marking a muted session row.
- * @returns the decorative inline SVG.
- */
-function MuteBadgeGlyph(): ReactElement {
-  return (
-    <svg
-      width={12}
-      height={12}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.75}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className="ntf_rowMuteGlyph"
-    >
-      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
-      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-      <path d="M2 2l20 20" />
-    </svg>
-  );
-}
-
-/**
  * Render the mute badge for one sidebar session row.
  *
  * @param props - host owner props + optional runtime.
@@ -57,9 +33,7 @@ export function SessionRowMuteBadge(props: SessionRowMuteBadgeProps): ReactEleme
   const state = useRuntimeState(runtime);
   const t = useTranslate(runtime, state);
   if (state.settings.muteEnabled === false) return null;
-  const muted = state.mutedSessionIdSet !== undefined
-    ? state.mutedSessionIdSet.has(props.sessionId)
-    : isSessionMuted(state.settings.mutedSessionIds, props.sessionId);
+  const muted = isSessionMuted(state.settings.mutedSessionIds, props.sessionId);
   if (!muted) return null;
   const tooltip = t('settings.muted.rowBadgeTooltip');
   return (
@@ -69,7 +43,7 @@ export function SessionRowMuteBadge(props: SessionRowMuteBadgeProps): ReactEleme
       title={tooltip}
       aria-label={tooltip}
     >
-      <MuteBadgeGlyph />
+      <BellGlyph size={12} struck className="ntf_rowMuteGlyph" />
     </span>
   );
 }

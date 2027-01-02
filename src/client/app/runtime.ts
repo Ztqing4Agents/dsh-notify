@@ -77,7 +77,7 @@ export const TEST_SESSION_KEY = '__DSH_NOTIFY_TEST_SESSION__';
 export const DEBUG_GLOBAL = '__dshNotify';
 
 /** Global key of the live translator shared with the settings components. */
-export const DEBUG_I18N_KEY = '__dshNotifyI18n';
+const DEBUG_I18N_KEY = '__dshNotifyI18n';
 
 /** Stable `compatHint` value: a newer-than-supported Host with repeated malformed events. */
 export const COMPAT_HINT_UNKNOWN_HOST = 'unknown-host';
@@ -133,8 +133,6 @@ export interface RuntimeState {
   mutedSessionTitles: Record<string, string>;
   /** Best-effort owning workspace names for the muted session ids (from /health). */
   mutedSessionWorkspaces: Record<string, string>;
-  /** O(1) membership view of `settings.mutedSessionIds` (same ids, stable until settings change). */
-  mutedSessionIdSet?: ReadonlySet<string> | undefined;
 }
 
 /** Injectable dependencies of the runtime (all optional except `ctx`). */
@@ -177,6 +175,8 @@ export interface AppRuntime {
   refreshHealth(): Promise<void>;
   /** Remember a session title in memory so the settings page shows it before /health resolves. */
   rememberSessionTitle(sessionId: string, title: string): void;
+  /** Open one session through the host (`ctx.uiWorkspace.openSession`); never throws. */
+  openSession?: ((sessionId: string) => void) | undefined;
   /** Apply a partial settings patch through `POST /settings`; resolves to whether it landed. */
   updateSettings(patch: SettingsPatch): Promise<boolean>;
   /** Fire one synthetic test notice through `POST /test`; resolves to the Host answer or null. */
@@ -391,8 +391,6 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   let menubar: MenubarStatus | null = null;
   let mutedSessionTitles: Record<string, string> = {};
   let mutedSessionWorkspaces: Record<string, string> = {};
-  /** Membership view of the current mute list so sidebar rows look it up in O(1). */
-  let mutedSessionIdSet: ReadonlySet<string> = new Set();
   /** In-memory optimistic titles for muted sessions, used only until /health resolves them. */
   const optimisticTitles = new Map<string, string>();
   /** Monotonic /health request sequence: only the latest response may update state. */
@@ -476,7 +474,6 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     const prevMuteEnabled = settings.muteEnabled !== false;
     settings = cloneSettings(next);
     const muted = new Set(settings.mutedSessionIds);
-    mutedSessionIdSet = muted;
     for (const id of [...optimisticTitles.keys()]) {
       if (!muted.has(id)) optimisticTitles.delete(id);
     }
@@ -815,7 +812,6 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     menubar,
     mutedSessionTitles: mergedMutedTitles(),
     mutedSessionWorkspaces,
-    mutedSessionIdSet,
   });
 
   const getSnapshot = (): RuntimeState => {
@@ -961,6 +957,15 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       if (trimmed === '') return;
       optimisticTitles.set(sessionId, trimmed);
       notifyListeners();
+    },
+    openSession(sessionId: string): void {
+      if (typeof sessionId !== 'string' || sessionId.trim() === '') return;
+      try {
+        const workspace = ctx.uiWorkspace;
+        if (workspace !== undefined && workspace !== null) workspace.openSession(sessionId);
+      } catch {
+        // A failing host navigation must never break the settings page.
+      }
     },
     async refreshSettings(): Promise<void> {
       try {

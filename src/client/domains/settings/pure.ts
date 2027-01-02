@@ -111,19 +111,6 @@ export function idleOptions(minutes: number): readonly IdleOption[] {
   return [...base, { value: String(minutes), minutes, labelKey: 'settings.idle.option.custom' }];
 }
 
-/** Whether a stored idle value is one of the offered presets. */
-export function isIdlePreset(minutes: number): boolean {
-  return IDLE_PRESET_MINUTES.includes(minutes);
-}
-
-/** Build a settings patch for one idle segment value (returns null when not a valid minutes value). */
-export function patchIdleOption(value: string): SettingsPatch | null {
-  if (!/^\d{1,2}$/.test(value)) return null;
-  const minutes = Number(value);
-  if (!Number.isInteger(minutes) || minutes < 0 || minutes > 60) return null;
-  return { idleAwayMinutes: minutes };
-}
-
 /** Build a settings patch for one visible event switch. */
 export function patchEventSwitch(view: EventSwitchView, next: boolean): SettingsPatch {
   return { events: eventSwitchPatch(view, next) };
@@ -193,11 +180,6 @@ export function sameSettingsPatch(settings: Settings, patch: SettingsPatch): boo
     }
   }
   return true;
-}
-
-/** Whether the current settings already equal the schema defaults (muted sessions aside). */
-export function isDefaultSettings(settings: Settings): boolean {
-  return defaultsPatch(settings) === null;
 }
 
 /**

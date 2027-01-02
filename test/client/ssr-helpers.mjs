@@ -26,6 +26,7 @@ const SOURCES = {
   rulesCard: 'domains/settings/RulesCard.tsx',
   menuItem: 'domains/settings/SessionMenuMuteItem.tsx',
   rowBadge: 'domains/settings/SessionRowMuteBadge.tsx',
+  bellGlyph: 'domains/settings/BellGlyph.tsx',
   pure: 'domains/settings/pure.ts',
   runtimeView: 'domains/settings/runtime-view.ts',
   styles: 'host-shell/styles.ts',

@@ -30,7 +30,7 @@
 
 ## StreamEvent（指针 + 语义）
 
-事件形状以 `src/client/shared/types.ts` 的 `StreamEvent` 为真源，常量见 `lib/shared/constants.js`；`kind` 取 `STREAM_KINDS` 四种值，`FocusEvent` 为 `focus` 事件形状。
+事件形状以 `src/client/shared/types.ts` 的 `StreamEvent` 为真源；`kind` 取 `show` / `withdraw` / `settings` / `focus` 四种值，`FocusEvent` 为 `focus` 事件形状。
 - `focus`：`{ seq, time, kind: 'focus', sessionId }`；由菜单栏 `open:<sessionId>` 经 `queue.focusSession(sessionId)` 发布，客户端切会话、不构造通知。
 - `bootId` 是 Host 进程身份（每次 `apply` 一个 `randomUUID()`）；`seq` 同 `bootId` 内严格递增、所有事件占号；环形缓冲 `RING_CAPACITY` 溢出淘汰最旧。
 - `show`：`detail` 为清洗后的单行纯文本；`key` / `tag` 见下节「单会话单通知」。
@@ -57,7 +57,7 @@
 
 - **单会话单通知**：`key = sessionId`，`tag = TAG_PREFIX + key`；同会话新 `show` 覆盖旧条目，Client 同 `key` 先关旧实例。
 - **Host 设置过滤**（合成除外）：与 `isNoticeAllowed` 同规则，任一拦截成立即不发布。
-- **高优先级不延迟、不合并**：`HIGH_PRIORITY_KINDS` 立即发布，不参与也不重置突发窗口。
+- **高优先级不延迟、不合并**：`approval` / `choice` / `input` / `failed` 立即发布，不参与也不重置突发窗口。
 - **突发合并**（`BURST_WINDOW_MS`，仅 `completed`、非合成且 `events.burst !== false`）：第一条立即以自身 key 发布并开窗；窗口内后续 `completed` 只记入集合；
   到期集合非空则发摘要 `show`；`events.burst = false` 时每条直接发布。
 - **合成通知**（`/test`）：`input.test === true` 时绕过 Host 过滤与突发合并，`key = sessionId = 'dsh-notify-test'`（`tag` 同 `TAG_PREFIX` 规则）、`source = 'test'`、`meta = { test: 'true' }`；

@@ -21,6 +21,8 @@ export interface SettingsRuntimeView {
   refreshHealth?: (() => Promise<void>) | undefined;
   /** Optional in previews/fakes: remember a host title synchronously for immediate display. */
   rememberSessionTitle?: ((sessionId: string, title: string) => void) | undefined;
+  /** Optional in previews/fakes: open a session through the host (muted-list title click). */
+  openSession?: ((sessionId: string) => void) | undefined;
   readonly translate: Translate;
 }
 

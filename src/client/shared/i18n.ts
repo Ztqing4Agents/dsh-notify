@@ -44,7 +44,7 @@ const CATALOGUES: Record<Locale, Record<string, string>> = {
 };
 
 /** Locale used when the environment does not state a supported one. */
-export const DEFAULT_LOCALE: Locale = 'zh';
+const DEFAULT_LOCALE: Locale = 'zh';
 
 /**
  * Normalize a BCP-47 language tag to a supported locale.

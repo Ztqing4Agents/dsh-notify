@@ -37,6 +37,8 @@ export interface RulesCardProps {
   mutedSessionTitles: Record<string, string>;
   /** Resolved owning workspace names for the muted sessions (optional; defaults to empty). */
   mutedSessionWorkspaces?: Record<string, string> | undefined;
+  /** Jump to a muted session when its title is clicked (absent in static previews). */
+  onOpenSession?: ((sessionId: string) => void) | undefined;
   /** Submit one settings patch. */
   update: (patch: SettingsPatch) => void;
   /** Live translator. */
@@ -161,14 +163,29 @@ export function RulesCard(props: RulesCardProps): ReactElement {
             {rows.length === 0 ? (
               <span className="ntf_mutedEmpty">{t('settings.muted.empty')}</span>
             ) : (
-              rows.map((row) => (
-                <div className="ntf_mutedItem" key={row.sessionId} data-dsh-notify-muted-item={row.sessionId}>
-                  <div className="ntf_mutedMeta">
+              rows.map((row) => {
+                const meta = (
+                  <>
                     <span className="ntf_mutedId" title={row.title === '' ? undefined : row.title}>{row.label}</span>
                     {row.workspaceName !== '' ? (
                       <span className="ntf_mutedWorkspace">{row.workspaceName}</span>
                     ) : null}
-                  </div>
+                  </>
+                );
+                return (
+                  <div className="ntf_mutedItem" key={row.sessionId} data-dsh-notify-muted-item={row.sessionId}>
+                    {props.onOpenSession === undefined ? (
+                      <div className="ntf_mutedMeta">{meta}</div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ntf_mutedOpen"
+                        data-dsh-notify-muted-open={row.sessionId}
+                        onClick={() => props.onOpenSession?.(row.sessionId)}
+                      >
+                        {meta}
+                      </button>
+                    )}
                   <Button
                     variant="ghost"
                     size="sm"
@@ -177,8 +194,9 @@ export function RulesCard(props: RulesCardProps): ReactElement {
                   >
                     {t('settings.muted.remove')}
                   </Button>
-                </div>
-              ))
+                  </div>
+                );
+              })
             )}
           </div>
           {muted.length >= 2 ? (

@@ -292,31 +292,19 @@ export function apply(ctx, config, options) {
   };
 
   /**
-   * Lazily resolve `ctx.sessionQuery` (not injected: the routes work without it).
+   * Lazily resolve an optional host service (not injected: the routes work without it).
+   * `host.get(name)` wins; a missing (undefined/null) or throwing lookup falls back to
+   * the direct `host[name]` property, and any failure answers undefined.
+   * @param {string} name - service name (`sessionQuery`, `workspaceRegistry`, ...).
    * @returns {unknown} the service, or undefined.
    */
-  const sessionQuery = () => {
-    try {
-      if (typeof host.get === 'function') return host.get('sessionQuery');
-      return host.sessionQuery;
-    } catch {
-      return undefined;
-    }
-  };
-
-  /**
-   * Lazily resolve the host `workspaceRegistry` service (optional: a host without it
-   * simply yields no workspace names). Prefers `host.get('workspaceRegistry')` and falls
-   * back to the direct `host.workspaceRegistry` property.
-   * @returns {unknown} the service, or undefined.
-   */
-  const workspaceRegistry = () => {
+  const resolveHostService = (name) => {
     try {
       if (typeof host.get === 'function') {
-        const viaGet = host.get('workspaceRegistry');
+        const viaGet = host.get(name);
         if (viaGet !== undefined && viaGet !== null) return viaGet;
       }
-      return host.workspaceRegistry;
+      return /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (host))[name];
     } catch {
       return undefined;
     }
@@ -352,7 +340,7 @@ export function apply(ctx, config, options) {
     if (current.muteEnabled === false) return {};
     const ids = current.mutedSessionIds ?? [];
     if (ids.length === 0) return {};
-    const registry = workspaceRegistry();
+    const registry = resolveHostService('workspaceRegistry');
     if (typeof registry !== 'object' || registry === null) return {};
     const resolve = /** @type {{resolveBySession?: (sessionId: string) => unknown}} */ (registry).resolveBySession;
     if (typeof resolve !== 'function') return {};
@@ -384,7 +372,7 @@ export function apply(ctx, config, options) {
 
   /** Shared title resolver for enrichment, unread-title backfill and /health. */
   const titleResolver = createSessionTitleResolver({
-    getSessionQuery: sessionQuery,
+    getSessionQuery: () => resolveHostService('sessionQuery'),
     ttlMs: MUTED_TITLE_CACHE_TTL_MS,
     maxEntries: MAX_MUTED_TITLE_LOOKUPS * 4,
     defaultConcurrency: MUTED_TITLE_CONCURRENCY,
@@ -398,7 +386,7 @@ export function apply(ctx, config, options) {
    * @returns {Promise<{sessionTitle?: string, detail?: string}>} patch fields that are non-empty.
    */
   const readEnrichment = async (sessionId) => {
-    const query = sessionQuery();
+    const query = resolveHostService('sessionQuery');
     if (query === undefined || query === null) return {};
     const [titleResult, snippetResult] = await Promise.allSettled([
       titleResolver.read(sessionId, { timeoutMs: deps.enrichTimeoutMs }),
@@ -672,7 +660,7 @@ export function apply(ctx, config, options) {
     const sources = {
       sessions: /** @type {{get?: (id: string) => unknown}} */ (host.sessions),
       agentSessions,
-      sessionQuery,
+      sessionQuery: () => resolveHostService('sessionQuery'),
     };
     await restoreSessions(ids, sources);
   };
@@ -846,7 +834,7 @@ export function apply(ctx, config, options) {
         const sources = {
           sessions: /** @type {{get?: (id: string) => unknown}} */ (host.sessions),
           agentSessions,
-          sessionQuery,
+          sessionQuery: () => resolveHostService('sessionQuery'),
         };
         void restoreSessions([agent.id], sources).catch(() => undefined);
       });

@@ -66,10 +66,11 @@ function baseState(patch = {}) {
   };
 }
 
-const mods = await loadClientModules(['section', 'menuItem', 'rowBadge', 'pure', 'entry', 'runtime', 'developer', 'desktopCard', 'menubarCard', 'rulesCard']);
+const mods = await loadClientModules(['section', 'menuItem', 'rowBadge', 'bellGlyph', 'pure', 'entry', 'runtime', 'developer', 'desktopCard', 'menubarCard', 'rulesCard']);
 const { SettingsSection, SettingsConfigView, SettingsSummaryView } = mods.section;
 const { SessionMenuMuteItem } = mods.menuItem;
 const { SessionRowMuteBadge } = mods.rowBadge;
+const { BellGlyph } = mods.bellGlyph;
 const { DeveloperPanel } = mods.developer;
 const { DesktopNotifyCard } = mods.desktopCard;
 const { MenubarCard } = mods.menubarCard;
@@ -366,15 +367,25 @@ test('ssr: SessionRowMuteBadge renders a struck bell only for muted sessions whi
     renderToStaticMarkup(createElement(SessionRowMuteBadge, { sessionId: 'session-z', runtime: runtimeOff })),
     '',
   );
-  // The O(1) membership set drives the lookup when the snapshot carries one.
-  const runtimeSet = makeRuntime(baseState({
-    settings: { ...defaultSettings(), mutedSessionIds: ['session-set'] },
-    mutedSessionIdSet: new Set(['session-set']),
-  }));
-  assert.ok(
-    renderToStaticMarkup(createElement(SessionRowMuteBadge, { sessionId: 'session-set', runtime: runtimeSet }))
-      .includes('data-dsh-notify-row-muted="session-set"'),
-  );
+});
+
+test('ssr: BellGlyph renders a decorative bell with the strike line only when struck', () => {
+  const struck = renderToStaticMarkup(createElement(BellGlyph, { size: 14, struck: true, className: 'ntf_menuItemGlyph' }));
+  assert.ok(struck.includes('width="14"') && struck.includes('height="14"'), 'the size sets both dimensions');
+  assert.ok(struck.includes('viewBox="0 0 24 24"'));
+  assert.ok(struck.includes('stroke="currentColor"'), 'the colour follows the surrounding ntf_* class');
+  assert.ok(struck.includes('stroke-width="1.75"'));
+  assert.ok(struck.includes('aria-hidden="true"'), 'the glyph is decorative');
+  assert.ok(struck.includes('class="ntf_menuItemGlyph"'), 'the class name is passed through');
+  assert.ok(struck.includes('d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"'));
+  assert.ok(struck.includes('d="M13.73 21a2 2 0 0 1-3.46 0"'));
+  assert.ok(struck.includes('d="M2 2l20 20"'), 'a struck bell carries the diagonal line');
+  assert.equal(struck.includes('<button'), false);
+  const plain = renderToStaticMarkup(createElement(BellGlyph, { size: 12, struck: false, className: 'ntf_rowMuteGlyph' }));
+  assert.ok(plain.includes('width="12"') && plain.includes('height="12"'));
+  assert.ok(plain.includes('class="ntf_rowMuteGlyph"'));
+  assert.equal(plain.includes('d="M2 2l20 20"'), false, 'a plain bell has no strike line');
+  assert.ok(plain.includes('aria-hidden="true"'));
 });
 
 test('ssr: RulesCard hides the manage button while muting is off and explains the kept list', () => {
@@ -439,12 +450,6 @@ test('pure: event switch mapping, mute toggles, idle presets, reset diff, diagno
   assert.deepEqual(pure.idleOptions(3).map((o) => o.value), ['0', '1', '3', '5']);
   assert.deepEqual(pure.idleOptions(7).map((o) => o.value), ['0', '1', '3', '5', '7']);
   assert.equal(pure.idleOptions(7)[4].labelKey, 'settings.idle.option.custom');
-  assert.equal(pure.isIdlePreset(3), true);
-  assert.equal(pure.isIdlePreset(7), false);
-  assert.deepEqual(pure.patchIdleOption('5'), { idleAwayMinutes: 5 });
-  assert.deepEqual(pure.patchIdleOption('0'), { idleAwayMinutes: 0 });
-  assert.equal(pure.patchIdleOption('abc'), null);
-  assert.equal(pure.patchIdleOption('61'), null);
 
   // Muted-session rows: resolved title wins, otherwise a truncated id with a tooltip.
   assert.equal(pure.SESSION_ID_SHORT_CHARS, 8);
@@ -467,10 +472,8 @@ test('pure: event switch mapping, mute toggles, idle presets, reset diff, diagno
   );
 
   // Restore-defaults diff: null on defaults, minimal patch otherwise.
-  assert.equal(pure.isDefaultSettings(defaultSettings()), true);
   assert.equal(pure.defaultsPatch(defaultSettings()), null);
   const changed = { ...defaultSettings(), enabled: false, idleAwayMinutes: 1, menubarLeftClick: 'open-menu', mutedSessionIds: ['s1'], events: { ...defaultSettings().events, approval: false } };
-  assert.equal(pure.isDefaultSettings(changed), false);
   // Muted sessions are user data, not a preference: restore defaults leaves them alone.
   assert.deepEqual(pure.defaultsPatch(changed), {
     events: { approval: true },
@@ -1247,14 +1250,13 @@ test('ssr: restore-defaults is enabled once settings differ and the two-step con
   // The reset patch covers every differing field and nothing else.
   assert.deepEqual(pure.defaultsPatch(changed), { enabled: true, menubarShowCount: true });
   assert.equal(pure.defaultsPatch(defaultSettings()), null);
-  assert.equal(pure.isDefaultSettings(defaultSettings()), true);
   assert.deepEqual(pure.defaultsPatch({ ...defaultSettings(), mutedSessionIds: ['s1'] }), null, 'muted sessions never arm a reset');
 });
 
-test('pure: isDefaultSettings / defaultsPatch cover every scalar and event switch', () => {
+test('pure: defaultsPatch covers every scalar and event switch', () => {
   const pure = mods.pure;
   const defaults = defaultSettings();
-  assert.equal(pure.isDefaultSettings(defaults), true, 'the schema defaults are the reference point');
+  assert.equal(pure.defaultsPatch(defaults), null, 'the schema defaults are the reference point');
   const mutations = [
     ['enabled', false], ['completedPolicy', 'never'], ['idleAwayMinutes', 5], ['keepOnReturn', true],
     ['privacyMode', true], ['muteSubagents', false], ['menubarEnabled', false],
@@ -1262,16 +1264,13 @@ test('pure: isDefaultSettings / defaultsPatch cover every scalar and event switc
   ];
   for (const [key, value] of mutations) {
     const changed = { ...defaults, [key]: value };
-    assert.equal(pure.isDefaultSettings(changed), false, `${key} differing makes it non-default`);
     assert.deepEqual(pure.defaultsPatch(changed), { [key]: defaults[key] }, `the patch carries only ${key}`);
   }
   for (const eventKey of Object.keys(defaults.events)) {
     const changed = { ...defaults, events: { ...defaults.events, [eventKey]: false } };
-    assert.equal(pure.isDefaultSettings(changed), false, `events.${eventKey}=false`);
     assert.deepEqual(pure.defaultsPatch(changed), { events: { [eventKey]: true } }, `the events patch carries only ${eventKey}`);
   }
-  // Muted sessions are user data: neither isDefaultSettings nor defaultsPatch touches them.
-  assert.equal(pure.isDefaultSettings({ ...defaults, mutedSessionIds: ['x'] }), true);
+  // Muted sessions are user data: defaultsPatch leaves them alone.
   assert.equal(pure.defaultsPatch({ ...defaults, mutedSessionIds: ['x'] }), null);
   // A full mutation collapses every differing field into one minimal patch.
   const everything = {
@@ -1308,11 +1307,6 @@ test('pure: idleOptions echoes an out-of-preset stored value and stays sorted-co
     assert.ok(zh(option.labelKey, { minutes: option.minutes }).length > 0);
     assert.ok(en(option.labelKey, { minutes: option.minutes }).length > 0);
   }
-  assert.deepEqual(pure.patchIdleOption('5'), { idleAwayMinutes: 5 });
-  assert.equal(pure.patchIdleOption('5.5'), null);
-  assert.equal(pure.patchIdleOption(''), null);
-  assert.equal(pure.patchIdleOption('-1'), null);
-  assert.equal(pure.patchIdleOption('100'), null);
 });
 
 test('pure: describeBanners orders permission -> settings-error -> unknown-host and health returns empty', () => {
