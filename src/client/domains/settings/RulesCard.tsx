@@ -118,7 +118,7 @@ export function RulesCard(props: RulesCardProps): ReactElement {
         />
       </SettingsRow>
 
-      <div className="ntf_row" data-dsh-notify-row="muted">
+      <div className="ntf_row ntf_mutedHead" data-dsh-notify-row="muted">
         <div className="ntf_rowText">
           <span className="ntf_label">{t('settings.muted.title')}</span>
         </div>

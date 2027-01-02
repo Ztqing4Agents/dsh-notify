@@ -47,7 +47,8 @@ export function SessionMenuMuteItem(props: SessionMenuMuteItemProps): ReactEleme
   // hook is absent (SSR previews / direct renders).
   const openState = typeof props.useMenuOpenState === 'function' ? props.useMenuOpenState() : ([true, () => {}] as const);
   const setMenuOpen = openState[1];
-  const title = (props.displayTitle ?? '').trim() === '' ? t('settings.menu.noTitle') : (props.displayTitle ?? '').trim();
+  const rawDisplayTitle = (props.displayTitle ?? '').trim();
+  const title = rawDisplayTitle === '' ? t('settings.menu.noTitle') : rawDisplayTitle;
   const label = muted ? t('settings.menu.unmute') : t('settings.menu.mute');
   const ariaLabel = muted
     ? t('settings.menu.unmuteAria', { title })
@@ -61,8 +62,8 @@ export function SessionMenuMuteItem(props: SessionMenuMuteItemProps): ReactEleme
     }
     if (runtime === null) return;
     const next = toggleMutedSession(state.settings.mutedSessionIds, props.sessionId);
-    if (!muted && next.includes(props.sessionId) && title.trim() !== '') {
-      runtime.rememberSessionTitle?.(props.sessionId, title.trim());
+    if (!muted && next.includes(props.sessionId) && rawDisplayTitle !== '') {
+      runtime.rememberSessionTitle?.(props.sessionId, rawDisplayTitle);
     }
     void runtime.updateSettings({ mutedSessionIds: next });
   };

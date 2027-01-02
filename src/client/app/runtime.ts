@@ -464,7 +464,8 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     return out;
   };
 
-  const setSettings = (next: Settings): void => {
+  const setSettings = (next: Settings, opts?: { skipHealthRefresh?: boolean }): void => {
+    const prevMuted = new Set(settings.mutedSessionIds);
     settings = cloneSettings(next);
     const muted = new Set(settings.mutedSessionIds);
     for (const id of [...optimisticTitles.keys()]) {
@@ -472,8 +473,9 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     }
     syncBadgeCount();
     notifyListeners();
-    // A BroadcastChannel or Long-Poll settings update also needs authoritative titles.
-    if (settings.mutedSessionIds.some((id) => {
+    // Only newly muted ids missing authoritative titles need a /health backfill.
+    if (!opts?.skipHealthRefresh && settings.mutedSessionIds.some((id) => {
+      if (prevMuted.has(id)) return false;
       const title = mutedSessionTitles[id];
       return typeof title !== 'string' || title.trim() === '';
     })) void refreshHealth();
@@ -500,9 +502,14 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   };
 
   /** Merge one validated /health payload into the runtime state (handshake + refresh). */
-  const applyHealthSnapshot = (health: NonNullable<ReturnType<typeof normalizeHealth>>): void => {
-    bootId = health.bootId;
-    seq = health.seq;
+  const applyHealthSnapshot = (
+    health: NonNullable<ReturnType<typeof normalizeHealth>>,
+    { syncCursor }: { syncCursor: boolean },
+  ): void => {
+    if (syncCursor) {
+      bootId = health.bootId;
+      seq = health.seq;
+    }
     pendingCount = health.pendingCount;
     hostVersion = health.hostVersion ?? null;
     supportedHosts = [...(health.supportedHosts ?? [])];
@@ -878,7 +885,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
       if (disposed || seq !== healthRefreshSeq) return;
       const health = normalizeHealth(raw);
       if (health !== null) {
-        applyHealthSnapshot(health);
+        applyHealthSnapshot(health, { syncCursor: true });
       } else {
         note('malformed-health');
         recordMalformed(1);
@@ -922,7 +929,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
         note('malformed-health');
         return;
       }
-      applyHealthSnapshot(health);
+      applyHealthSnapshot(health, { syncCursor: false });
     } catch (error) {
       if (!disposed) note(`health-refresh-failed:${error instanceof ApiError ? error.code : 'network'}`);
     }
@@ -959,7 +966,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
           return false;
         }
         settingsError = null;
-        setSettings(normalized);
+        setSettings(normalized, { skipHealthRefresh: true });
         // Tell the other windows right away; the Host also broadcasts a settings stream
         // event, which every window applies (applying twice is harmless and idempotent).
         bus.post({ type: 'settings', settings: cloneSettings(normalized) });

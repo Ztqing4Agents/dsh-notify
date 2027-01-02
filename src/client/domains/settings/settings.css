@@ -209,6 +209,11 @@
 
 /* ------------------------------------------------------------------ muted sessions */
 
+.ntf_mutedHead {
+  min-height: 44px;
+  box-sizing: border-box;
+}
+
 .ntf_mutedList {
   display: flex;
   flex-direction: column;

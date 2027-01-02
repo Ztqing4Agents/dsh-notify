@@ -558,4 +558,31 @@ test('settings mute item: muting with displayTitle shows the full title immediat
   }
 });
 
+test('settings mute item: blank or absent displayTitle never remembers a fallback optimistic title', async () => {
+  for (const displayTitle of ['', '   ', undefined]) {
+    const runtime = makeRuntime(baseState());
+    const container = dom.document.createElement('div');
+    dom.document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(React.createElement('div', null,
+          React.createElement(SessionMenuMuteItem, { runtime, sessionId: 'sess-untitled', displayTitle }),
+          ...(displayTitle === undefined ? [React.createElement(SessionMenuMuteItem, { runtime, sessionId: 'sess-absent' })] : []),
+        ));
+      });
+      const id = displayTitle === undefined ? 'sess-absent' : 'sess-untitled';
+      const item = findElement(container, (node) => node.getAttribute('data-dsh-notify-mute-item') === id);
+      assert.ok(item, `the mute item for ${JSON.stringify(displayTitle)} is rendered`);
+      assert.ok((item.getAttribute('aria-label') || '').includes('未命名会话'), 'the accessible label still uses the noTitle fallback');
+      await act(async () => { item.click(); });
+      assert.deepEqual(runtime.calls.rememberSessionTitle, [], `displayTitle=${JSON.stringify(displayTitle)} must not remember the noTitle fallback`);
+      assert.deepEqual(runtime.state.mutedSessionTitles, {});
+      assert.deepEqual(runtime.calls.updateSettings.at(-1), { mutedSessionIds: [id] });
+    } finally {
+      if (container.parentNode) container.parentNode.removeChild(container);
+    }
+  }
+});
+
 test.after(() => { dom.uninstall(); });

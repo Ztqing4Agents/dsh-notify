@@ -1638,3 +1638,83 @@ test('runtime: external Long-Poll and BroadcastChannel settings pushes with miss
     runtime_dispose(env);
   }
 });
+
+test('runtime: refreshHealth updates titles without moving the Long-Poll cursor, while handshake initializes it', async () => {
+  const baseHealth = (patch = {}) => ({
+    ok: true,
+    version: '0.1.0',
+    platform: 'darwin',
+    desktop: true,
+    bootId: BOOT_A,
+    seq: 10,
+    pendingCount: 0,
+    faults: [],
+    ...patch,
+  });
+  const host = makeHost();
+  const handshakeHealth = baseHealth({ seq: 10, mutedSessionTitles: { 'sess-m': 'Handshake title' } });
+  const refreshedHealth = baseHealth({ bootId: 'boot-bbbbbbbbbbbbbb', seq: 99, pendingCount: 2, mutedSessionTitles: { 'sess-m': 'Refreshed title' } });
+  // index 0: handshake; index 1: Long-Poll baseline (agrees with handshake); index 2: refreshHealth.
+  host.state.onHealth = (index) => {
+    if (index === 0) return handshakeHealth;
+    if (index === 1) return { ...handshakeHealth };
+    if (index === 2) return refreshedHealth;
+    return undefined;
+  };
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready, 2000, 'ready');
+    assert.equal(env.runtime.diag.state().seq, 10, 'handshake initializes the Long-Poll cursor seq');
+    assert.equal(env.runtime.diag.state().bootId, BOOT_A, 'handshake initializes the Long-Poll cursor bootId');
+    assert.equal(env.runtime.diag.state().pendingCount, 0, 'handshake adopts the initial pending count');
+    await until(() => host.state.calls.some((c) => c.url.startsWith('/api/dsh-notify/events?')), 2000, 'Long-Poll baseline read');
+    await env.runtime.refreshHealth();
+    await flush(20);
+    assert.equal(env.runtime.diag.state().seq, 10, 'refreshHealth never moves the Long-Poll cursor seq');
+    assert.equal(env.runtime.diag.state().bootId, BOOT_A, 'refreshHealth never moves the Long-Poll cursor bootId');
+    assert.equal(env.runtime.diag.state().pendingCount, 2, 'refreshHealth still updates pendingCount');
+    assert.deepEqual(env.runtime.diag.state().mutedSessionTitles, { 'sess-m': 'Refreshed title' }, 'refreshHealth still updates authoritative titles');
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: updateSettings emits one /health backfill even when a Long-Poll settings echo repeats the same muted ids', async () => {
+  const baseHealth = (titles) => ({
+    ok: true,
+    version: '0.1.0',
+    platform: 'darwin',
+    desktop: true,
+    bootId: BOOT_A,
+    seq: 10,
+    pendingCount: 0,
+    faults: [],
+    mutedSessionTitles: titles,
+  });
+  const host = makeHost();
+  host.state.onHealth = (index) => (index === 0 ? baseHealth({}) : baseHealth({ 'sess-x': 'Resolved X' }));
+  const env = await bootRuntime(host);
+  const healthCalls = () => host.state.calls.filter((c) => c.url === '/api/dsh-notify/health').length;
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+    // Wait for the Long-Poll loop's baseline /health before counting backfill requests.
+    await until(() => host.state.calls.some((c) => c.url.startsWith('/api/dsh-notify/events?')), 2000, 'Long-Poll started');
+    const before = healthCalls();
+    assert.equal(await env.runtime.updateSettings({ mutedSessionIds: ['sess-x'] }), true);
+    await until(() => env.runtime.diag.state().mutedSessionTitles['sess-x'] === 'Resolved X', 2000, 'updateSettings backfilled the title');
+    // The Host echoes the saved settings document through Long-Poll; it must not add a second /health.
+    host.pushEvent({ bootId: BOOT_A, seq: 41, pendingCount: 0, events: [{ seq: 41, time: 2, kind: 'settings', settings: makeSettings({ mutedSessionIds: ['sess-x'] }) }] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 41, 2000, 'the echoed settings event was processed');
+    await flush(20);
+    assert.equal(healthCalls() - before, 1, 'one updateSettings produces exactly one /health backfill');
+
+    const beforeUnrelated = healthCalls();
+    host.pushEvent({ bootId: BOOT_A, seq: 42, pendingCount: 0, events: [{ seq: 42, time: 3, kind: 'settings', settings: makeSettings({ mutedSessionIds: ['sess-x'], privacyMode: true }) }] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 42, 2000, 'the unrelated settings event was processed');
+    await flush(20);
+    assert.equal(healthCalls() - beforeUnrelated, 0, 'an unrelated settings change does not re-read /health');
+    assert.equal(env.runtime.diag.settings.privacyMode, true);
+  } finally {
+    runtime_dispose(env);
+  }
+});
