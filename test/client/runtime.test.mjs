@@ -328,6 +328,7 @@ function makeHost() {
     supportedHosts: undefined,
     menubar: undefined,
     mutedSessionTitles: undefined,
+    mutedSessionWorkspaces: undefined,
     // Optional scripted /health response hook: (index) => Promise<healthBody> | healthBody.
     onHealth: undefined,
   };
@@ -366,6 +367,7 @@ function makeHost() {
           ...(state.supportedHosts !== undefined ? { supportedHosts: state.supportedHosts } : {}),
           ...(state.menubar !== undefined ? { menubar: state.menubar } : {}),
           ...(state.mutedSessionTitles !== undefined ? { mutedSessionTitles: state.mutedSessionTitles } : {}),
+          ...(state.mutedSessionWorkspaces !== undefined ? { mutedSessionWorkspaces: state.mutedSessionWorkspaces } : {}),
         });
       }
       if (url === '/api/dsh-notify/settings') {
@@ -1335,6 +1337,33 @@ test('validate: normalizeHealth narrows mutedSessionTitles and drops malformed e
   assert.deepEqual(normalizeHealth({ ...base, mutedSessionTitles: { s: ' Padded ' } }).mutedSessionTitles, { s: ' Padded ' });
 });
 
+test('validate: normalizeHealth narrows mutedSessionWorkspaces and drops malformed entries', () => {
+  const base = { ok: true, version: '0.1.0', platform: 'darwin', desktop: true, bootId: 'b', seq: 1, pendingCount: 0, faults: [] };
+  // Missing field: an older Host still parses, and the map normalizes to empty.
+  assert.deepEqual(normalizeHealth(base).mutedSessionWorkspaces, {});
+  // Well-formed map survives intact.
+  assert.deepEqual(
+    normalizeHealth({ ...base, mutedSessionWorkspaces: { 'sess-a': 'dsh-notify', 'sess-b': 'Docs' } }).mutedSessionWorkspaces,
+    { 'sess-a': 'dsh-notify', 'sess-b': 'Docs' },
+  );
+  // Non-object payloads collapse to an empty map (never a parse failure).
+  for (const bad of ['x', 42, null, true, [], ['a'], undefined]) {
+    const health = normalizeHealth({ ...base, mutedSessionWorkspaces: bad });
+    assert.notEqual(health, null, `payload ${JSON.stringify(bad)} still parses`);
+    assert.deepEqual(health.mutedSessionWorkspaces, {}, `payload ${JSON.stringify(bad)} drops to empty`);
+  }
+  // Individual entries: non-string, empty and whitespace-only names are dropped; the id itself is kept verbatim.
+  const mixed = normalizeHealth({
+    ...base,
+    mutedSessionWorkspaces: { keep: 'dsh-notify', numeric: 5, nullish: null, empty: '', blank: '   ', object: { a: 1 }, array: ['x'], '': 'empty id' },
+  });
+  assert.deepEqual(mixed.mutedSessionWorkspaces, { keep: 'dsh-notify' });
+  // The two maps are independent: one may resolve while the other is absent.
+  const onlyWorkspace = normalizeHealth({ ...base, mutedSessionWorkspaces: { 'sess-a': 'dsh-notify' } });
+  assert.deepEqual(onlyWorkspace.mutedSessionTitles, {});
+  assert.deepEqual(onlyWorkspace.mutedSessionWorkspaces, { 'sess-a': 'dsh-notify' });
+});
+
 test('validate: normalizeSettings defaults and validates menubarLeftClick / menubarShowCount', () => {
   const withLeftClick = makeSettings();
   delete withLeftClick.menubarLeftClick;
@@ -1363,6 +1392,17 @@ test('validate: normalizeSettings defaults and validates menubarLeftClick / menu
   assert.deepEqual(normalizeSettings(makeSettings()), makeSettings());
 });
 
+test('validate: normalizeSettings defaults muteEnabled to true and rejects non-boolean values', () => {
+  const legacy = makeSettings();
+  delete legacy.muteEnabled;
+  assert.equal(normalizeSettings(legacy).muteEnabled, true, 'a Host that predates muteEnabled normalizes to the default true');
+  assert.equal(normalizeSettings(makeSettings({ muteEnabled: false })).muteEnabled, false);
+  assert.equal(normalizeSettings(makeSettings({ muteEnabled: true })).muteEnabled, true);
+  for (const bad of ['yes', 1, null, 0, {}, []]) {
+    assert.equal(normalizeSettings(makeSettings({ muteEnabled: bad })), null, `muteEnabled=${JSON.stringify(bad)}`);
+  }
+});
+
 test('runtime: mutedSessionTitles from /health reach the state snapshot and default to an empty map', async () => {
   const host = makeHost();
   host.state.mutedSessionTitles = { 'sess-m': 'Muted build' };
@@ -1376,6 +1416,48 @@ test('runtime: mutedSessionTitles from /health reach the state snapshot and defa
   await until(() => env2.runtime.diag.ready, 2000, 'ready');
   assert.deepEqual(env2.runtime.diag.state().mutedSessionTitles, {}, 'an older Host without the field yields an empty map');
   runtime_dispose(env2);
+});
+
+test('runtime: mutedSessionWorkspaces from /health reach the state snapshot and default to an empty map', async () => {
+  const host = makeHost();
+  host.state.mutedSessionTitles = { 'sess-m': 'Muted build' };
+  host.state.mutedSessionWorkspaces = { 'sess-m': 'dsh-notify' };
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready, 2000, 'ready');
+    assert.deepEqual(env.runtime.diag.state().mutedSessionWorkspaces, { 'sess-m': 'dsh-notify' });
+  } finally {
+    runtime_dispose(env);
+  }
+
+  const host2 = makeHost();
+  const env2 = await bootRuntime(host2);
+  try {
+    await until(() => env2.runtime.diag.ready, 2000, 'ready');
+    assert.deepEqual(env2.runtime.diag.state().mutedSessionWorkspaces, {}, 'an older Host without the field yields an empty map');
+  } finally {
+    runtime_dispose(env2);
+  }
+});
+
+test('runtime: mutedSessionIdSet mirrors the current mutedSessionIds for O(1) sidebar badge lookups', async () => {
+  const host = makeHost();
+  host.state.settings = makeSettings({ mutedSessionIds: ['sess-a'] });
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready, 2000, 'ready');
+    const first = env.runtime.diag.state().mutedSessionIdSet;
+    assert.ok(first !== undefined, 'the snapshot exposes the membership set');
+    assert.equal(first?.has('sess-a'), true);
+    assert.equal(first?.has('sess-b'), false);
+    assert.equal(await env.runtime.updateSettings({ mutedSessionIds: ['sess-b'] }), true);
+    const next = env.runtime.diag.state().mutedSessionIdSet;
+    assert.equal(next?.has('sess-b'), true);
+    assert.equal(next?.has('sess-a'), false);
+    assert.notEqual(next, first, 'a settings change swaps the set so memoized rows re-read');
+  } finally {
+    runtime_dispose(env);
+  }
 });
 
 test('runtime: handleEvent(focus) goes through the click handler path: window.focus + openSession, never a Notification', async () => {
@@ -1478,6 +1560,34 @@ test('runtime: a delivered notice clears an older suppression so diagnostics sho
     await until(() => env.runtime.diag.state().lastEventSeq === 22, 2000, 'second suppressed event processed');
     assert.equal(env.runtime.diag.state().lastNotification, null);
     assert.equal(env.runtime.diag.state().lastSuppressed.seq, 22);
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: muteEnabled=false stops handleShow from suppressing a muted session with reason muted', async () => {
+  const host = makeHost();
+  host.state.settings = makeSettings({ muteEnabled: true, mutedSessionIds: ['sess-muted'] });
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+    // Muting on: the client gate still drops a Host show event for the muted session.
+    host.pushEvent({ bootId: BOOT_A, seq: 60, pendingCount: 0, events: [makeShow({ seq: 60, key: 'sess-muted', sessionId: 'sess-muted', notice: 'failed', tag: 'dsh-notify:sess-muted' })] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 60, 2000, 'muted show processed');
+    assert.equal(env.spy.state.constructed.length, 0, 'muting on: the muted session is suppressed');
+    assert.equal(env.runtime.diag.state().lastSuppressed?.reason, 'muted');
+    assert.equal(env.runtime.diag.state().lastNotification, null);
+    // Turning the master switch off lifts the client-side muted filter (the list itself is kept).
+    host.pushEvent({ bootId: BOOT_A, seq: 61, pendingCount: 0, events: [{ seq: 61, time: 2, kind: 'settings', settings: makeSettings({ muteEnabled: false, mutedSessionIds: ['sess-muted'] }) }] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 61, 2000, 'muting off applied');
+    assert.equal(env.runtime.diag.state().settings.muteEnabled, false);
+    assert.deepEqual(env.runtime.diag.state().settings.mutedSessionIds, ['sess-muted'], 'the saved list is kept');
+    // The Host now publishes the show event; the client must deliver it instead of suppressing with 'muted'.
+    host.pushEvent({ bootId: BOOT_A, seq: 62, pendingCount: 0, events: [makeShow({ seq: 62, key: 'sess-muted', sessionId: 'sess-muted', notice: 'failed', tag: 'dsh-notify:sess-muted' })] });
+    await until(() => env.spy.state.constructed.length === 1, 2000, 'the notice bypassing the mute list is shown');
+    assert.equal(env.runtime.diag.state().lastSuppressed, null, 'no muted suppression was recorded');
+    assert.equal(env.runtime.diag.state().lastNotification?.key, 'sess-muted');
+    assert.equal(env.spy.state.constructed[0].options.tag, 'dsh-notify:sess-muted');
   } finally {
     runtime_dispose(env);
   }
@@ -1714,6 +1824,32 @@ test('runtime: updateSettings emits one /health backfill even when a Long-Poll s
     await flush(20);
     assert.equal(healthCalls() - beforeUnrelated, 0, 'an unrelated settings change does not re-read /health');
     assert.equal(env.runtime.diag.settings.privacyMode, true);
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: muteEnabled=false skips the /health refresh and turning it back on triggers one', async () => {
+  const host = makeHost();
+  const env = await bootRuntime(host);
+  const healthCalls = () => host.state.calls.filter((c) => c.url === '/api/dsh-notify/health').length;
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+    // Wait for the Long-Poll loop's baseline /health before counting backfill requests.
+    await until(() => host.state.calls.some((c) => c.url.startsWith('/api/dsh-notify/events?')), 2000, 'Long-Poll started');
+    const before = healthCalls();
+    // Turning the mute master switch off needs no /health read: the Host skips both lookups.
+    host.pushEvent({ bootId: BOOT_A, seq: 50, pendingCount: 0, events: [{ seq: 50, time: 2, kind: 'settings', settings: makeSettings({ muteEnabled: false, mutedSessionIds: ['sess-m'] }) }] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 50, 2000, 'muting off applied');
+    await flush(20);
+    assert.equal(env.runtime.diag.state().settings.muteEnabled, false);
+    assert.equal(healthCalls(), before, 'no /health while muteEnabled is false');
+    // Turning it back on needs one refresh to restore titles and workspace names.
+    host.pushEvent({ bootId: BOOT_A, seq: 51, pendingCount: 0, events: [{ seq: 51, time: 3, kind: 'settings', settings: makeSettings({ muteEnabled: true, mutedSessionIds: ['sess-m'] }) }] });
+    await until(() => env.runtime.diag.state().lastEventSeq === 51, 2000, 'muting on applied');
+    await until(() => healthCalls() > before, 2000, 'false->true re-enabled refresh');
+    await flush(20);
+    assert.equal(healthCalls() - before, 1, 'exactly one /health read for the re-enable');
   } finally {
     runtime_dispose(env);
   }

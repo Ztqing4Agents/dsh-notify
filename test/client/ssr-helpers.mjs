@@ -25,6 +25,7 @@ const SOURCES = {
   menubarCard: 'domains/settings/MenubarCard.tsx',
   rulesCard: 'domains/settings/RulesCard.tsx',
   menuItem: 'domains/settings/SessionMenuMuteItem.tsx',
+  rowBadge: 'domains/settings/SessionRowMuteBadge.tsx',
   pure: 'domains/settings/pure.ts',
   runtimeView: 'domains/settings/runtime-view.ts',
   styles: 'host-shell/styles.ts',

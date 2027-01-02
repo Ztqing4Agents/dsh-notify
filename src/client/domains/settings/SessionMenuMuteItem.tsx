@@ -62,12 +62,13 @@ function MuteMenuGlyph(props: { muted: boolean }): ReactElement {
  * Render the mute / unmute context-menu row for one session.
  *
  * @param props - host owner props + optional runtime.
- * @returns the menuitem button.
+ * @returns the menuitem button, or null when the mute master switch is off.
  */
-export function SessionMenuMuteItem(props: SessionMenuMuteItemProps): ReactElement {
+export function SessionMenuMuteItem(props: SessionMenuMuteItemProps): ReactElement | null {
   const runtime = useSettingsRuntime(props.runtime);
   const state = useRuntimeState(runtime);
   const t = useTranslate(runtime, state);
+  if (state.settings.muteEnabled === false) return null;
   const muted = isSessionMuted(state.settings.mutedSessionIds, props.sessionId);
   // Hooks must be called unconditionally; fall back to a local no-op pair when the host
   // hook is absent (SSR previews / direct renders).

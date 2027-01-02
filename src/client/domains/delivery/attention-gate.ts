@@ -224,7 +224,7 @@ export function suppressionReason(
 ): string | null {
   if (!settings.enabled) return 'disabled';
   if (!settings.events[notice]) return 'kind-off';
-  if (settings.mutedSessionIds.includes(facts.sessionId) || settings.mutedSessionIds.includes(facts.key)) return 'muted';
+  if (settings.muteEnabled !== false && (settings.mutedSessionIds.includes(facts.sessionId) || settings.mutedSessionIds.includes(facts.key))) return 'muted';
   if (facts.subagent === true && settings.muteSubagents) return 'subagent-muted';
   if (notice !== 'completed') return null;
   if (facts.test === true) return null;

@@ -224,6 +224,7 @@ function SettingsPageView(props: SettingsSectionProps = {}): ReactElement {
         menubar={state.menubar}
         menubarVisible={menubarVisible}
         mutedSessionTitles={state.mutedSessionTitles}
+        mutedSessionWorkspaces={state.mutedSessionWorkspaces ?? {}}
         update={update}
         t={t}
         idPrefix={baseId}

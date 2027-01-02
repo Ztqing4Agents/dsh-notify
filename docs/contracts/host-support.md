@@ -31,6 +31,7 @@
 
 **事件与服务**（payload 见基线 JSON）：`agent/status`（emit）`(agent, { agent, status })`，`AgentStatus = 'idle' | 'running'`；`agent/disposed` `(agent, { agent })`；`session/event` `(session, event)`；
 `user-questions/request`（waterfall）`(request, next) => Promise<answer>`，`ctx.on` 支持 `{ prepend?: boolean }`，本插件以 `{ prepend: true, global: true }` 做只读旁路；`sessionQuery` 为 `ctx.sessionQuery: SessionQueryEngine`，懒解析，只用于通知补全与 Goal 回填。
+`ctx.workspaceRegistry`（可选，懒解析 `ctx.get('workspaceRegistry') ?? ctx.workspaceRegistry`）只用于 `/health` 的 `mutedSessionWorkspaces`：`resolveBySession(sessionId)` 取工作区，`title` 空时回退 `environments.mainDirectory(defaultEnvironmentId)` 的 basename；旧宿主无该服务时静默跳过，不影响其余功能。
 
 **客户端上下文**：
 

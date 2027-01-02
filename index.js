@@ -32,6 +32,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { basename } from 'node:path';
 
 import { withTimeout } from './lib/http.js';
 import { createFocusService } from './lib/focus.js';
@@ -83,6 +84,7 @@ const appliedContexts = new WeakSet();
  * @property {(name: string, listener: (...args: unknown[]) => unknown, options?: {prepend?: boolean, global?: boolean}) => (() => boolean)|void} on - host event subscription.
  * @property {(name: string) => unknown} [get] - optional service lookup.
  * @property {unknown} [sessionQuery] - optional direct session query service.
+ * @property {unknown} [workspaceRegistry] - optional direct workspace registry service.
  */
 
 /**
@@ -303,18 +305,81 @@ export function apply(ctx, config, options) {
   };
 
   /**
+   * Lazily resolve the host `workspaceRegistry` service (optional: a host without it
+   * simply yields no workspace names). Prefers `host.get('workspaceRegistry')` and falls
+   * back to the direct `host.workspaceRegistry` property.
+   * @returns {unknown} the service, or undefined.
+   */
+  const workspaceRegistry = () => {
+    try {
+      if (typeof host.get === 'function') {
+        const viaGet = host.get('workspaceRegistry');
+        if (viaGet !== undefined && viaGet !== null) return viaGet;
+      }
+      return host.workspaceRegistry;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /**
    * Resolve display titles for the currently muted session ids (read-only /health field
    * `mutedSessionTitles`). Best effort: a short TTL cache avoids hitting `sessionQuery` on
    * every /health call, a failed or empty lookup simply omits the id, and nothing throws.
    * @returns {Promise<Record<string, string>>} id -> title for the ids that resolved.
    */
   const resolveSessionTitles = async () => {
-    const ids = settings.get().mutedSessionIds ?? [];
+    const current = settings.get();
+    if (current.muteEnabled === false) return {};
+    const ids = current.mutedSessionIds ?? [];
     if (ids.length === 0) return {};
     return titleResolver.resolveMany(ids.slice(0, MAX_MUTED_TITLE_LOOKUPS), {
       timeoutMs: deps.mutedTitleTimeoutMs,
       concurrency: deps.mutedTitleConcurrency,
     });
+  };
+
+  /**
+   * Resolve the owning workspace display name for each muted session id (read-only
+   * /health field `mutedSessionWorkspaces`). Pure in-memory lookup through the host
+   * workspace registry: the workspace title wins, an untitled workspace falls back to
+   * the basename of its main directory, and a missing service / unknown id / throwing
+   * call is skipped silently. Muting disabled yields no lookups at all.
+   * @returns {Record<string, string>} session id -> workspace name for the ids that resolved.
+   */
+  const resolveSessionWorkspaces = () => {
+    const current = settings.get();
+    if (current.muteEnabled === false) return {};
+    const ids = current.mutedSessionIds ?? [];
+    if (ids.length === 0) return {};
+    const registry = workspaceRegistry();
+    if (typeof registry !== 'object' || registry === null) return {};
+    const resolve = /** @type {{resolveBySession?: (sessionId: string) => unknown}} */ (registry).resolveBySession;
+    if (typeof resolve !== 'function') return {};
+    const environments = /** @type {{environments?: {mainDirectory?: (environmentId: unknown) => unknown}}} */ (registry).environments;
+    /** @type {Record<string, string>} */
+    const out = {};
+    for (const id of ids.slice(0, MAX_MUTED_TITLE_LOOKUPS)) {
+      try {
+        const workspace = resolve.call(registry, id);
+        if (typeof workspace !== 'object' || workspace === null) continue;
+        const record = /** @type {{title?: unknown, defaultEnvironmentId?: unknown}} */ (workspace);
+        const title = typeof record.title === 'string' ? record.title.trim() : '';
+        if (title !== '') {
+          out[id] = title;
+          continue;
+        }
+        const mainDirectory = environments?.mainDirectory;
+        if (typeof mainDirectory !== 'function') continue;
+        const directory = mainDirectory.call(environments, record.defaultEnvironmentId);
+        if (typeof directory !== 'string') continue;
+        const name = basename(directory);
+        if (name !== '') out[id] = name;
+      } catch {
+        // Best-effort enrichment: skip an id whose workspace lookup fails.
+      }
+    }
+    return out;
   };
 
   /** Shared title resolver for enrichment, unread-title backfill and /health. */
@@ -675,6 +740,7 @@ export function apply(ctx, config, options) {
     unreadLedger,
     menubar: menubarStatus,
     resolveSessionTitles,
+    resolveSessionWorkspaces,
     testTitle,
     onLocaleChange: (next) => {
       menubarLocale = next;
@@ -695,7 +761,7 @@ export function apply(ctx, config, options) {
    * @returns {void}
    */
   function syncMenubarFromSettings(updated) {
-    unreadLedger.clearByMuted(updated.mutedSessionIds ?? []);
+    unreadLedger.clearByMuted(updated.muteEnabled !== false ? (updated.mutedSessionIds ?? []) : []);
     unreadLedger.clearWhenDisabled(updated.menubarEnabled);
     if (menubar === null) return;
     menubar.setEnabled(updated.menubarEnabled !== false);

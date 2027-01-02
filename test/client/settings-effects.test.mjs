@@ -354,6 +354,7 @@ function baseState(patch = {}) {
     malformedEvents: 0,
     menubar: { supported: true, enabled: true, active: true, unreadCount: 2 },
     mutedSessionTitles: {},
+    mutedSessionWorkspaces: {},
     ...patch,
   };
 }
@@ -645,6 +646,76 @@ test('settings muted list: expand shows titles, truncated ids, single and bulk u
     const clearAll = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-clear') === '');
     await act(async () => { clearAll.click(); });
     assert.deepEqual(runtime.calls.updateSettings.at(-1), { mutedSessionIds: [] });
+  } finally {
+    if (container.parentNode) container.parentNode.removeChild(container);
+  }
+});
+
+test('settings mute switch: turning muting off hides the manage button, collapses the list and keeps the saved count', async () => {
+  const runtime = makeRuntime(baseState({
+    settings: { ...defaultSettings(), mutedSessionIds: ['session-alpha', 'session-beta'] },
+    mutedSessionTitles: { 'session-alpha': 'Refactor build' },
+    mutedSessionWorkspaces: { 'session-alpha': 'dsh-notify' },
+  }));
+  const container = dom.document.createElement('div');
+  dom.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => { root.render(React.createElement(SettingsSection, { runtime })); });
+    const toggle = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-toggle') === '');
+    assert.ok(toggle, 'the manage button is shown while muting is on');
+    await act(async () => { toggle.click(); });
+    assert.ok(findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-list') === ''), 'the muted list is expanded');
+    const muteSwitch = findElement(container, (node) => node.getAttribute('role') === 'switch' && node.getAttribute('aria-label') === '启用会话静音');
+    assert.ok(muteSwitch, 'the mute master switch is always rendered');
+    assert.equal(muteSwitch.getAttribute('aria-checked'), 'true');
+    await act(async () => { muteSwitch.click(); });
+    assert.deepEqual(runtime.calls.updateSettings.at(-1), { muteEnabled: false });
+    assert.equal(findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-toggle') === ''), null, 'the manage button is hidden while muting is off');
+    assert.equal(findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-list') === ''), null, 'turning muting off collapses the list');
+    assert.ok(findElement(container, (node) => node.getAttribute('class') === 'ntf_hint' && node.textContent === '已关闭（已保留 2 个会话）'), 'the summary explains the kept list');
+    assert.equal(muteSwitch.getAttribute('aria-checked'), 'false');
+    await act(async () => { muteSwitch.click(); });
+    assert.deepEqual(runtime.calls.updateSettings.at(-1), { muteEnabled: true });
+    const toggleAgain = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-toggle') === '');
+    assert.ok(toggleAgain, 'the manage button comes back when muting is re-enabled');
+    assert.equal(toggleAgain.getAttribute('aria-expanded'), 'false', 're-enabling starts collapsed');
+    assert.ok(findElement(container, (node) => node.getAttribute('class') === 'ntf_hint' && node.textContent === '已静音 2 个会话'));
+  } finally {
+    if (container.parentNode) container.parentNode.removeChild(container);
+  }
+});
+
+test('settings muted list: rows are most-recent-first and carry the workspace name', async () => {
+  const runtime = makeRuntime(baseState({
+    settings: { ...defaultSettings(), mutedSessionIds: ['session-alpha', 'session-beta', 'short'] },
+    mutedSessionTitles: { 'session-alpha': 'Refactor build' },
+    mutedSessionWorkspaces: { 'session-alpha': 'dsh-notify', short: '   ' },
+  }));
+  const container = dom.document.createElement('div');
+  dom.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => { root.render(React.createElement(SettingsSection, { runtime })); });
+    const toggle = findElement(container, (node) => node.getAttribute('data-dsh-notify-muted-toggle') === '');
+    assert.ok(toggle, 'the muted summary row exposes a toggle button');
+    await act(async () => { toggle.click(); });
+    const items = findAllElements(container, (node) => node.hasAttribute('data-dsh-notify-muted-item'));
+    assert.deepEqual(
+      items.map((node) => node.getAttribute('data-dsh-notify-muted-item')),
+      ['short', 'session-beta', 'session-alpha'],
+      'most recent mute first',
+    );
+    const alpha = items.find((node) => node.getAttribute('data-dsh-notify-muted-item') === 'session-alpha');
+    assert.equal(findElement(alpha, (node) => node.getAttribute('class') === 'ntf_mutedWorkspace')?.textContent, 'dsh-notify');
+    const meta = findElement(alpha, (node) => node.getAttribute('class') === 'ntf_mutedMeta');
+    assert.ok(meta, 'the id and workspace sit in the vertical meta block');
+    assert.ok(findElement(meta, (node) => node.getAttribute('class') === 'ntf_mutedId'));
+    assert.ok(findElement(meta, (node) => node.getAttribute('class') === 'ntf_mutedWorkspace'));
+    const beta = items.find((node) => node.getAttribute('data-dsh-notify-muted-item') === 'session-beta');
+    assert.equal(findElement(beta, (node) => node.getAttribute('class') === 'ntf_mutedWorkspace'), null, 'no workspace span when none resolved');
+    const short = items.find((node) => node.getAttribute('data-dsh-notify-muted-item') === 'short');
+    assert.equal(findElement(short, (node) => node.getAttribute('class') === 'ntf_mutedWorkspace'), null, 'a blank workspace name renders no span');
   } finally {
     if (container.parentNode) container.parentNode.removeChild(container);
   }

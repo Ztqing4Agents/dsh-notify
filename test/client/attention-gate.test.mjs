@@ -181,6 +181,37 @@ test('gate: the gate exposes no duplicate shouldNotify decision; suppressionReas
   assert.equal(suppressionReason(gate, makeSettings({ muteSubagents: false }), 'failed', { ...facts, subagent: true }), null);
 });
 
+test('gate: muteEnabled=false bypasses the muted list while keeping every other branch in order', () => {
+  const gate = createAttentionGate({ target: fakeTarget(), document: fakeDocument(), now: fakeClock().now });
+  gate.start();
+  const facts = { sessionId: 's1', key: 'k1', currentSessionKey: null };
+  const muted = makeSettings({ mutedSessionIds: ['s1'] });
+  // Default (missing) and true: the muted list suppresses a sessionId or key hit as before.
+  assert.equal(suppressionReason(gate, muted, 'failed', facts), 'muted');
+  assert.equal(suppressionReason(gate, makeSettings({ mutedSessionIds: ['s1'], muteEnabled: true }), 'failed', facts), 'muted');
+  assert.equal(suppressionReason(gate, makeSettings({ mutedSessionIds: ['k1'], muteEnabled: true }), 'failed', facts), 'muted', 'a key hit also mutes');
+  assert.equal(decideNotice(gate, muted, 'failed', facts), false);
+  // Master switch off: the muted list is bypassed while the saved list itself is untouched.
+  const off = makeSettings({ mutedSessionIds: ['s1'], muteEnabled: false });
+  assert.equal(off.mutedSessionIds.includes('s1'), true, 'the saved list is kept');
+  assert.equal(suppressionReason(gate, off, 'failed', facts), null);
+  assert.equal(suppressionReason(gate, makeSettings({ mutedSessionIds: ['k1'], muteEnabled: false }), 'failed', facts), null, 'a key hit is bypassed too');
+  assert.equal(decideNotice(gate, off, 'failed', facts), true);
+  // Every other branch keeps its position relative to the muted check.
+  assert.equal(suppressionReason(gate, { ...muted, enabled: false }, 'failed', facts), 'disabled', 'disabled precedes muted');
+  assert.equal(suppressionReason(gate, { ...muted, events: { ...muted.events, failed: false } }, 'failed', facts), 'kind-off', 'kind-off precedes muted');
+  assert.equal(suppressionReason(gate, { ...muted, muteSubagents: true }, 'failed', { ...facts, subagent: true }), 'muted', 'muted precedes subagent-muted');
+  assert.equal(suppressionReason(gate, muted, 'completed', facts), 'muted', 'muted precedes the completed policy');
+  // With muting off the remaining gates still apply unchanged.
+  assert.equal(suppressionReason(gate, { ...off, enabled: false }, 'failed', facts), 'disabled');
+  assert.equal(suppressionReason(gate, { ...off, events: { ...off.events, failed: false } }, 'failed', facts), 'kind-off');
+  assert.equal(suppressionReason(gate, { ...off, muteSubagents: true }, 'failed', { ...facts, subagent: true }), 'subagent-muted');
+  assert.equal(suppressionReason(gate, { ...off, completedPolicy: 'never' }, 'completed', facts), 'policy-never');
+  assert.equal(suppressionReason(gate, { ...off, completedPolicy: 'background' }, 'completed', facts), 'policy-background-active');
+  assert.equal(suppressionReason(gate, { ...off, completedPolicy: 'background' }, 'completed', { ...facts, test: true }), null, 'a synthetic test notice is allowed when muting is off');
+  assert.equal(decideNotice(gate, { ...off, completedPolicy: 'never' }, 'completed', facts), false, 'decideNotice still follows the completed policy');
+});
+
 test('completedPolicy: background / other-session / always / never', () => {
   const base = makeSettings();
   // background: only away

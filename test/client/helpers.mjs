@@ -23,6 +23,7 @@ export function makeSettings(patch = {}) {
     keepOnReturn: false,
     privacyMode: false,
     muteSubagents: true,
+    muteEnabled: true,
     mutedSessionIds: [],
     menubarEnabled: true,
     menubarLeftClick: 'open-app',

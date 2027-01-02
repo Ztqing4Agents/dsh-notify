@@ -153,20 +153,29 @@ export interface MutedRow {
   title: string;
   /** Whether the label came from the resolved title map. */
   resolved: boolean;
+  /** Owning workspace name from /health, or '' when unknown. */
+  workspaceName: string;
 }
 
 /**
- * Build the display rows of the muted-session list: prefer the resolved session title
- * (`mutedSessionTitles[id]`), fall back to a truncated id with the full id as tooltip.
+ * Build the display rows of the muted-session list, most recent mute first: prefer the
+ * resolved session title (`mutedSessionTitles[id]`), fall back to a truncated id with
+ * the full id as tooltip, and carry the owning workspace name when /health resolved one.
  * @param ids - muted session ids.
  * @param titles - resolved titles (missing / empty entries fall back to the id).
- * @returns one row per id, in stored order.
+ * @param workspaces - resolved workspace names (missing / empty entries yield '').
+ * @returns one row per id, in reverse stored order.
  */
-export function mutedRows(ids: readonly string[], titles: Readonly<Record<string, string>> | null | undefined): MutedRow[] {
-  return ids.map((sessionId) => {
+export function mutedRows(
+  ids: readonly string[],
+  titles: Readonly<Record<string, string>> | null | undefined,
+  workspaces?: Readonly<Record<string, string>> | null | undefined,
+): MutedRow[] {
+  return [...ids].reverse().map((sessionId) => {
     const resolved = typeof titles?.[sessionId] === 'string' ? (titles[sessionId] ?? '').trim() : '';
-    if (resolved !== '') return { sessionId, label: resolved, title: '', resolved: true };
-    return { sessionId, label: shortSessionId(sessionId), title: sessionId, resolved: false };
+    const workspaceName = typeof workspaces?.[sessionId] === 'string' ? (workspaces[sessionId] ?? '').trim() : '';
+    if (resolved !== '') return { sessionId, label: resolved, title: '', resolved: true, workspaceName };
+    return { sessionId, label: shortSessionId(sessionId), title: sessionId, resolved: false, workspaceName };
   });
 }
 
@@ -213,7 +222,7 @@ export function defaultsPatch(settings: Settings): SettingsPatch | null {
   }
   const scalarKeys: readonly (keyof Settings)[] = [
     'enabled', 'completedPolicy', 'idleAwayMinutes', 'keepOnReturn', 'privacyMode',
-    'muteSubagents', 'menubarEnabled', 'menubarLeftClick', 'menubarShowCount',
+    'muteSubagents', 'muteEnabled', 'menubarEnabled', 'menubarLeftClick', 'menubarShowCount',
   ];
   for (const key of scalarKeys) {
     if (settings[key] !== defaults[key]) patch[key] = defaults[key];

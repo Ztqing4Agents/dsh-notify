@@ -19,13 +19,14 @@
 - 废弃字段白名单 `DEPRECATED_KEYS`（`soundMode`、`badgeEnabled`）读盘与 `POST /settings` 补丁时静默剥离后再校验落盘，其余未知键仍拒绝。
 - `events` 恒有 `EventSwitches` 全部布尔键；补丁可只给子集，合并后校验。
 - `idleAwayMinutes` 为 `0..60` 整数，`0` 关闭前台闲置；`mutedSessionIds` 上限见 `MAX_MUTED_SESSION_IDS` / `MAX_SESSION_ID_LENGTH`，去重、`trim()` 后非空，按 `sessionId` 或 `key` 匹配。
+- `muteEnabled`（默认 `true`）是静音列表总开关：`false` 时弹窗与未读账本都旁路 `mutedSessionIds`（名单保留），`/health` 跳过标题与工作区反查。
 - `completedPolicy` 只约束 `completed`；`keepOnReturn === false` 时回到有活跃通知的会话会撤回它；`privacyMode` 置空正文；其余语义以 `lib/settings-store.js` 为准。
 - 双开关解耦：`enabled` 只控制桌面弹窗，且仍是 `isNoticeAllowed` 总开关（守护弹窗队列与投递）；`menubarEnabled` 独立控制菜单栏助手与未读账本。
 - 菜单栏两项：`menubarLeftClick` 取 `open-app` / `open-menu`（默认 `open-app`）；`menubarShowCount` 默认 `true`，`false` 时只显示纯色鲸鱼图标、不显示数字。
 - 缺省文件视为首次运行；JSON 损坏或校验失败回退默认值并记 `settings_corrupt_json` / `settings_invalid_schema` 到 `/health` 的 `faults`，其它读错记 `settings_unreadable`。
 - 写入走 `dsh-notify:settings` 写锁 + 临时文件 + `rename` 原子替换，失败回 500 且内存不变；合并语义见 [backend-api.md](backend-api.md) 设置节。
-- `HealthResponse` 的 `hostVersion`、`supportedHosts`、`menubar`、`mutedSessionTitles` 均可缺省；`normalizeSettings` 对缺省 `menubar*` 三键取默认值；
-  `mutedSessionTitles` 只读派生（`mutedSessionIds` 仍只存 ID 数组）；`unknown-host` 自检见 [client.md](client.md)。
+- `HealthResponse` 的 `hostVersion`、`supportedHosts`、`menubar`、`mutedSessionTitles`、`mutedSessionWorkspaces` 均可缺省；`normalizeSettings` 对缺省 `menubar*` 三键与 `muteEnabled` 取默认值；
+  `mutedSessionTitles` / `mutedSessionWorkspaces` 只读派生（`mutedSessionIds` 仍只存 ID 数组）；`unknown-host` 自检见 [client.md](client.md)。
 
 ## StreamEvent（指针 + 语义）
 

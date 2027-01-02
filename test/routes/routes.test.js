@@ -1210,6 +1210,27 @@ describe('routes: unread ledger clearing edge cases', () => {
     }
   });
 
+  it('muteEnabled=false keeps muted sessions in the unread ledger and re-enabling muting clears their entries', async () => {
+    const h = await isolated();
+    try {
+      const sessionEvent = h.host.listeners.get('session/event')?.[0];
+      await call(h.base, 'POST', ROUTES.settings, { body: { muteEnabled: false, mutedSessionIds: ['sess-off'] } });
+      sessionEvent?.({ id: 'sess-off', header: { id: 'sess-off' } }, { type: 'approval/asked', seq: 1, time: 1, data: { id: 'ap-off', toolName: 'bash' } });
+      await waitForHealth(h.base, (health) => health.menubar.unreadCount === 1, 'a muted session still reaches the ledger while muting is off');
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1);
+      // Re-saving the mute list while the switch is off must not clear the ledger.
+      const resaved = await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: ['sess-off'] } });
+      assert.equal(resaved.status, 200);
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 1, 'clearByMuted gets an empty list while muting is off');
+      // Turning muting back on clears the entries of the now-muted sessions.
+      const on = await call(h.base, 'POST', ROUTES.settings, { body: { muteEnabled: true } });
+      assert.equal(on.status, 200);
+      assert.equal((await call(h.base, 'GET', ROUTES.health)).body.menubar.unreadCount, 0, 're-enabling muting clears the muted sessions from the ledger');
+    } finally {
+      await h.dispose();
+    }
+  });
+
   it('an unfocused window reporting a session never clears it from the unread ledger', async () => {
     const h = await isolated();
     try {
@@ -1565,6 +1586,74 @@ describe('routes: deprecated keys and the new menu-bar fields over HTTP', () => 
       const second = await call(h.base, 'GET', ROUTES.health);
       assert.deepEqual(second.body.mutedSessionTitles, { 'sess-retry': 'Title of sess-retry' }, 'the retry recovers the title');
       assert.equal(reads, 2, 'no empty string was cached from the failure');
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('GET /health reports mutedSessionWorkspaces: the workspace title wins, an untitled workspace falls back to the main directory basename', async () => {
+    const h = await startRoutes();
+    try {
+      const resolved = [];
+      const registry = {
+        resolveBySession: (id) => {
+          resolved.push(id);
+          if (id === 'sess-titled') return { title: '  Notify Workspace  ', defaultEnvironmentId: 'env-1' };
+          if (id === 'sess-untitled') return { title: '   ', defaultEnvironmentId: 'env-2' };
+          return null;
+        },
+        environments: {
+          mainDirectory: (environmentId) => (environmentId === 'env-2' ? '/Users/dev/projects/dsh-notify' : '/nowhere'),
+        },
+      };
+      h.host.ctx.get = (name) => (name === 'workspaceRegistry' ? registry : undefined);
+      await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: ['sess-titled', 'sess-untitled', 'sess-missing'] } });
+      const health = await call(h.base, 'GET', ROUTES.health);
+      assert.equal(health.status, 200);
+      assert.deepEqual(health.body.mutedSessionWorkspaces, {
+        'sess-titled': 'Notify Workspace',
+        'sess-untitled': 'dsh-notify',
+      });
+      assert.equal(resolved.includes('sess-missing'), true, 'the unknown id is looked up and skipped silently');
+      assert.equal('mutedSessionTitles' in health.body, false, 'no sessionQuery is configured here: the title field stays absent');
+      const settings = await call(h.base, 'GET', ROUTES.settings);
+      assert.equal('mutedSessionWorkspaces' in settings.body, false, 'GET /settings stays a pure settings document');
+      await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: [] } });
+      const empty = await call(h.base, 'GET', ROUTES.health);
+      assert.equal('mutedSessionWorkspaces' in empty.body, false, 'no muted ids means the optional field is omitted');
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('GET /health skips both the title and workspace lookups while muteEnabled is false, keeping the saved mute list', async () => {
+    const h = await startRoutes();
+    try {
+      let titleReads = 0;
+      let workspaceLookups = 0;
+      const query = { readTitle: async (id) => { titleReads += 1; return { title: `Title of ${id}` }; } };
+      const registry = {
+        resolveBySession: (id) => { workspaceLookups += 1; return { title: `Workspace of ${id}`, defaultEnvironmentId: 'env-1' }; },
+        environments: { mainDirectory: () => '/tmp/ws' },
+      };
+      h.host.ctx.get = (name) => (name === 'sessionQuery' ? query : name === 'workspaceRegistry' ? registry : undefined);
+      await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: ['sess-off'] } });
+      const enabled = await call(h.base, 'GET', ROUTES.health);
+      assert.deepEqual(enabled.body.mutedSessionTitles, { 'sess-off': 'Title of sess-off' });
+      assert.deepEqual(enabled.body.mutedSessionWorkspaces, { 'sess-off': 'Workspace of sess-off' });
+      const titleReadsBefore = titleReads;
+      const lookupsBefore = workspaceLookups;
+      const off = await call(h.base, 'POST', ROUTES.settings, { body: { muteEnabled: false } });
+      assert.equal(off.status, 200);
+      const health = await call(h.base, 'GET', ROUTES.health);
+      assert.equal('mutedSessionTitles' in health.body, false, 'muting off omits the title map');
+      assert.equal('mutedSessionWorkspaces' in health.body, false, 'muting off omits the workspace map');
+      assert.equal(titleReads, titleReadsBefore, 'no title lookup while muteEnabled is false');
+      assert.equal(workspaceLookups, lookupsBefore, 'no workspace lookup while muteEnabled is false');
+      const settings = await call(h.base, 'GET', ROUTES.settings);
+      assert.equal(settings.body.muteEnabled, false);
+      assert.deepEqual(settings.body.mutedSessionIds, ['sess-off'], 'the saved mute list survives the master switch');
+      await call(h.base, 'POST', ROUTES.settings, { body: { muteEnabled: true, mutedSessionIds: [] } });
     } finally {
       await h.dispose();
     }

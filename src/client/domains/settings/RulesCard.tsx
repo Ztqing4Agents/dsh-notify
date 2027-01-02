@@ -35,6 +35,8 @@ export interface RulesCardProps {
   menubarVisible?: boolean | undefined;
   /** Resolved muted-session titles from /health. */
   mutedSessionTitles: Record<string, string>;
+  /** Resolved owning workspace names for the muted sessions (optional; defaults to empty). */
+  mutedSessionWorkspaces?: Record<string, string> | undefined;
   /** Submit one settings patch. */
   update: (patch: SettingsPatch) => void;
   /** Live translator. */
@@ -54,7 +56,11 @@ export function RulesCard(props: RulesCardProps): ReactElement {
   const [mutedOpen, setMutedOpen] = useState(false);
   const menubarVisible = props.menubarVisible !== false;
   const muted = settings.mutedSessionIds;
-  const rows = mutedRows(muted, mutedSessionTitles);
+  const mutedEnabled = settings.muteEnabled !== false;
+  const rows = mutedRows(muted, mutedSessionTitles, props.mutedSessionWorkspaces ?? {});
+  const mutedSummary = mutedEnabled
+    ? (muted.length === 0 ? t('settings.muted.summaryNone') : t('settings.muted.summaryCount', { count: muted.length }))
+    : (muted.length === 0 ? t('settings.muted.summaryDisabled') : t('settings.muted.summaryDisabledKept', { count: muted.length }));
   const titleId = `${idPrefix}-rules-card`;
   const channelsOff = allChannelsOff(settings, menubar);
   return (
@@ -123,26 +129,33 @@ export function RulesCard(props: RulesCardProps): ReactElement {
       <div className="ntf_row ntf_mutedHead" data-dsh-notify-row="muted">
         <div className="ntf_rowText">
           <span className="ntf_label">{t('settings.muted.title')}</span>
-          <span className="ntf_hint">
-            {muted.length === 0
-              ? t('settings.muted.summaryNone')
-              : t('settings.muted.summaryCount', { count: muted.length })}
-          </span>
+          <span className="ntf_hint" id={`${idPrefix}-muted-hint`}>{mutedSummary}</span>
         </div>
         <div className="ntf_control">
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-expanded={mutedOpen}
-            data-dsh-notify-muted-toggle=""
-            onClick={() => setMutedOpen((v) => !v)}
-          >
-            {mutedOpen ? t('settings.muted.collapse') : t('settings.muted.manage')}
-          </Button>
+          {mutedEnabled ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-expanded={mutedOpen}
+              data-dsh-notify-muted-toggle=""
+              onClick={() => setMutedOpen((v) => !v)}
+            >
+              {mutedOpen ? t('settings.muted.collapse') : t('settings.muted.manage')}
+            </Button>
+          ) : null}
+          <Switch
+            label={t('settings.muted.toggleLabel')}
+            checked={mutedEnabled}
+            onChange={(next) => {
+              update({ muteEnabled: next });
+              if (!next) setMutedOpen(false);
+            }}
+            describedBy={`${idPrefix}-muted-hint`}
+          />
         </div>
       </div>
 
-      {mutedOpen ? (
+      {mutedOpen && mutedEnabled ? (
         <div className="ntf_mutedPanel">
           <div className="ntf_mutedList" data-dsh-notify-muted-list="">
             {rows.length === 0 ? (
@@ -150,7 +163,12 @@ export function RulesCard(props: RulesCardProps): ReactElement {
             ) : (
               rows.map((row) => (
                 <div className="ntf_mutedItem" key={row.sessionId} data-dsh-notify-muted-item={row.sessionId}>
-                  <span className="ntf_mutedId" title={row.title === '' ? undefined : row.title}>{row.label}</span>
+                  <div className="ntf_mutedMeta">
+                    <span className="ntf_mutedId" title={row.title === '' ? undefined : row.title}>{row.label}</span>
+                    {row.workspaceName !== '' ? (
+                      <span className="ntf_mutedWorkspace">{row.workspaceName}</span>
+                    ) : null}
+                  </div>
                   <Button
                     variant="ghost"
                     size="sm"

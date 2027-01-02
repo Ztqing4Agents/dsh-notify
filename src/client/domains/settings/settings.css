@@ -142,6 +142,7 @@
   flex: 0 0 auto;
   display: flex;
   align-items: center;
+  gap: 8px;
   min-width: 0;
   max-width: 100%;
 }
@@ -251,12 +252,27 @@
   border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
+.ntf_mutedMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
 .ntf_mutedId {
   min-width: 0;
-  flex: 1 1 160px;
   font-size: 13px;
   line-height: 20px;
   color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+.ntf_mutedWorkspace {
+  min-width: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 16px;
   overflow-wrap: anywhere;
 }
 
@@ -435,4 +451,18 @@
   flex: 0 0 auto;
   display: block;
   color: var(--dsw-alias-menu-icon);
+}
+
+/* Sidebar session-row mute badge (sidebar.session.row.trailing). Non-interactive: the
+ * row owns clicks; the badge only carries a host-token coloured struck bell. */
+.ntf_rowMuteBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.ntf_rowMuteGlyph {
+  display: block;
 }

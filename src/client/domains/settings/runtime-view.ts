@@ -60,5 +60,6 @@ export function fallbackState(): RuntimeState {
     malformedEvents: 0,
     menubar: null,
     mutedSessionTitles: {},
+    mutedSessionWorkspaces: {},
   };
 }

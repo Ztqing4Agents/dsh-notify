@@ -131,6 +131,10 @@ export interface RuntimeState {
   menubar: MenubarStatus | null;
   /** Best-effort display titles for the muted session ids (/health titles with optimistic fallback). */
   mutedSessionTitles: Record<string, string>;
+  /** Best-effort owning workspace names for the muted session ids (from /health). */
+  mutedSessionWorkspaces: Record<string, string>;
+  /** O(1) membership view of `settings.mutedSessionIds` (same ids, stable until settings change). */
+  mutedSessionIdSet?: ReadonlySet<string> | undefined;
 }
 
 /** Injectable dependencies of the runtime (all optional except `ctx`). */
@@ -386,6 +390,9 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   let malformedEvents = 0;
   let menubar: MenubarStatus | null = null;
   let mutedSessionTitles: Record<string, string> = {};
+  let mutedSessionWorkspaces: Record<string, string> = {};
+  /** Membership view of the current mute list so sidebar rows look it up in O(1). */
+  let mutedSessionIdSet: ReadonlySet<string> = new Set();
   /** In-memory optimistic titles for muted sessions, used only until /health resolves them. */
   const optimisticTitles = new Map<string, string>();
   /** Monotonic /health request sequence: only the latest response may update state. */
@@ -466,19 +473,27 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
 
   const setSettings = (next: Settings, opts?: { skipHealthRefresh?: boolean }): void => {
     const prevMuted = new Set(settings.mutedSessionIds);
+    const prevMuteEnabled = settings.muteEnabled !== false;
     settings = cloneSettings(next);
     const muted = new Set(settings.mutedSessionIds);
+    mutedSessionIdSet = muted;
     for (const id of [...optimisticTitles.keys()]) {
       if (!muted.has(id)) optimisticTitles.delete(id);
     }
     syncBadgeCount();
     notifyListeners();
-    // Only newly muted ids missing authoritative titles need a /health backfill.
-    if (!opts?.skipHealthRefresh && settings.mutedSessionIds.some((id) => {
-      if (prevMuted.has(id)) return false;
+    if (opts?.skipHealthRefresh) return;
+    // A disabled mute list has nothing to resolve on the Host: skip the pointless /health.
+    if (settings.muteEnabled === false) return;
+    const reEnabled = prevMuteEnabled === false && settings.muteEnabled === true;
+    // Turning muting back on needs one refresh to restore titles and workspace names; a
+    // newly muted id needs one only when /health has not resolved its title yet.
+    const missingTitle = settings.mutedSessionIds.some((id) => {
+      if (!reEnabled && prevMuted.has(id)) return false;
       const title = mutedSessionTitles[id];
       return typeof title !== 'string' || title.trim() === '';
-    })) void refreshHealth();
+    });
+    if (reEnabled || missingTitle) void refreshHealth();
   };
 
   /** Re-evaluate the unknown-host hint after host facts or the anomaly counter changed. */
@@ -515,6 +530,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     supportedHosts = [...(health.supportedHosts ?? [])];
     menubar = health.menubar ?? null;
     mutedSessionTitles = health.mutedSessionTitles ?? {};
+    mutedSessionWorkspaces = health.mutedSessionWorkspaces ?? {};
     refreshCompatHint();
     syncBadgeCount();
     publishState();
@@ -798,6 +814,8 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     malformedEvents,
     menubar,
     mutedSessionTitles: mergedMutedTitles(),
+    mutedSessionWorkspaces,
+    mutedSessionIdSet,
   });
 
   const getSnapshot = (): RuntimeState => {

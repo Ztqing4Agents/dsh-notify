@@ -43,6 +43,7 @@ describe('settings defaults and schema', () => {
       keepOnReturn: false,
       privacyMode: false,
       muteSubagents: true,
+      muteEnabled: true,
       mutedSessionIds: [],
       menubarEnabled: true,
       menubarLeftClick: 'open-app',
@@ -82,6 +83,7 @@ describe('settings defaults and schema', () => {
     ['bad menubarLeftClick', { ...defaultSettings(), menubarLeftClick: 'open-settings' }, 'menubarLeftClick'],
     ['menubarShowCount not boolean', { ...defaultSettings(), menubarShowCount: 'yes' }, 'menubarShowCount'],
     ['muteSubagents not boolean', { ...defaultSettings(), muteSubagents: 'no' }, 'muteSubagents'],
+    ['muteEnabled not boolean', { ...defaultSettings(), muteEnabled: 'yes' }, 'muteEnabled'],
     ['mutedSessionIds not array', { ...defaultSettings(), mutedSessionIds: 'a' }, 'mutedSessionIds'],
     ['mutedSessionIds empty entry', { ...defaultSettings(), mutedSessionIds: [''] }, 'mutedSessionIds[0]'],
     ['mutedSessionIds non-string', { ...defaultSettings(), mutedSessionIds: [42] }, 'mutedSessionIds[0]'],
@@ -670,6 +672,64 @@ describe('settings: menubarLeftClick / menubarShowCount (backward-compatible add
       await assert.rejects(() => store.update({ menubarLeftClick: 'nope' }), (error) => error.code === 'E_INVALID_SETTINGS' && error.status === 422);
       await assert.rejects(() => store.update({ menubarShowCount: 'off' }), (error) => error.code === 'E_INVALID_SETTINGS');
       assert.equal(store.get().menubarLeftClick, 'open-menu', 'a rejected patch leaves the stored value alone');
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
+describe('settings: muteEnabled (backward-compatible addition)', () => {
+  it('defaults to true and accepts true/false', () => {
+    assert.equal(defaultSettings().muteEnabled, true);
+    assert.equal(DEFAULT_SETTINGS.muteEnabled, true);
+    assert.equal(validateSettings({ ...defaultSettings(), muteEnabled: false }).ok, true);
+    assert.equal(validateSettings({ ...defaultSettings(), muteEnabled: true }).ok, true);
+  });
+
+  it('rejects non-boolean muteEnabled', () => {
+    for (const bad of ['yes', 1, null, 0, {}]) {
+      const res = validateSettings({ ...defaultSettings(), muteEnabled: bad });
+      assert.equal(res.ok, false, String(bad));
+      if (!res.ok) {
+        assert.equal(res.path, 'muteEnabled');
+        assert.match(res.message, /muteEnabled: must be a boolean/);
+      }
+    }
+  });
+
+  it('a file written before muteEnabled existed loads with the default true', async () => {
+    const { home, cleanup } = await tempHome();
+    try {
+      const store = createSettingsStore({ dshHome: home });
+      await store.update({ privacyMode: true, mutedSessionIds: ['s-kept'] });
+      const raw = JSON.parse(readFileSync(store.settingsPath, 'utf8'));
+      delete raw.muteEnabled;
+      writeFileSync(store.settingsPath, `${JSON.stringify(raw, null, 2)}\n`);
+      const reloaded = createSettingsStore({ dshHome: home });
+      assert.equal(reloaded.get().muteEnabled, true);
+      assert.equal(reloaded.get().privacyMode, true);
+      assert.deepEqual(reloaded.get().mutedSessionIds, ['s-kept']);
+      assert.deepEqual(reloaded.faults(), []);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('mergeSettings applies a muteEnabled patch and persists it without touching the saved mute list', async () => {
+    const { home, cleanup } = await tempHome();
+    try {
+      const store = createSettingsStore({ dshHome: home });
+      await store.update({ mutedSessionIds: ['s-kept'] });
+      const off = await store.update({ muteEnabled: false });
+      assert.equal(off.muteEnabled, false);
+      assert.deepEqual(off.mutedSessionIds, ['s-kept'], 'turning muting off keeps the saved ids');
+      const onDisk = JSON.parse(readFileSync(store.settingsPath, 'utf8'));
+      assert.equal(onDisk.muteEnabled, false);
+      assert.deepEqual(onDisk.mutedSessionIds, ['s-kept']);
+      const on = await store.update({ muteEnabled: true });
+      assert.equal(on.muteEnabled, true);
+      await assert.rejects(() => store.update({ muteEnabled: 'off' }), (error) => error.code === 'E_INVALID_SETTINGS' && error.status === 422);
+      assert.equal(store.get().muteEnabled, true, 'a rejected patch leaves the stored value alone');
     } finally {
       await cleanup();
     }

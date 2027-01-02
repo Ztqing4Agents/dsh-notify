@@ -19,6 +19,7 @@ import type { Disposer, HostCtxLike } from '../shared/types.ts';
 import { injectStyles } from '../host-shell/styles.ts';
 import { SettingsConfigView } from '../domains/settings/SettingsSection.tsx';
 import { SessionMenuMuteItem } from '../domains/settings/SessionMenuMuteItem.tsx';
+import { SessionRowMuteBadge } from '../domains/settings/SessionRowMuteBadge.tsx';
 
 /**
  * Cordis client services this plugin reads off the client context.
@@ -42,6 +43,12 @@ export const SESSION_MUTE_ITEM_ID = 'dsh-notify:session-mute';
 
 /** Order of the mute row among the Legacy external session menu items. */
 export const SESSION_MUTE_ITEM_ORDER = 500;
+
+/** Registration id of the session-row mute badge. */
+export const SESSION_ROW_MUTE_BADGE_ID = 'dsh-notify:session-mute-badge';
+
+/** Order of the mute badge among the sidebar session-row trailing icons. */
+export const SESSION_ROW_MUTE_BADGE_ORDER = 500;
 
 /**
  * Register the native UI seats through the host slot service. Each seat is
@@ -73,6 +80,11 @@ function registerSeats(ctx: HostCtxLike): Disposer[] {
     'sidebar.workspaces.session.menu.item',
     { name: 'sidebar.workspaces.session.menu.item', id: SESSION_MUTE_ITEM_ID, order: SESSION_MUTE_ITEM_ORDER },
     SessionMenuMuteItem,
+  );
+  register(
+    'sidebar.session.row.trailing',
+    { name: 'sidebar.session.row.trailing', id: SESSION_ROW_MUTE_BADGE_ID, order: SESSION_ROW_MUTE_BADGE_ORDER },
+    SessionRowMuteBadge,
   );
   return disposers;
 }

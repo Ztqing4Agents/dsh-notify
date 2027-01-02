@@ -50,7 +50,7 @@ function fakeClock() {
  */
 function make(settings = {}) {
   const clock = fakeClock();
-  const state = { value: { enabled: true, events: { approval: true, choice: true, input: true, failed: true, completed: true, burst: true }, muteSubagents: true, mutedSessionIds: [], ...settings } };
+  const state = { value: { enabled: true, events: { approval: true, choice: true, input: true, failed: true, completed: true, burst: true }, muteSubagents: true, muteEnabled: true, mutedSessionIds: [], ...settings } };
   const queue = new NoticeQueue({
     bootId: 'boot-A',
     now: clock.now,
@@ -512,6 +512,34 @@ describe('notices: isNoticeAllowed / isUnreadAllowed decoupled master switches',
       assert.equal(isNoticeAllowed(settings, notice), expected, `isNoticeAllowed ${JSON.stringify(notice)}`);
       assert.equal(isUnreadAllowed(settings, notice), expected, `isUnreadAllowed ${JSON.stringify(notice)}`);
     }
+  });
+
+  it('muteEnabled:false lifts the mutedSessionIds filter for both gates but keeps the other gates', () => {
+    const muted = { sessionId: 'muted', kind: 'failed' };
+    const base = { enabled: true, menubarEnabled: true, mutedSessionIds: ['muted'] };
+    assert.equal(isNoticeAllowed({ ...base, muteEnabled: true }, muted), false);
+    assert.equal(isUnreadAllowed({ ...base, muteEnabled: true }, muted), false);
+    assert.equal(isNoticeAllowed({ ...base, muteEnabled: false }, muted), true, 'muting off: the muted id is no longer filtered');
+    assert.equal(isUnreadAllowed({ ...base, muteEnabled: false }, muted), true, 'muting off: the muted id reaches the unread ledger');
+    assert.equal(isNoticeAllowed(base, muted), false, 'a missing muteEnabled defaults to honouring the list');
+    assert.equal(isUnreadAllowed(base, muted), false, 'a missing muteEnabled defaults to honouring the list');
+    assert.equal(isNoticeAllowed({ ...base, muteEnabled: false, events: { failed: false } }, muted), false, 'the per-kind gate still applies');
+    assert.equal(isNoticeAllowed({ ...base, muteEnabled: false, enabled: false }, muted), false, 'the popup master switch still applies');
+    assert.equal(isUnreadAllowed({ ...base, muteEnabled: false, menubarEnabled: false }, muted), false, 'the menubar master switch still applies');
+    assert.equal(isNoticeAllowed({ ...base, muteEnabled: false, muteSubagents: true }, { sessionId: 'muted', kind: 'failed', subagent: true }), false, 'the subagent gate still applies');
+    // Turning muting off never filters a session that is not on the list either way.
+    assert.equal(isNoticeAllowed({ ...base, muteEnabled: false }, { sessionId: 'other', kind: 'failed' }), true);
+  });
+
+  it('NoticeQueue.show honours the mutedSessionIds list only while muteEnabled is on', () => {
+    const { queue, settings } = make({ mutedSessionIds: ['muted'] });
+    assert.equal(queue.show({ sessionId: 'muted', kind: 'failed' }), null, 'muteEnabled defaults to true: the muted list filters');
+    assert.equal(queue.currentSeq, 0);
+    settings.value.muteEnabled = false;
+    const shown = queue.show({ sessionId: 'muted', kind: 'failed' });
+    assert.notEqual(shown, null, 'muting off: the muted session notifies again');
+    assert.equal(queue.currentSeq, 1);
+    assert.equal(queue.activeNotices().length, 1);
   });
 
   it('turning the popup switch off suppresses queue.show while menubarEnabled=false never does', () => {

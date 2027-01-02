@@ -38,9 +38,9 @@
 
 **AttentionGate**：活动监听只有 `pointerdown`、`keydown`、`wheel`，`lastActiveAt` 1 秒节流；窗口失焦，或 `idleAwayMinutes > 0` 且距上次活动达阈值即 away，`0` 关闭前台闲置规则。
 
-**投递判定**（`suppressionReason`）顺序固定：`disabled` → `kind-off` → `muted`（`sessionId` 或 `key`）→ `subagent-muted` → 非 `completed` 放行 → 完成策略。
+**投递判定**（`suppressionReason`）顺序固定：`disabled` → `kind-off` → `muted`（仅 `muteEnabled !== false` 且 `sessionId` 或 `key` 命中；关闭时旁路、名单保留）→ `subagent-muted` → 非 `completed` 放行 → 完成策略。
 完成策略：`never` → `policy-never`；`other-session` 仅非当前会话放行，否则 `policy-other-session-current`；`always` 放行；`background` 默认，仅 away 时放行，否则 `policy-background-active`。
-`/test` 合成通知同样经过判定，但 `source === 'test'` 时仍校验 `enabled` / `kind-off` / 静音，跳过前台完成策略抑制（前台也弹窗）。
+`/test` 合成通知同样经过判定，但 `source === 'test'` 时仍校验 `enabled` / `kind-off` / 静音（同样跟随 `muteEnabled`），跳过前台完成策略抑制（前台也弹窗）。
 
 **ClickHandler**：点击后依次 `window.focus()`、`ctx.uiWorkspace.openSession(sessionId)`（签名见 [host-support.md](host-support.md)；合成测试会话跳过 `openSession`）；
 仅当页面像 Windows 时发起 `POST /api/dsh-notify/focus`，错误吞掉并记 `focus-request-failed`。
@@ -69,7 +69,7 @@
 - **桌面通知**：`enabled` Switch；`enabled === true` 才展开 `idleAwayMinutes` SegmentedControl（关闭 0 / 1 / 3 / 5 分钟四档）。
 - **菜单栏**：`menubarEnabled` Switch；仅 `health.menubar.supported !== false` 时渲染，非 macOS 整卡隐藏，`menubar` 未返回时按 `navigator` 粗判 macOS（不闪现整卡）；`menubarEnabled === true` 才展开 `menubarLeftClick` SegmentedControl 与 `menubarShowCount` Switch。
 - **提醒规则**：四类事件 2×2 网格，每格「文案按钮在左 + Switch 在右」（四键见 [data-model.md](data-model.md)；`events.burst` 恒开无控件；点文案同步切换）；全通道关闭时顶部给 `settings.rules.allChannelsOff` 说明，控件仍可编辑。
-  `privacyMode` 与 `muteSubagents` 为 Switch；`mutedSessionIds` 列表无输入框与「静音当前会话」按钮，空时给轻提示，有项时优先 `mutedSessionTitles[id]`、查不到截断 ID 并以 `title` 悬浮完整 ID，每项右侧取消静音，≥2 项时右侧全部取消静音。
+  `privacyMode` 与 `muteSubagents` 为 Switch；静音汇总行带 `muteEnabled` Switch（关闭时收起列表、副文案取 `summaryDisabled` / `summaryDisabledKept`）与「管理 / 收起」按钮（`data-dsh-notify-muted-toggle`，仅开启时显示）；`mutedSessionIds` 列表按最近静音在前倒序，无输入框与「静音当前会话」按钮，空时给轻提示，有项时优先 `mutedSessionTitles[id]`、查不到截断 ID 并以 `title` 悬浮完整 ID，标题下附 `mutedSessionWorkspaces[id]` 工作区名，每项右侧取消静音，≥2 项时右侧全部取消静音。
 - **开发者模式**（`data-dsh-notify-card="developer"`，`data-dsh-notify-toolbar` 钩子）：顶部 `SettingsRow`（Switch，默认关闭）；展开后 `DeveloperPanel` 同卡片内以 `border-top` 细线分隔——一键测试（`approval` / `completed` / `failed` 三按钮；两通道全关时禁用并提示 `settings.test.channelsOff`，`enabled === false && menubarEnabled === true` 时保留按钮并提示只写菜单栏未读）与运行诊断（6px 状态点；非 macOS 显示 `settings.diag.menubar.unsupported`）。
 - **页脚**（`.ntf_footer`）：`恢复默认`（`Button variant="ghost"`，与默认值一致时禁用，首次点击进入确认态、3 秒复原，二次点击提交；补丁只重置偏好开关，保留 `mutedSessionIds`）。
 
@@ -78,6 +78,8 @@
 诊断行序 permission / connection / role / last，`menubar` 行仅在 `state.menubar` 非空时追加；「最近一次投递」只反映真正最近的事件（投递成功清 `lastSuppressed`，抑制清 `lastNotification`）。
 
 **会话右键静音**（`SessionMenuMuteItem.tsx`，Legacy 槽位 `sidebar.workspaces.session.menu.item`，id `dsh-notify:session-mute`，order 500）：宿主传入 `{ sessionId, displayTitle, useMenuOpenState }`；渲染 `role="menuitem"` 按钮，标签在「静音此会话 / 取消静音」间切换，点击先 `setMenuOpen(false)` 再切换 `mutedSessionIds` 并整体提交。
+
+**会话行静音徽标**（`SessionRowMuteBadge.tsx`，槽位 `sidebar.session.row.trailing`，id `dsh-notify:session-mute-badge`，order 500）：宿主传入 `{ sessionId }`；`muteEnabled !== false` 且该会话已静音时渲染非交互 `<span className="ntf_rowMuteBadge" data-dsh-notify-row-muted={sessionId}>`（12×12 斜线铃铛 SVG，`aria-hidden`），否则 `null`；`muteEnabled === false` 时右键菜单静音项同样返回 `null`。
 
 ## 样式与主题
 

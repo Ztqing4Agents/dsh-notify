@@ -46,13 +46,15 @@ Host 半部的 HTTP 接口：路由、鉴权模型、守卫顺序、六个端点
 
 `mutedSessionTitles` 是可选只读字段 `Record<string, string>`：`index.js` 注入 `resolveSessionTitles`，借 `createSessionTitleResolver`（正向缓存 + 单飞）与 `sessionQuery` 反查 `mutedSessionIds` 的标题，500 ms/条、并发 4、最多 32 个；查不到省略，`GET /settings` 仍只存 ID 数组。
 
+`mutedSessionWorkspaces` 同为可选只读字段 `Record<string, string>`：`index.js` 注入同步 `resolveSessionWorkspaces`，经宿主 `ctx.workspaceRegistry.resolveBySession` 取工作区 `title`（空则取 `environments.mainDirectory(defaultEnvironmentId)` 的 basename），无该服务或查不到静默跳过；`settings.muteEnabled === false` 时标题与工作区两个反查都跳过，`mutedSessionIds` 原样保留。
+
 ## GET / POST /settings
 
 `GET` 返回当前设置克隆；`POST` 接受 Settings 任意子集补丁：顶层键逐个替换，`events` 只做键级合并，空对象是合法 no-op。未知顶层键 / 未知 `events` 键 / 类型不符 / 枚举越界 / 数值或列表越界都回 `422 E_INVALID_SETTINGS`，`message` 指明违规键；校验边界以 `lib/settings-store.js` 的 schema 为准。
 `DEPRECATED_KEYS` 的剥离规则见 [data-model.md](data-model.md) 的 Settings 节；旧客户端提交 `soundMode` / `badgeEnabled` 回 `200` 且回包不含它们，其余未知键仍 `422`。
 
 持久化、写锁与原子写语义见 [data-model.md](data-model.md) 的 Settings 节；写失败回 `500 E_SETTINGS_IO` 且内存不变。写成功后返回更新后的设置，并 `queue.broadcastSettings(updated)` 追加一条 `settings` 流事件（唤醒挂起的 Long-Poll）。
-写成功还会先调用注入的 `onSettingsUpdated(updated)`：清空 `mutedSessionIds` 对应未读，`menubarEnabled === false` 时清空全部未读（`clearWhenDisabled`），并把 `menubarEnabled` / `privacyMode` / `enabled` 与菜单栏两项同步到控制器（含 start/stop）；`enabled` 只影响弹窗与菜单栏暂停项，不清空未读账本。
+写成功还会先调用注入的 `onSettingsUpdated(updated)`：`muteEnabled !== false` 时清空 `mutedSessionIds` 对应未读（关闭时不清），`menubarEnabled === false` 时清空全部未读（`clearWhenDisabled`），并把 `menubarEnabled` / `privacyMode` / `enabled` 与菜单栏两项同步到控制器（含 start/stop）；`enabled` 只影响弹窗与菜单栏暂停项，不清空未读账本。
 
 ## GET /events（Long-Poll 主链）
 

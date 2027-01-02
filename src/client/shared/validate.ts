@@ -51,6 +51,7 @@ export function defaultSettings(): Settings {
     keepOnReturn: false,
     privacyMode: false,
     muteSubagents: true,
+    muteEnabled: true,
     mutedSessionIds: [],
     menubarEnabled: true,
     menubarLeftClick: 'open-app',
@@ -93,6 +94,10 @@ export function normalizeSettings(value: unknown): Settings | null {
   if (typeof value.keepOnReturn !== 'boolean') return null;
   if (typeof value.privacyMode !== 'boolean') return null;
   if (typeof value.muteSubagents !== 'boolean') return null;
+  // `muteEnabled` was added after schemaVersion 1 shipped: a Host that predates it may
+  // omit the field, which normalizes to the schema default (true). A present field must be boolean.
+  if (value.muteEnabled !== undefined && typeof value.muteEnabled !== 'boolean') return null;
+  const muteEnabled = value.muteEnabled === undefined ? true : value.muteEnabled;
   // `menubarEnabled` was added after schemaVersion 1 shipped: a Host that predates it may
   // omit the field, which normalizes to the schema default (true). A present field must be boolean.
   if (value.menubarEnabled !== undefined && typeof value.menubarEnabled !== 'boolean') return null;
@@ -115,6 +120,7 @@ export function normalizeSettings(value: unknown): Settings | null {
     keepOnReturn: value.keepOnReturn,
     privacyMode: value.privacyMode,
     muteSubagents: value.muteSubagents,
+    muteEnabled,
     mutedSessionIds: value.mutedSessionIds.slice(0, MAX_MUTED_SESSION_IDS),
     menubarEnabled,
     menubarLeftClick,
@@ -218,19 +224,20 @@ export function asStreamEvent(value: unknown): StreamEvent | null {
 }
 
 /**
- * Narrow the optional `/health` `mutedSessionTitles` map: an id -> non-empty title
- * record. Non-object payloads and non-string / empty values are dropped.
+ * Narrow one optional `/health` name map (`mutedSessionTitles` / `mutedSessionWorkspaces`):
+ * an id -> non-empty string record. Non-object payloads and non-string / empty values
+ * are dropped.
  *
  * @param value - untrusted payload field.
  * @returns the cleaned map (possibly empty).
  */
-function asSessionTitles(value: unknown): Record<string, string> {
+function asNameMap(value: unknown): Record<string, string> {
   const out: Record<string, string> = {};
   if (!isRecord(value)) return out;
-  // The map is untrusted: only non-empty string titles under non-empty ids survive.
-  for (const [id, title] of Object.entries(value)) {
-    if (id === '' || typeof title !== 'string' || title.trim() === '') continue;
-    out[id] = title;
+  // The map is untrusted: only non-empty string names under non-empty ids survive.
+  for (const [id, name] of Object.entries(value)) {
+    if (id === '' || typeof name !== 'string' || name.trim() === '') continue;
+    out[id] = name;
   }
   return out;
 }
@@ -255,7 +262,8 @@ export function normalizeHealth(value: unknown): HealthResponse | null {
     ? value.supportedHosts.filter((item): item is string => typeof item === 'string')
     : [];
   const menubar = asMenubarStatus(value.menubar);
-  const mutedSessionTitles = asSessionTitles(value.mutedSessionTitles);
+  const mutedSessionTitles = asNameMap(value.mutedSessionTitles);
+  const mutedSessionWorkspaces = asNameMap(value.mutedSessionWorkspaces);
   return {
     ok: value.ok === true,
     version: typeof value.version === 'string' ? value.version : '',
@@ -269,6 +277,7 @@ export function normalizeHealth(value: unknown): HealthResponse | null {
     supportedHosts,
     ...(menubar !== undefined ? { menubar } : {}),
     mutedSessionTitles,
+    mutedSessionWorkspaces,
   };
 }
 

@@ -61,13 +61,15 @@ function baseState(patch = {}) {
     malformedEvents: 0,
     menubar: null,
     mutedSessionTitles: {},
+    mutedSessionWorkspaces: {},
     ...patch,
   };
 }
 
-const mods = await loadClientModules(['section', 'menuItem', 'pure', 'entry', 'runtime', 'developer', 'desktopCard', 'menubarCard', 'rulesCard']);
+const mods = await loadClientModules(['section', 'menuItem', 'rowBadge', 'pure', 'entry', 'runtime', 'developer', 'desktopCard', 'menubarCard', 'rulesCard']);
 const { SettingsSection, SettingsConfigView, SettingsSummaryView } = mods.section;
 const { SessionMenuMuteItem } = mods.menuItem;
+const { SessionRowMuteBadge } = mods.rowBadge;
 const { DeveloperPanel } = mods.developer;
 const { DesktopNotifyCard } = mods.desktopCard;
 const { MenubarCard } = mods.menubarCard;
@@ -179,10 +181,11 @@ test('ssr: settings page renders the three cards and the bottom toolbar', () => 
     assert.ok(html.includes(`>${label}</span>`), `card head label ${label}`);
   }
   // Switches: enabled + menubarEnabled + menubarShowCount + 4 event switches + privacyMode
-  // + muteSubagents + the collapsed developer switch = 10; the developer switch is off.
-  assert.equal(count(html, 'role="switch"'), 10);
+  // + muteSubagents + the mute master switch + the collapsed developer switch = 11;
+  // the developer switch is off.
+  assert.equal(count(html, 'role="switch"'), 11);
   assert.ok(html.includes('aria-checked="false" aria-label="隐私模式"'));
-  for (const label of ['桌面通知', '菜单栏', '显示未读数', '审批请求', '需要回复或选择', '回复完成', '任务中断', '隐私模式', '忽略子代理提醒', '开发者模式']) {
+  for (const label of ['桌面通知', '菜单栏', '显示未读数', '审批请求', '需要回复或选择', '回复完成', '任务中断', '隐私模式', '忽略子代理提醒', '启用会话静音', '开发者模式']) {
     assert.ok(html.includes(`aria-label="${label}"`), `switch labelled ${label}`);
   }
   for (const view of ['enabled', 'idleAwayMinutes', 'menubarEnabled', 'menubarLeftClick', 'menubarShowCount', 'event-approval', 'event-question', 'event-completed', 'event-failed', 'privacyMode', 'muteSubagents', 'muted']) {
@@ -316,6 +319,101 @@ test('ssr: SessionMenuMuteItem renders a real role=menuitem button in both state
   assert.equal(openCalls.length, 0, 'SSR renders do not invoke callbacks');
 });
 
+test('ssr: SessionMenuMuteItem returns null while the mute master switch is off', () => {
+  const useMenuOpenState = () => [true, () => {}];
+  const runtimeOff = makeRuntime(baseState({
+    settings: { ...defaultSettings(), muteEnabled: false, mutedSessionIds: ['session-z'] },
+  }));
+  const offHtml = renderToStaticMarkup(createElement(SessionMenuMuteItem, {
+    sessionId: 'session-z', displayTitle: 'Refactor build', useMenuOpenState, runtime: runtimeOff,
+  }));
+  assert.equal(offHtml, '', 'the mute menu item renders nothing while muting is off');
+  // The same session renders again once the master switch is back on.
+  const runtimeOn = makeRuntime(baseState({
+    settings: { ...defaultSettings(), muteEnabled: true, mutedSessionIds: ['session-z'] },
+  }));
+  const onHtml = renderToStaticMarkup(createElement(SessionMenuMuteItem, {
+    sessionId: 'session-z', displayTitle: 'Refactor build', useMenuOpenState, runtime: runtimeOn,
+  }));
+  assert.ok(onHtml.includes('data-dsh-notify-mute-item="session-z"'));
+  assert.ok(onHtml.includes('>取消静音此会话</span>'));
+});
+
+test('ssr: SessionRowMuteBadge renders a struck bell only for muted sessions while muting is on', () => {
+  const mutedSettings = { ...defaultSettings(), mutedSessionIds: ['session-z'] };
+  const runtimeMuted = makeRuntime(baseState({ settings: mutedSettings }));
+  const mutedHtml = renderToStaticMarkup(createElement(SessionRowMuteBadge, { sessionId: 'session-z', runtime: runtimeMuted }));
+  assert.ok(mutedHtml.includes('class="ntf_rowMuteBadge"'));
+  assert.ok(mutedHtml.includes('data-dsh-notify-row-muted="session-z"'));
+  assert.ok(mutedHtml.includes('title="已静音通知"'));
+  assert.ok(mutedHtml.includes('aria-label="已静音通知"'));
+  assert.ok(mutedHtml.includes('<svg'), 'the badge carries the bell glyph');
+  assert.ok(mutedHtml.includes('width="12"') && mutedHtml.includes('height="12"'), 'the glyph is 12x12');
+  assert.ok(mutedHtml.includes('aria-hidden="true"'), 'the glyph is decorative');
+  assert.ok(mutedHtml.includes('d="M2 2l20 20"'), 'a struck-through bell marks the muted row');
+  assert.equal(mutedHtml.includes('<button'), false, 'the badge is non-interactive: the row owns clicks');
+
+  // Not muted: nothing is rendered.
+  assert.equal(
+    renderToStaticMarkup(createElement(SessionRowMuteBadge, { sessionId: 'session-other', runtime: runtimeMuted })),
+    '',
+  );
+  // Muting off: even a muted session renders nothing.
+  const runtimeOff = makeRuntime(baseState({
+    settings: { ...defaultSettings(), muteEnabled: false, mutedSessionIds: ['session-z'] },
+  }));
+  assert.equal(
+    renderToStaticMarkup(createElement(SessionRowMuteBadge, { sessionId: 'session-z', runtime: runtimeOff })),
+    '',
+  );
+  // The O(1) membership set drives the lookup when the snapshot carries one.
+  const runtimeSet = makeRuntime(baseState({
+    settings: { ...defaultSettings(), mutedSessionIds: ['session-set'] },
+    mutedSessionIdSet: new Set(['session-set']),
+  }));
+  assert.ok(
+    renderToStaticMarkup(createElement(SessionRowMuteBadge, { sessionId: 'session-set', runtime: runtimeSet }))
+      .includes('data-dsh-notify-row-muted="session-set"'),
+  );
+});
+
+test('ssr: RulesCard hides the manage button while muting is off and explains the kept list', () => {
+  const kept = renderToStaticMarkup(createElement(RulesCard, {
+    settings: { ...defaultSettings(), muteEnabled: false, mutedSessionIds: ['session-alpha', 'session-beta'] },
+    mutedSessionTitles: {},
+    update: () => {},
+    t: zh,
+    idPrefix: 'p',
+  }));
+  assert.equal(kept.includes('data-dsh-notify-muted-toggle'), false, 'the manage button is hidden while muting is off');
+  assert.ok(kept.includes('>已关闭（已保留 2 个会话）</span>'), 'the summary explains the kept list');
+  assert.equal(kept.includes('data-dsh-notify-muted-list=""'), false, 'the muted list stays collapsed');
+  assert.ok(kept.includes('aria-checked="false" aria-label="启用会话静音"'), 'the master switch is shown off');
+  assert.ok(kept.includes('aria-label="启用会话静音"'));
+
+  const emptyOff = renderToStaticMarkup(createElement(RulesCard, {
+    settings: { ...defaultSettings(), muteEnabled: false },
+    mutedSessionTitles: {},
+    update: () => {},
+    t: zh,
+    idPrefix: 'p',
+  }));
+  assert.ok(emptyOff.includes('>已关闭</span>'), 'an empty disabled list uses the short disabled copy');
+  assert.equal(emptyOff.includes('data-dsh-notify-muted-toggle'), false);
+
+  // With muting on the manage button and the count copy come back.
+  const on = renderToStaticMarkup(createElement(RulesCard, {
+    settings: { ...defaultSettings(), muteEnabled: true, mutedSessionIds: ['session-alpha', 'session-beta'] },
+    mutedSessionTitles: {},
+    update: () => {},
+    t: zh,
+    idPrefix: 'p',
+  }));
+  assert.ok(on.includes('data-dsh-notify-muted-toggle=""'));
+  assert.ok(on.includes('>已静音 2 个会话</span>'));
+  assert.ok(on.includes('aria-checked="true" aria-label="启用会话静音"'));
+});
+
 test('pure: event switch mapping, mute toggles, idle presets, reset diff, diagnostics view', () => {
   const pure = mods.pure;
   assert.deepEqual(pure.EVENT_SWITCH_VIEWS, ['approval', 'question', 'completed', 'failed']);
@@ -352,9 +450,21 @@ test('pure: event switch mapping, mute toggles, idle presets, reset diff, diagno
   assert.equal(pure.SESSION_ID_SHORT_CHARS, 8);
   assert.equal(pure.shortSessionId('session-alpha'), 'session-…');
   assert.equal(pure.shortSessionId('abc'), 'abc');
-  assert.deepEqual(pure.mutedRows(['session-alpha'], {}), [{ sessionId: 'session-alpha', label: 'session-…', title: 'session-alpha', resolved: false }]);
-  assert.deepEqual(pure.mutedRows(['session-alpha'], { 'session-alpha': 'Refactor build' }), [{ sessionId: 'session-alpha', label: 'Refactor build', title: '', resolved: true }]);
-  assert.deepEqual(pure.mutedRows(['s'], { s: '   ' }), [{ sessionId: 's', label: 's', title: 's', resolved: false }]);
+  assert.deepEqual(pure.mutedRows(['session-alpha'], {}), [{ sessionId: 'session-alpha', label: 'session-…', title: 'session-alpha', resolved: false, workspaceName: '' }]);
+  assert.deepEqual(pure.mutedRows(['session-alpha'], { 'session-alpha': 'Refactor build' }), [{ sessionId: 'session-alpha', label: 'Refactor build', title: '', resolved: true, workspaceName: '' }]);
+  assert.deepEqual(pure.mutedRows(['s'], { s: '   ' }), [{ sessionId: 's', label: 's', title: 's', resolved: false, workspaceName: '' }]);
+  // Most recent mute first, carrying the resolved workspace name (blank/unknown entries yield '').
+  assert.deepEqual(
+    pure.mutedRows(['older', 'newer'], { newer: 'Newer title' }, { older: '  Workspace A  ', newer: '   ' }),
+    [
+      { sessionId: 'newer', label: 'Newer title', title: '', resolved: true, workspaceName: '' },
+      { sessionId: 'older', label: 'older', title: 'older', resolved: false, workspaceName: 'Workspace A' },
+    ],
+  );
+  assert.deepEqual(
+    pure.mutedRows(['a', 'b', 'c'], null, { c: 'Workspace C' }).map((row) => [row.sessionId, row.workspaceName]),
+    [['c', 'Workspace C'], ['b', ''], ['a', '']],
+  );
 
   // Restore-defaults diff: null on defaults, minimal patch otherwise.
   assert.equal(pure.isDefaultSettings(defaultSettings()), true);
@@ -575,16 +685,20 @@ test('entry: apply registers plugins.bundle.config and the session menu item, wi
   assert.ok(runtime !== null && runtime !== undefined, 'apply() exposes the runtime through runtimeHolder.current');
   try {
     const names = registrations.map((r) => r.registration.name).sort();
-    assert.deepEqual(names, ['plugins.bundle.config', 'sidebar.workspaces.session.menu.item']);
+    assert.deepEqual(names, ['plugins.bundle.config', 'sidebar.session.row.trailing', 'sidebar.workspaces.session.menu.item']);
     assert.ok(!names.includes('settings.section'));
     assert.ok(!names.includes('settings.section.icon'));
     const config = registrations.find((r) => r.registration.name === 'plugins.bundle.config');
     const menu = registrations.find((r) => r.registration.name === 'sidebar.workspaces.session.menu.item');
+    const badge = registrations.find((r) => r.registration.name === 'sidebar.session.row.trailing');
     assert.equal(config.registration.key, '@ztqing4agents/dsh-notify');
     assert.equal(config.registration.locale, 'pluginManager');
     assert.equal(menu.registration.id, 'dsh-notify:session-mute');
+    assert.equal(badge.registration.id, 'dsh-notify:session-mute-badge');
+    assert.equal(badge.registration.order, 500);
     assert.equal(typeof config.component, 'function');
     assert.equal(typeof menu.component, 'function');
+    assert.equal(typeof badge.component, 'function');
     // Runtime exposes the new surface.
     for (const m of ['getSnapshot', 'subscribe', 'updateSettings', 'triggerTest']) assert.equal(typeof runtime[m], 'function', m);
     assert.equal(typeof runtime.translate('settings.summary.desktopOn'), 'string');

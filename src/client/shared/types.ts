@@ -57,6 +57,8 @@ export interface Settings {
   keepOnReturn: boolean;
   privacyMode: boolean;
   muteSubagents: boolean;
+  /** Whether the per-session mute list is honoured (default true; the list is kept when off). */
+  muteEnabled: boolean;
   mutedSessionIds: string[];
   /** Whether the macOS menu-bar unread badge is on (default true; other platforms ignore it). */
   menubarEnabled: boolean;
@@ -139,6 +141,8 @@ export interface HealthResponse {
   menubar?: MenubarStatus | undefined;
   /** Display titles for the muted session ids (read-only, optional, best effort). */
   mutedSessionTitles?: Record<string, string> | undefined;
+  /** Owning workspace names for the muted session ids (read-only, optional, best effort). */
+  mutedSessionWorkspaces?: Record<string, string> | undefined;
 }
 
 /** Menu-bar badge status reported by `GET /health`. */
