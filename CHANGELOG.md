@@ -6,6 +6,27 @@
 
 ## [Unreleased]
 
+## [0.2.3] - 2027-01-03
+
+`dsh-notify` 的静音体验完善与代码收口版本：新增会话静音总开关、侧边栏静音徽标、已静音会话所属工作区展示与点击直达会话，同时修复了静音列表标题退化为会话 ID、列表展开抖动、右键图标错位及测试期间误拉起 macOS 菜单栏等问题。
+
+### Added
+
+- **会话静音总开关**：新增 `settings.muteEnabled`（默认 `true`，`schemaVersion` 保持 1 向后兼容）；关闭后保留 `mutedSessionIds`，隐藏侧边栏右键静音项与行内徽标，跳过 Host/Client 静音过滤与 `/health` 标题查询；重新开启时自动清理已静音会话的菜单栏未读条目。
+- **侧边栏会话行静音徽标**：新增 `SessionRowMuteBadge`，注册到宿主官方槽位 `sidebar.session.row.trailing`（`id: 'dsh-notify:session-mute-badge'`、`order: 500`），为已静音会话展示 `12×12` 静音图标（`--dsw-alias-label-tertiary`）。
+- **已静音列表工作区标识与点击直达**：`/health` 同步通过宿主 `ctx.workspaceRegistry.resolveBySession` 解析 `mutedSessionWorkspaces`（无名称时回退默认环境主目录名）；已静音列表按最新静音倒序排列，点击会话标题可直接调用 `ctx.uiWorkspace.openSession` 跳转到对应会话。
+
+### Changed
+
+- **静音列表与右键菜单视觉对齐**：已静音会话改为固定高度折叠摘要行 + 内部滚动列表（最大高度 `220px`）+ 非滚动底部操作栏，消除展开收起时的布局抖动；提取共享 `BellGlyph` 组件（菜单 `14×14`、行徽标 `12×12`），对齐宿主右键菜单行高与配色 token。
+- **代码收口与去冗余**：移除未使用的 `src/client/shared/storage.ts`、`StorageLike`、3 个零引用常量、3 个遗留纯函数及冗余快照字段 `mutedSessionIdSet`；合并 Host 侧服务解析为 `resolveHostService(name)`；收窄 18 个零外部引用常量的 `export`；更新 `docs/contracts/data-model.md`。
+
+### Fixed
+
+- **静音会话标题退化为原始 ID**：抽离 `createSessionTitleResolver`（正缓存 TTL、单飞去重与 `/health` 500ms / 并发 4 预算），客户端统一 `applyHealthSnapshot` 并引入 `healthRefreshSeq` 乱序保护与基于原始 `displayTitle` 的乐观标题缓存，避免标题退化或回退文案污染。
+- **右键静音图标状态反转**：修正静音菜单项斜线判定条件，与当前静音状态一致。
+- **测试与验证脚本误拉起 macOS 菜单栏**：`test/helpers/harness.js` 默认隔离菜单栏 spawn 并补齐路由直调隔离，Host 与验证脚本支持 `DSH_NOTIFY_NO_MENUBAR=1` 静默禁用菜单栏，消除 `npm test` 期间的 `osascript` 弹窗刷屏。
+
 ## [0.2.2] - 2027-01-01
 
 `dsh-notify` 的体验收口版本：插件在宿主里有了正式名称「原生通知」，菜单栏随界面语言热切换，设置页重构为开关展开式卡片并统一了字重层级，同时修复了重启后插件未同步、设置页空白与菜单栏停启竞态等一批问题。
