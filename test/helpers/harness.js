@@ -14,6 +14,32 @@ import { join } from 'node:path';
 import { apply } from '../../index.js';
 
 /**
+ * Minimal ChildLike stand-in for the macOS menu-bar helper: never launches a real
+ * process, never emits exit/error and ignores kill/unref.
+ * @returns {import('../../lib/menubar.js').ChildLike} inert child handle.
+ */
+export function createNoopMenubarSpawn() {
+  return {
+    pid: 1,
+    on() { return this; },
+    once() { return this; },
+    kill() { return true; },
+    unref() {},
+  };
+}
+
+/**
+ * Default `options.menubar` isolation for `apply()` callers that bypass `startRoutes()`.
+ * @returns {{spawnImpl: () => import('../../lib/menubar.js').ChildLike, quitGraceMs: number}} default menubar options.
+ */
+export function isolatedMenubarOptions() {
+  return {
+    spawnImpl: createNoopMenubarSpawn,
+    quitGraceMs: 10,
+  };
+}
+
+/**
  * Build a fake host context recording registrations and subscriptions.
  * @param {{agents?: {list: () => unknown}, version?: string}} [options] - seed agents.
  * @returns {{ctx: object, routes: Map<string, Function>, listeners: Map<string, Function[]>, cleanups: Function[], registered: object[]}} fake host.
@@ -63,7 +89,7 @@ export function fakeHost(options = {}) {
 
 /**
  * Start the plugin on an ephemeral loopback port.
- * @param {{dshHome?: string, agents?: {list: () => unknown}, fake?: ReturnType<typeof fakeHost>, platform?: string, timing?: {enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number}, focus?: import('../../lib/focus.js').FocusService, menubar?: Record<string, unknown>}} [options] - harness options (platform overrides `process.platform` through the plugin's internal test seam; the host never passes it).
+ * @param {{dshHome?: string, agents?: {list: () => unknown}, fake?: ReturnType<typeof fakeHost>, platform?: string, timing?: {enrichTimeoutMs?: number, mutedTitleTimeoutMs?: number, mutedTitleConcurrency?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number}, focus?: import('../../lib/focus.js').FocusService, menubar?: Record<string, unknown>}} [options] - harness options (platform overrides `process.platform` through the plugin's internal test seam; the host never passes it).
  * @returns {Promise<{base: string, port: number, host: ReturnType<typeof fakeHost>, dispose: () => Promise<void>, dshHome: string, ownedHome: boolean, ready: Promise<void>}>} harness.
  */
 export async function startRoutes(options = {}) {
@@ -77,7 +103,10 @@ export async function startRoutes(options = {}) {
   const applyOptions = {
     ...(options.timing ?? {}),
     ...(options.focus !== undefined ? { focus: options.focus } : {}),
-    ...(options.menubar !== undefined ? { menubar: options.menubar } : {}),
+    menubar: {
+      ...isolatedMenubarOptions(),
+      ...(options.menubar ?? {}),
+    },
     ...(options.platform !== undefined ? { platform: options.platform } : {}),
   };
   apply(host.ctx, { dshHome }, applyOptions);

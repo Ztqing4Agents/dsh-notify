@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
 import { ROUTES } from '../../lib/shared/constants.js';
-import { call, fakeHost, startRoutes, waitFor } from '../helpers/harness.js';
+import { call, fakeHost, isolatedMenubarOptions, startRoutes, waitFor } from '../helpers/harness.js';
 
 /** @type {Awaited<ReturnType<typeof startRoutes>>} */
 let harness;
@@ -349,7 +349,7 @@ describe('routes: error envelopes and input validation', () => {
     const home = await mkdtemp(join(tmpdir(), 'dsh-notify-408-'));
     try {
       const fake = fakeHost();
-      apply(fake.ctx, { dshHome: home }, { bodyTimeoutMs: 40 });
+      apply(fake.ctx, { dshHome: home }, { bodyTimeoutMs: 40, menubar: isolatedMenubarOptions() });
       const handler = fake.routes.get(ROUTES.test);
       const request = Object.assign(new EventEmitter(), { method: 'POST', url: ROUTES.test, socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:4000', 'content-type': 'application/json' } });
       const captured = { status: 0, headers: /** @type {Record<string, string>} */ ({}), body: '' };
@@ -906,10 +906,10 @@ describe('routes: sessionQuery enrichment and apply re-entry', () => {
     const home = await mkdtemp(join(tmpdir(), 'dsh-notify-reapply-'));
     try {
       const fake = fakeHost();
-      apply(fake.ctx, { dshHome: home });
+      apply(fake.ctx, { dshHome: home }, { menubar: isolatedMenubarOptions() });
       assert.equal(fake.registered.length, 6);
       const listenersBefore = fake.listeners.get('session/event')?.length ?? 0;
-      apply(fake.ctx, { dshHome: home });
+      apply(fake.ctx, { dshHome: home }, { menubar: isolatedMenubarOptions() });
       assert.equal(fake.registered.length, 6, 'second apply on the same context registers nothing');
       assert.equal(fake.listeners.get('session/event')?.length, listenersBefore, 'no duplicate listeners');
       // Settle the menu-bar quit view write before re-applying: a stale quit view landing
@@ -922,7 +922,7 @@ describe('routes: sessionQuery enrichment and apply re-entry', () => {
       await Promise.allSettled(firstCleanups);
       assert.equal(fake.registered.length, 0, 'cleanup removes every route');
       assert.equal(fake.listeners.get('session/event')?.length, 0, 'cleanup removes every listener');
-      apply(fake.ctx, { dshHome: home });
+      apply(fake.ctx, { dshHome: home }, { menubar: isolatedMenubarOptions() });
       assert.equal(fake.registered.length, 6, 're-apply after dispose mounts again');
       const pendingCleanups = [];
       for (const cleanup of [...fake.cleanups].reverse()) {
@@ -1120,8 +1120,7 @@ describe('routes: unread ledger and the menu-bar health field', () => {
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
     const home = await mkdtemp(join(tmpdir(), 'dsh-notify-privacy-view-'));
-    const spawnImpl = () => ({ killed: false, kill() {}, unref() {}, on() { return this; }, once() { return this; } });
-    const h = await startRoutes({ dshHome: home, menubar: { spawnImpl, throttleMs: 0 } });
+    const h = await startRoutes({ dshHome: home, menubar: { throttleMs: 0 } });
     try {
       if (process.platform !== 'darwin') return;
       const sessionEvent = h.host.listeners.get('session/event')?.[0];
@@ -1173,7 +1172,7 @@ describe('routes: unread ledger clearing edge cases', () => {
    * @returns {Promise<Awaited<ReturnType<typeof startRoutes>>>} isolated harness.
    */
   async function isolated() {
-    return startRoutes({ menubar: { spawnImpl: () => ({ kill() {}, unref() {}, on() { return this; }, once() { return this; } }), throttleMs: 0 } });
+    return startRoutes({ menubar: { throttleMs: 0 } });
   }
 
   it('POST /presence focused + keepOnReturn=true keeps a pending blocking entry unread, but clears a finished outcome', async () => {
@@ -1231,7 +1230,7 @@ describe('routes: desktop popups vs menu-bar badge are fully decoupled', () => {
    * @returns {Promise<Awaited<ReturnType<typeof startRoutes>>>} isolated harness.
    */
   async function isolated() {
-    return startRoutes({ menubar: { spawnImpl: () => ({ kill() {}, unref() {}, on() { return this; }, once() { return this; } }), throttleMs: 0 } });
+    return startRoutes({ menubar: { throttleMs: 0 } });
   }
 
   it('POST /settings { enabled: false } keeps menubarEnabled, keeps counting unread and only suppresses the popup queue', async () => {
@@ -1456,8 +1455,7 @@ describe('routes: deprecated keys and the new menu-bar fields over HTTP', () => 
     const { mkdtemp, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const home = await mkdtemp(join(tmpdir(), 'dsh-notify-view-options-'));
-    const spawnImpl = () => ({ killed: false, kill() {}, unref() {}, on() { return this; }, once() { return this; } });
-    const h = await startRoutes({ dshHome: home, menubar: { spawnImpl, throttleMs: 0 } });
+    const h = await startRoutes({ dshHome: home, menubar: { throttleMs: 0 } });
     try {
       const viewPath = join(home, 'dsh-notify', 'menubar-view.json');
       const before = await waitForJsonFile(viewPath, (view) => view.leftClick === 'open-app', 'the helper starts with the default view');
@@ -1514,6 +1512,63 @@ describe('routes: deprecated keys and the new menu-bar fields over HTTP', () => 
       await h.dispose();
     }
   });
+
+  it('GET /health resolves all 8 muted titles when each lookup exceeds the 80 ms enrichment budget', async () => {
+    const h = await startRoutes();
+    try {
+      const ids = Array.from({ length: 8 }, (_, i) => `sess-bulk-${i}`);
+      let active = 0;
+      let peak = 0;
+      h.host.ctx.get = (name) => (name === 'sessionQuery' ? {
+        readTitle: async (id) => {
+          active += 1;
+          peak = Math.max(peak, active);
+          try {
+            await new Promise((resolve) => setTimeout(resolve, 120));
+            return { title: `Title of ${id}` };
+          } finally {
+            active -= 1;
+          }
+        },
+      } : undefined);
+      await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: ids } });
+      const health = await call(h.base, 'GET', ROUTES.health, { timeoutMs: 3000 });
+      assert.equal(health.status, 200);
+      assert.deepEqual(
+        health.body.mutedSessionTitles,
+        Object.fromEntries(ids.map((id) => [id, `Title of ${id}`])),
+        'the 500 ms / 4-concurrency budget resolves every muted id even past 80 ms',
+      );
+      assert.ok(peak <= 4, `concurrency stays bounded by 4 (peak ${peak})`);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('GET /health never caches a failed title lookup: the next /health retries and recovers', async () => {
+    const h = await startRoutes();
+    try {
+      let reads = 0;
+      let fail = true;
+      h.host.ctx.get = (name) => (name === 'sessionQuery' ? {
+        readTitle: async (id) => {
+          reads += 1;
+          if (fail) throw new Error('readTitle failed');
+          return { title: `Title of ${id}` };
+        },
+      } : undefined);
+      await call(h.base, 'POST', ROUTES.settings, { body: { mutedSessionIds: ['sess-retry'] } });
+      const first = await call(h.base, 'GET', ROUTES.health);
+      assert.equal('mutedSessionTitles' in first.body, false, 'the failed lookup omits the optional field');
+      assert.equal(reads, 1);
+      fail = false;
+      const second = await call(h.base, 'GET', ROUTES.health);
+      assert.deepEqual(second.body.mutedSessionTitles, { 'sess-retry': 'Title of sess-retry' }, 'the retry recovers the title');
+      assert.equal(reads, 2, 'no empty string was cached from the failure');
+    } finally {
+      await h.dispose();
+    }
+  });
 });
 
 describe('routes: POST /test writes the menu-bar ledger (plan B)', () => {
@@ -1521,8 +1576,7 @@ describe('routes: POST /test writes the menu-bar ledger (plan B)', () => {
     // On darwin with a mock child the controller writes menubar-view.json, so the localized
     // test title can be asserted on the real view file; off darwin the ledger count is
     // asserted through /health (no helper is spawned there).
-    const spawnImpl = () => ({ pid: 1, killed: false, unref() {}, kill() {}, on() { return this; }, once() { return this; } });
-    const h = await startRoutes({ menubar: { spawnImpl, throttleMs: 0 } });
+    const h = await startRoutes({ menubar: { throttleMs: 0 } });
     try {
       const before = (await call(h.base, 'GET', ROUTES.health)).body;
       assert.equal(before.menubar.unreadCount, 0);
@@ -1591,8 +1645,7 @@ describe('routes: POST /test writes the menu-bar ledger (plan B)', () => {
 
 describe('routes: POST /test publishes the localized test title as sessionTitle (v0.2.2)', () => {
   it('the show event carries the localized title for zh and en, so diagnostics never read "untitled"', async () => {
-    const spawnImpl = () => ({ pid: 1, killed: false, unref() {}, kill() {}, on() { return this; }, once() { return this; } });
-    const h = await startRoutes({ menubar: { spawnImpl, throttleMs: 0, quitGraceMs: 10 } });
+    const h = await startRoutes({ menubar: { throttleMs: 0, quitGraceMs: 10 } });
     try {
       const post = (path, body) => call(h.base, 'POST', path, { body });
       const presence = (locale) => post(ROUTES.presence, { windowId: 'w-title', focused: false, activeSessionId: null, locale });

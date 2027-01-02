@@ -129,7 +129,7 @@ export interface RuntimeState {
   malformedEvents: number;
   /** macOS menu-bar badge status reported by /health, or null when the Host has none. */
   menubar: MenubarStatus | null;
-  /** Best-effort display titles for the muted session ids (from /health). */
+  /** Best-effort display titles for the muted session ids (/health titles with optimistic fallback). */
   mutedSessionTitles: Record<string, string>;
 }
 
@@ -171,6 +171,8 @@ export interface AppRuntime {
   refreshSettings(): Promise<void>;
   /** Re-read GET /health (menubar status, muted titles, pending count) without touching the Long-Poll cursor. */
   refreshHealth(): Promise<void>;
+  /** Remember a session title in memory so the settings page shows it before /health resolves. */
+  rememberSessionTitle(sessionId: string, title: string): void;
   /** Apply a partial settings patch through `POST /settings`; resolves to whether it landed. */
   updateSettings(patch: SettingsPatch): Promise<boolean>;
   /** Fire one synthetic test notice through `POST /test`; resolves to the Host answer or null. */
@@ -384,6 +386,10 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   let malformedEvents = 0;
   let menubar: MenubarStatus | null = null;
   let mutedSessionTitles: Record<string, string> = {};
+  /** In-memory optimistic titles for muted sessions, used only until /health resolves them. */
+  const optimisticTitles = new Map<string, string>();
+  /** Monotonic /health request sequence: only the latest response may update state. */
+  let healthRefreshSeq = 0;
   const listeners = new Set<() => void>();
 
   let localeTag = options.locale ?? detectLocale(hostLocale(ctx), navigatorLanguage(nav()));
@@ -449,10 +455,28 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     badgeCount = Math.max(0, pendingCount);
   };
 
+  /** Authoritative /health titles take precedence; optimistic titles fill only gaps. */
+  const mergedMutedTitles = (): Record<string, string> => {
+    const out: Record<string, string> = { ...mutedSessionTitles };
+    for (const [id, title] of optimisticTitles) {
+      if (settings.mutedSessionIds.includes(id) && (typeof out[id] !== 'string' || out[id] === '')) out[id] = title;
+    }
+    return out;
+  };
+
   const setSettings = (next: Settings): void => {
     settings = cloneSettings(next);
+    const muted = new Set(settings.mutedSessionIds);
+    for (const id of [...optimisticTitles.keys()]) {
+      if (!muted.has(id)) optimisticTitles.delete(id);
+    }
     syncBadgeCount();
     notifyListeners();
+    // A BroadcastChannel or Long-Poll settings update also needs authoritative titles.
+    if (settings.mutedSessionIds.some((id) => {
+      const title = mutedSessionTitles[id];
+      return typeof title !== 'string' || title.trim() === '';
+    })) void refreshHealth();
   };
 
   /** Re-evaluate the unknown-host hint after host facts or the anomaly counter changed. */
@@ -473,6 +497,20 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     malformedEvents += Math.max(1, count);
     refreshCompatHint();
     cachedSnapshot = null;
+  };
+
+  /** Merge one validated /health payload into the runtime state (handshake + refresh). */
+  const applyHealthSnapshot = (health: NonNullable<ReturnType<typeof normalizeHealth>>): void => {
+    bootId = health.bootId;
+    seq = health.seq;
+    pendingCount = health.pendingCount;
+    hostVersion = health.hostVersion ?? null;
+    supportedHosts = [...(health.supportedHosts ?? [])];
+    menubar = health.menubar ?? null;
+    mutedSessionTitles = health.mutedSessionTitles ?? {};
+    refreshCompatHint();
+    syncBadgeCount();
+    publishState();
   };
 
   /** A structurally valid event arrived: the consecutive-anomaly streak is over. */
@@ -752,7 +790,7 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     compatHint,
     malformedEvents,
     menubar,
-    mutedSessionTitles: { ...mutedSessionTitles },
+    mutedSessionTitles: mergedMutedTitles(),
   });
 
   const getSnapshot = (): RuntimeState => {
@@ -835,20 +873,12 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
     // Health gives the cursor baseline: whatever happened before this moment is history
     // and is never replayed as banners (only pendingCount syncs the badge).
     try {
+      const seq = ++healthRefreshSeq;
       const raw: HealthResponse = await api.health();
-      if (disposed) return;
+      if (disposed || seq !== healthRefreshSeq) return;
       const health = normalizeHealth(raw);
       if (health !== null) {
-        bootId = health.bootId;
-        seq = health.seq;
-        pendingCount = health.pendingCount;
-        hostVersion = health.hostVersion ?? null;
-        supportedHosts = [...(health.supportedHosts ?? [])];
-        menubar = health.menubar ?? null;
-        mutedSessionTitles = health.mutedSessionTitles ?? {};
-        refreshCompatHint();
-        syncBadgeCount();
-        publishState();
+        applyHealthSnapshot(health);
       } else {
         note('malformed-health');
         recordMalformed(1);
@@ -884,18 +914,15 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   /** Re-read GET /health: menubar status, muted titles, pending count; never moves the cursor. */
   const refreshHealth = async (): Promise<void> => {
     try {
+      const seq = ++healthRefreshSeq;
       const raw: HealthResponse = await api.health();
-      if (disposed) return;
+      if (disposed || seq !== healthRefreshSeq) return;
       const health = normalizeHealth(raw);
       if (health === null) {
         note('malformed-health');
         return;
       }
-      menubar = health.menubar ?? null;
-      mutedSessionTitles = health.mutedSessionTitles ?? {};
-      pendingCount = health.pendingCount;
-      syncBadgeCount();
-      notifyListeners();
+      applyHealthSnapshot(health);
     } catch (error) {
       if (!disposed) note(`health-refresh-failed:${error instanceof ApiError ? error.code : 'network'}`);
     }
@@ -904,6 +931,12 @@ export function createAppRuntime(options: RuntimeOptions): AppRuntime {
   return {
     diag,
     refreshHealth,
+    rememberSessionTitle(sessionId: string, title: string): void {
+      const trimmed = title.trim();
+      if (trimmed === '') return;
+      optimisticTitles.set(sessionId, trimmed);
+      notifyListeners();
+    },
     async refreshSettings(): Promise<void> {
       try {
         const loaded = await api.getSettings();

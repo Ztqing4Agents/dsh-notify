@@ -186,7 +186,7 @@ function provisionHome() {
  */
 function startHost(homeDir) {
   const child = spawn(APP_BIN, [DSH_BIN, 'web', '--no-open', '--port', '0'], {
-    env: { ...process.env, DSH_HOME: homeDir, ELECTRON_RUN_AS_NODE: '1' },
+    env: { ...process.env, DSH_HOME: homeDir, ELECTRON_RUN_AS_NODE: '1', DSH_NOTIFY_NO_MENUBAR: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
   });

@@ -246,6 +246,7 @@ const React = require('react');
 const { createRoot } = require('react-dom/client');
 const { act } = React;
 const { SettingsSection } = (await loadClientModules(['section'])).section;
+const { SessionMenuMuteItem } = (await loadClientModules(['menuItem'])).menuItem;
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -291,15 +292,26 @@ function makeRuntime(state) {
   const listeners = new Set();
   const runtime = {
     state,
-    calls: { refreshHealth: 0, updateSettings: [] },
+    calls: { refreshHealth: 0, updateSettings: [], rememberSessionTitle: [] },
     subscribe(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
     getSnapshot() { return runtime.state; },
+    rememberSessionTitle(sessionId, title) {
+      runtime.calls.rememberSessionTitle.push({ sessionId, title });
+      runtime.state = {
+        ...runtime.state,
+        mutedSessionTitles: { ...runtime.state.mutedSessionTitles, [sessionId]: title },
+      };
+      for (const listener of [...listeners]) listener();
+    },
     async updateSettings(patch) {
       runtime.calls.updateSettings.push(patch);
       runtime.state = { ...runtime.state, settings: { ...runtime.state.settings, ...patch } };
+      if (runtime.state.settings.mutedSessionIds.length === 0) {
+        runtime.state = { ...runtime.state, mutedSessionTitles: {} };
+      }
       for (const listener of [...listeners]) listener();
       return true;
     },
@@ -506,6 +518,41 @@ test('settings page: the primary rows keep their label tier in the mounted DOM',
         `sub-row ${value} label is not primary`,
       );
     }
+  } finally {
+    if (container.parentNode) container.parentNode.removeChild(container);
+  }
+});
+
+test('settings mute item: muting with displayTitle shows the full title immediately, unmuting clears the optimistic title', async () => {
+  const runtime = makeRuntime(baseState());
+  const container = dom.document.createElement('div');
+  dom.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(React.createElement('div', null,
+        React.createElement(SessionMenuMuteItem, {
+          runtime,
+          sessionId: 'session-long-identifier',
+          displayTitle: 'Muted Build Pipeline',
+        }),
+        React.createElement(SettingsSection, { runtime }),
+      ));
+    });
+    const item = findElement(container, (node) => node.getAttribute('data-dsh-notify-mute-item') === 'session-long-identifier');
+    assert.ok(item, 'the session menu mute item is rendered');
+    assert.equal(item.getAttribute('data-muted'), 'false');
+    await act(async () => { item.click(); });
+    assert.deepEqual(runtime.calls.rememberSessionTitle, [
+      { sessionId: 'session-long-identifier', title: 'Muted Build Pipeline' },
+    ], 'the menu row remembers the display title before updating settings');
+    assert.equal(runtime.state.mutedSessionTitles['session-long-identifier'], 'Muted Build Pipeline');
+    assert.equal(item.getAttribute('data-muted'), 'true');
+    assert.ok(findElement(container, (node) => node.getAttribute('class') === 'ntf_mutedId' && node.textContent === 'Muted Build Pipeline'), 'the settings page shows the full title instead of the truncated id');
+    assert.equal(findElement(container, (node) => node.getAttribute('class') === 'ntf_mutedId' && node.textContent === 'session-long-…'), null);
+    await act(async () => { item.click(); });
+    assert.equal(runtime.state.mutedSessionTitles['session-long-identifier'], undefined, 'the optimistic title is cleared on unmute');
+    assert.equal(item.getAttribute('data-muted'), 'false');
   } finally {
     if (container.parentNode) container.parentNode.removeChild(container);
   }

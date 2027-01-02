@@ -43,23 +43,21 @@ import {
   ENRICH_TIMEOUT_MS,
   GOAL_BACKFILL_LIMIT,
   GOAL_BACKFILL_TIMEOUT_MS,
+  MAX_MUTED_TITLE_LOOKUPS,
+  MUTED_TITLE_CACHE_TTL_MS,
+  MUTED_TITLE_CONCURRENCY,
+  MUTED_TITLE_TIMEOUT_MS,
   PLUGIN_NAME,
   SESSION_QUERY_READ_MAX,
   SUMMARY_KEY,
   TEST_SESSION_ID,
 } from './lib/shared/constants.js';
-import { cleanMarkdown, readReplySnippet, readSessionTitle } from './lib/snippet.js';
+import { cleanMarkdown, createSessionTitleResolver, readReplySnippet } from './lib/snippet.js';
 import { SessionTracker } from './lib/tracker.js';
 import { createUnreadLedger } from './lib/unread.js';
 
 /** How many session logs the goal-phase backfill reads at once. */
 const BACKFILL_READ_CONCURRENCY = 4;
-
-/** How many muted session ids one /health title lookup resolves at most. */
-const MAX_MUTED_TITLE_LOOKUPS = 32;
-
-/** How long a resolved muted-session title is cached, in milliseconds. */
-const MUTED_TITLE_CACHE_TTL_MS = 10000;
 
 const require = createRequire(import.meta.url);
 const pkg = require('./package.json');
@@ -239,7 +237,7 @@ async function readTrailingLog(sources, sessionId, limit) {
  *
  * @param {HostContext} ctx - host plugin context carrying webServer / agents / sessions / logger / effect / on.
  * @param {{dshHome?: string}} [config] - plugin config.
- * @param {{enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number, focus?: import('./lib/focus.js').FocusService, platform?: string, menubar?: {spawnImpl?: import('./lib/menubar.js').SpawnImpl, helperPath?: string, osascriptPath?: string, openPath?: string, throttleMs?: number, quitGraceMs?: number, maxRetries?: number, retryBackoffMs?: number}}} [options] - internal test seam (timings, focus service, platform, menubar spawn overrides); the host never passes it.
+ * @param {{enrichTimeoutMs?: number, mutedTitleTimeoutMs?: number, mutedTitleConcurrency?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number, bodyTimeoutMs?: number, focus?: import('./lib/focus.js').FocusService, platform?: string, menubar?: {spawnImpl?: import('./lib/menubar.js').SpawnImpl, helperPath?: string, osascriptPath?: string, openPath?: string, throttleMs?: number, quitGraceMs?: number, maxRetries?: number, retryBackoffMs?: number}}} [options] - internal test seam (timings, focus service, platform, menubar spawn overrides); the host never passes it.
  * @returns {void}
  */
 export function apply(ctx, config, options) {
@@ -304,10 +302,6 @@ export function apply(ctx, config, options) {
     }
   };
 
-  /** Cache of resolved muted-session titles: sessionId -> { title, expiresAt }. */
-  /** @type {Map<string, {title: string, expiresAt: number}>} */
-  const mutedTitleCache = new Map();
-
   /**
    * Resolve display titles for the currently muted session ids (read-only /health field
    * `mutedSessionTitles`). Best effort: a short TTL cache avoids hitting `sessionQuery` on
@@ -317,37 +311,19 @@ export function apply(ctx, config, options) {
   const resolveSessionTitles = async () => {
     const ids = settings.get().mutedSessionIds ?? [];
     if (ids.length === 0) return {};
-    const now = Date.now();
-    /** @type {Record<string, string>} */
-    const out = {};
-    /** @type {string[]} */
-    const pending = [];
-    for (const id of ids.slice(0, MAX_MUTED_TITLE_LOOKUPS)) {
-      const cached = mutedTitleCache.get(id);
-      if (cached !== undefined && cached.expiresAt > now) {
-        if (cached.title !== '') out[id] = cached.title;
-        continue;
-      }
-      pending.push(id);
-    }
-    if (pending.length === 0) return out;
-    const query = sessionQuery();
-    const resolved = await Promise.all(pending.map(async (id) => {
-      try {
-        const outcome = await withTimeout(readSessionTitle(query, id), deps.enrichTimeoutMs);
-        const title = !outcome.timedOut && typeof outcome.value === 'string' ? cleanMarkdown(outcome.value, 120) : '';
-        return /** @type {[string, string]} */ ([id, title]);
-      } catch {
-        return /** @type {[string, string]} */ ([id, '']);
-      }
-    }));
-    for (const [id, title] of resolved) {
-      if (mutedTitleCache.size > MAX_MUTED_TITLE_LOOKUPS * 4) mutedTitleCache.clear();
-      mutedTitleCache.set(id, { title, expiresAt: now + MUTED_TITLE_CACHE_TTL_MS });
-      if (title !== '') out[id] = title;
-    }
-    return out;
+    return titleResolver.resolveMany(ids.slice(0, MAX_MUTED_TITLE_LOOKUPS), {
+      timeoutMs: deps.mutedTitleTimeoutMs,
+      concurrency: deps.mutedTitleConcurrency,
+    });
   };
+
+  /** Shared title resolver for enrichment, unread-title backfill and /health. */
+  const titleResolver = createSessionTitleResolver({
+    getSessionQuery: sessionQuery,
+    ttlMs: MUTED_TITLE_CACHE_TTL_MS,
+    maxEntries: MAX_MUTED_TITLE_LOOKUPS * 4,
+    defaultConcurrency: MUTED_TITLE_CONCURRENCY,
+  });
 
   /**
    * Read the session title and reply snippet for a completed notice.
@@ -360,12 +336,12 @@ export function apply(ctx, config, options) {
     const query = sessionQuery();
     if (query === undefined || query === null) return {};
     const [titleResult, snippetResult] = await Promise.allSettled([
-      readSessionTitle(query, sessionId),
+      titleResolver.read(sessionId, { timeoutMs: deps.enrichTimeoutMs }),
       readReplySnippet(query, sessionId),
     ]);
     /** @type {{sessionTitle?: string, detail?: string}} */
     const patch = {};
-    if (titleResult.status === 'fulfilled' && titleResult.value !== '') patch.sessionTitle = cleanMarkdown(titleResult.value, 120);
+    if (titleResult.status === 'fulfilled' && titleResult.value !== '') patch.sessionTitle = titleResult.value;
     if (snippetResult.status === 'fulfilled' && snippetResult.value !== '') patch.detail = snippetResult.value;
     return patch;
   };
@@ -456,11 +432,9 @@ export function apply(ctx, config, options) {
       // in once the session query answers, bounded like the completed enrichment and
       // never delaying the notice.
       if (enrichment.sessionTitle === undefined && !disposed) {
-        void withTimeout(readSessionTitle(sessionQuery(), effect.sessionId), deps.enrichTimeoutMs).then(
-          (outcome) => {
-            if (outcome.timedOut || disposed) return;
-            const title = typeof outcome.value === 'string' ? cleanMarkdown(outcome.value, 120) : '';
-            if (title !== '') unreadLedger.updateTitle(effect.sessionId, title);
+        void titleResolver.read(effect.sessionId, { timeoutMs: deps.enrichTimeoutMs }).then(
+          (title) => {
+            if (!disposed && title !== '') unreadLedger.updateTitle(effect.sessionId, title);
           },
         ).catch(() => undefined);
       }
@@ -470,6 +444,8 @@ export function apply(ctx, config, options) {
   /** Test-facing tunables: enrichment and backfill budgets. */
   const deps = {
     enrichTimeoutMs: ENRICH_TIMEOUT_MS,
+    mutedTitleTimeoutMs: MUTED_TITLE_TIMEOUT_MS,
+    mutedTitleConcurrency: MUTED_TITLE_CONCURRENCY,
     goalBackfillLimit: GOAL_BACKFILL_LIMIT,
     goalBackfillTimeoutMs: GOAL_BACKFILL_TIMEOUT_MS,
   };
@@ -488,11 +464,13 @@ export function apply(ctx, config, options) {
 
   /**
    * Public test hook: apply host-shaped tunables (never present in the host config).
-   * @param {{enrichTimeoutMs?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number}} [overrides] - tunables.
+   * @param {{enrichTimeoutMs?: number, mutedTitleTimeoutMs?: number, mutedTitleConcurrency?: number, goalBackfillLimit?: number, goalBackfillTimeoutMs?: number}} [overrides] - tunables.
    * @returns {void}
    */
   const configure = (overrides = {}) => {
     if (typeof overrides.enrichTimeoutMs === 'number' && overrides.enrichTimeoutMs >= 0) deps.enrichTimeoutMs = overrides.enrichTimeoutMs;
+    if (typeof overrides.mutedTitleTimeoutMs === 'number' && overrides.mutedTitleTimeoutMs >= 0) deps.mutedTitleTimeoutMs = overrides.mutedTitleTimeoutMs;
+    if (typeof overrides.mutedTitleConcurrency === 'number' && overrides.mutedTitleConcurrency > 0) deps.mutedTitleConcurrency = overrides.mutedTitleConcurrency;
     if (typeof overrides.goalBackfillLimit === 'number' && overrides.goalBackfillLimit > 0) deps.goalBackfillLimit = overrides.goalBackfillLimit;
     if (typeof overrides.goalBackfillTimeoutMs === 'number' && overrides.goalBackfillTimeoutMs >= 0) deps.goalBackfillTimeoutMs = overrides.goalBackfillTimeoutMs;
   };
@@ -730,47 +708,51 @@ export function apply(ctx, config, options) {
   }
 
   const menubarOptions = options?.menubar ?? {};
-  menubar = createMenubarController({
-    dshHome,
-    platform,
-    locale: menubarLocale,
-    privacyMode: settings.get().privacyMode === true,
-    masterEnabled: settings.get().enabled !== false,
-    enabled: settings.get().menubarEnabled !== false,
-    leftClick: settings.get().menubarLeftClick === 'open-menu' ? 'open-menu' : 'open-app',
-    showCount: settings.get().menubarShowCount !== false,
-    ...(menubarOptions.spawnImpl !== undefined ? { spawnImpl: menubarOptions.spawnImpl } : {}),
-    ...(menubarOptions.helperPath !== undefined ? { helperPath: menubarOptions.helperPath } : {}),
-    ...(menubarOptions.osascriptPath !== undefined ? { osascriptPath: menubarOptions.osascriptPath } : {}),
-    ...(menubarOptions.openPath !== undefined ? { openPath: menubarOptions.openPath } : {}),
-    ...(menubarOptions.throttleMs !== undefined ? { throttleMs: menubarOptions.throttleMs } : {}),
-    ...(menubarOptions.quitGraceMs !== undefined ? { quitGraceMs: menubarOptions.quitGraceMs } : {}),
-    ...(menubarOptions.maxRetries !== undefined ? { maxRetries: menubarOptions.maxRetries } : {}),
-    ...(menubarOptions.retryBackoffMs !== undefined ? { retryBackoffMs: menubarOptions.retryBackoffMs } : {}),
-    unreadLedger,
-    queue,
-    toggleEnabled: async () => {
-      const current = settings.get();
-      const updated = await settings.update({ enabled: !(current.enabled !== false) });
-      // Same post-write sync as POST /settings: the popup master switch only flips the
-      // view's pause label / the pause item; the unread ledger stays untouched.
-      syncMenubarFromSettings(updated);
-      return updated;
-    },
-    broadcastSettings: (updated) => {
-      queue.broadcastSettings(/** @type {Record<string, unknown>} */ (/** @type {unknown} */ (updated)));
-    },
-    onCleared: () => {
-      // publish the emptier view right away (the ledger onChange subscription does too)
-      menubar?.refresh();
-    },
-    logger: { warn },
-    onFault: (code) => noteFault(code),
-  });
+  // Explicit opt-out for isolated host scripts: skip the menu-bar helper without
+  // altering the persisted `menubarEnabled` default (settings stay the single source).
+  if (process.env.DSH_NOTIFY_NO_MENUBAR !== '1') {
+    menubar = createMenubarController({
+      dshHome,
+      platform,
+      locale: menubarLocale,
+      privacyMode: settings.get().privacyMode === true,
+      masterEnabled: settings.get().enabled !== false,
+      enabled: settings.get().menubarEnabled !== false,
+      leftClick: settings.get().menubarLeftClick === 'open-menu' ? 'open-menu' : 'open-app',
+      showCount: settings.get().menubarShowCount !== false,
+      ...(menubarOptions.spawnImpl !== undefined ? { spawnImpl: menubarOptions.spawnImpl } : {}),
+      ...(menubarOptions.helperPath !== undefined ? { helperPath: menubarOptions.helperPath } : {}),
+      ...(menubarOptions.osascriptPath !== undefined ? { osascriptPath: menubarOptions.osascriptPath } : {}),
+      ...(menubarOptions.openPath !== undefined ? { openPath: menubarOptions.openPath } : {}),
+      ...(menubarOptions.throttleMs !== undefined ? { throttleMs: menubarOptions.throttleMs } : {}),
+      ...(menubarOptions.quitGraceMs !== undefined ? { quitGraceMs: menubarOptions.quitGraceMs } : {}),
+      ...(menubarOptions.maxRetries !== undefined ? { maxRetries: menubarOptions.maxRetries } : {}),
+      ...(menubarOptions.retryBackoffMs !== undefined ? { retryBackoffMs: menubarOptions.retryBackoffMs } : {}),
+      unreadLedger,
+      queue,
+      toggleEnabled: async () => {
+        const current = settings.get();
+        const updated = await settings.update({ enabled: !(current.enabled !== false) });
+        // Same post-write sync as POST /settings: the popup master switch only flips the
+        // view's pause label / the pause item; the unread ledger stays untouched.
+        syncMenubarFromSettings(updated);
+        return updated;
+      },
+      broadcastSettings: (updated) => {
+        queue.broadcastSettings(/** @type {Record<string, unknown>} */ (/** @type {unknown} */ (updated)));
+      },
+      onCleared: () => {
+        // publish the emptier view right away (the ledger onChange subscription does too)
+        menubar?.refresh();
+      },
+      logger: { warn },
+      onFault: (code) => noteFault(code),
+    });
+  }
   const offUnreadView = unreadLedger.onChange(() => {
     menubar?.refresh();
   });
-  menubar.start();
+  menubar?.start();
 
   host.effect(() => {
     /** @type {(() => unknown)[]} */

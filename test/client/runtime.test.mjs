@@ -328,9 +328,12 @@ function makeHost() {
     supportedHosts: undefined,
     menubar: undefined,
     mutedSessionTitles: undefined,
+    // Optional scripted /health response hook: (index) => Promise<healthBody> | healthBody.
+    onHealth: undefined,
   };
   const waiters = [];
   const queued = [];
+  let healthIndex = 0;
   const host = {
     state,
     /** Queue one payload for the next (or a waiting) events request. */
@@ -346,6 +349,10 @@ function makeHost() {
       const json = (status, body) => new Response(JSON.stringify(body), { status });
       if (url === '/api/dsh-notify/health') {
         if (state.failHealth) return json(500, { ok: false, error: { code: 'E_INTERNAL', message: 'down' } });
+        const index = healthIndex;
+        healthIndex += 1;
+        const scripted = typeof state.onHealth === 'function' ? await state.onHealth(index) : undefined;
+        if (scripted !== undefined) return json(200, scripted);
         return json(200, {
           ok: true,
           version: '0.1.0',
@@ -1521,6 +1528,112 @@ test('runtime: a test:true notice still respects the enabled master switch', asy
     await until(() => env.runtime.diag.state().lastEventSeq === 31, 2000, 'test event processed');
     assert.equal(env.spy.state.constructed.length, 0, 'enabled=false still suppresses the popup');
     assert.equal(env.runtime.diag.state().lastSuppressed.reason, 'disabled');
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: rememberSessionTitle fills the muted title immediately and yields to authoritative /health titles', async () => {
+  const baseHealth = (titles) => ({
+    ok: true,
+    version: '0.1.0',
+    platform: 'darwin',
+    desktop: true,
+    bootId: BOOT_A,
+    seq: 10,
+    pendingCount: 0,
+    faults: [],
+    mutedSessionTitles: titles,
+  });
+  const host = makeHost();
+  host.state.onHealth = (index) => (index === 0 ? baseHealth({}) : baseHealth({ 'sess-authoritative': 'Authoritative title' }));
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready, 2000, 'ready');
+    assert.equal(await env.runtime.updateSettings({ mutedSessionIds: ['sess-opt', 'sess-authoritative'] }), true);
+    await until(() => env.runtime.diag.state().mutedSessionTitles['sess-authoritative'] === 'Authoritative title', 2000, 'authoritative title arrived');
+    env.runtime.rememberSessionTitle('sess-opt', '  Optimistic title  ');
+    env.runtime.rememberSessionTitle('sess-authoritative', 'Stale title');
+    assert.equal(env.runtime.diag.state().mutedSessionTitles['sess-opt'], 'Optimistic title', 'the optimistic title is visible at once');
+    assert.equal(env.runtime.diag.state().mutedSessionTitles['sess-authoritative'], 'Authoritative title', 'authoritative /health titles win');
+    await env.runtime.refreshHealth();
+    assert.equal(env.runtime.diag.state().mutedSessionTitles['sess-opt'], 'Optimistic title', 'the optimistic title survives a /health refresh while the authoritative map lacks it');
+    assert.equal(await env.runtime.updateSettings({ mutedSessionIds: ['sess-authoritative'] }), true);
+    assert.equal(env.runtime.diag.state().mutedSessionTitles['sess-opt'], undefined, 'unmuting drops the optimistic title');
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: a slow older /health response never overwrites a newer mutedSessionTitles snapshot', async () => {
+  const baseHealth = (titles) => ({
+    ok: true,
+    version: '0.1.0',
+    platform: 'darwin',
+    desktop: true,
+    bootId: BOOT_A,
+    seq: 10,
+    pendingCount: 0,
+    faults: [],
+    mutedSessionTitles: titles,
+  });
+  let releaseOld;
+  const oldPending = new Promise((resolve) => { releaseOld = resolve; });
+  const host = makeHost();
+  host.state.onHealth = (index) => {
+    if (index === 0) return baseHealth({});
+    if (index === 1) return oldPending.then(() => baseHealth({ 'sess-m': 'Old title' }));
+    return baseHealth({ 'sess-m': 'New title' });
+  };
+  const env = await bootRuntime(host);
+  try {
+    await until(() => env.runtime.diag.ready, 2000, 'ready');
+    assert.deepEqual(env.runtime.diag.state().mutedSessionTitles, {}, 'the handshake snapshot is pending');
+    const slowRefresh = env.runtime.refreshHealth();
+    await flush();
+    await env.runtime.refreshHealth();
+    assert.deepEqual(env.runtime.diag.state().mutedSessionTitles, { 'sess-m': 'New title' }, 'the newer /health response lands first');
+    releaseOld();
+    await slowRefresh;
+    assert.deepEqual(env.runtime.diag.state().mutedSessionTitles, { 'sess-m': 'New title' }, 'the older slow response is discarded by healthRefreshSeq');
+  } finally {
+    runtime_dispose(env);
+  }
+});
+
+test('runtime: external Long-Poll and BroadcastChannel settings pushes with missing titles trigger /health backfill', async () => {
+  const baseHealth = (titles) => ({
+    ok: true,
+    version: '0.1.0',
+    platform: 'darwin',
+    desktop: true,
+    bootId: BOOT_A,
+    seq: 10,
+    pendingCount: 0,
+    faults: [],
+    mutedSessionTitles: titles,
+  });
+  const host = makeHost();
+  host.state.onHealth = (index) => (index === 0 ? baseHealth({}) : baseHealth({ 'sess-pushed': 'Pushed title', 'sess-second': 'Second title' }));
+  const env = await bootRuntime(host);
+  const healthCalls = () => host.state.calls.filter((c) => c.url === '/api/dsh-notify/health').length;
+  try {
+    await until(() => env.runtime.diag.ready && env.runtime.diag.state().role === 'leader', 2000, 'ready');
+    // Both external paths deliver settings without waiting for /health to resolve titles.
+    const beforePoll = healthCalls();
+    host.pushEvent({ bootId: BOOT_A, seq: 40, pendingCount: 0, events: [{ seq: 40, time: 2, kind: 'settings', settings: makeSettings({ mutedSessionIds: ['sess-pushed'] }) }] });
+    await until(() => env.runtime.diag.state().mutedSessionTitles['sess-pushed'] === 'Pushed title', 2000, 'Long-Poll settings title backfill');
+    assert.ok(healthCalls() > beforePoll, 'the Long-Poll settings push triggered a /health read');
+    // Wait for the Long-Poll loop to re-enter /events (leader election can also issue
+    // a /health read right after the first settings push).
+    await until(() => host.state.calls.some((c) => c.url.startsWith('/api/dsh-notify/events?after=40')), 2000, 'Long-Poll resumes');
+
+    const beforeBus = healthCalls();
+    // A peer window posts the same settings envelope shape as `bus.post`.
+    const sender = new env.hub.HubChannel('dsh-notify-bus');
+    sender.postMessage({ v: 1, windowId: 'win-other', type: 'settings', settings: makeSettings({ mutedSessionIds: ['sess-pushed', 'sess-second'] }) });
+    sender.close();
+    await until(() => env.runtime.diag.state().mutedSessionTitles['sess-second'] === 'Second title', 2000, `BroadcastChannel settings title backfill (calls ${healthCalls()}, before ${beforeBus})`);
   } finally {
     runtime_dispose(env);
   }

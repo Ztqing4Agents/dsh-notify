@@ -61,6 +61,9 @@ export function SessionMenuMuteItem(props: SessionMenuMuteItemProps): ReactEleme
     }
     if (runtime === null) return;
     const next = toggleMutedSession(state.settings.mutedSessionIds, props.sessionId);
+    if (!muted && next.includes(props.sessionId) && title.trim() !== '') {
+      runtime.rememberSessionTitle?.(props.sessionId, title.trim());
+    }
     void runtime.updateSettings({ mutedSessionIds: next });
   };
 

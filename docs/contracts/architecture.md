@@ -67,7 +67,7 @@ Client 切回会话时还先在本地 `notifier.close(key)`，Host 的 `withdraw
 
 ## macOS 菜单栏助手生命周期
 
-`index.js` 在 `createRoutes` 之后创建 `lib/menubar.js` 控制器：仅 `platform === 'darwin'` 且 `settings.menubarEnabled === true` 时拉起子进程，其余情况不 spawn。
+`index.js` 在 `createRoutes` 后建 `lib/menubar.js` 控制器：仅 `platform === 'darwin'`、`settings.menubarEnabled === true` 且 `DSH_NOTIFY_NO_MENUBAR !== '1'` 时拉起子进程，否则不 spawn（隔离开关不改设置默认值）。
 子进程命令为 `/usr/bin/osascript -l JavaScript <assets/menubar-darwin.js> <view.json> <hostPid> <instanceId>`（`stdio: ['ignore','pipe','pipe']`），view 文件在 `$DSH_HOME/dsh-notify/menubar-view.json`。
 
 - **Host → 助手**：`view.json` 以 `writeFileAtomic` 原子替换（临时文件 + `rename`），200 ms 节流合并、只落最新快照，失败记 warn；文案由 `lib/menubar.js` 从 `locale/{zh,en}.json` 生成并随 `privacyMode` 置空标题；字段与交互语义见 [data-model.md](data-model.md) 的「菜单栏视图」节。
@@ -89,12 +89,12 @@ Client 的 `apply(ctx)` 建运行时、注入样式，再经 `ctx.slots.inject(n
 | 层 | 位置 | 说明 |
 | --- | --- | --- |
 | 纯函数 | `test/unit/*` | lib/** 各模块；时钟 / 定时器与 spawn / fs 注入 |
-| 路由 | `test/routes/*` | 临时 `DSH_HOME` + 假请求：守卫顺序、405、Long-Poll 挂起与唤醒、settings 原子写、补全与回填 |
+| 路由 | `test/routes/*` | 临时 `DSH_HOME` + 假请求：守卫、405、Long-Poll、settings 原子写、补全回填、菜单栏隔离 |
 | 客户端 | `test/client/*` | `renderToStaticMarkup` SSR 组件树；runtime/transport/delivery 单测直接 import `.ts` |
 | 契约 | `test/contracts/*` | bundle 与 CSS 契约、文档与发布门禁、`host-drift` 分级、`check-version`、`release-body` |
 | 实机脚本 | `scripts/verify-phase1/2/4.mjs`、`test-compat.mjs` | 隔离 `DSH_HOME` + 真实宿主 + CDP |
 
-`npm test` 由 `scripts/run-tests.mjs` 收集 `test/**/*.test.{js,mjs}` 排序后交给 `node --test`。真实宿主检查（`verify-phase*`、`test:compat`、`check:host-drift`）不串入 `npm run check`：CI 无 `app.asar`，缺 asar 打 SKIP 并 exit 3。
+`npm test` 由 `scripts/run-tests.mjs` 收集 `test/**/*.test.{js,mjs}` 后交给 `node --test`。真实宿主检查（`verify-phase*`、`test:compat`、`check:host-drift`）不进 `npm run check`：CI 无 `app.asar` 时 SKIP 并 exit 3。
 
 ## 架构红线与执行面
 

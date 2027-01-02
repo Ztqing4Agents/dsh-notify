@@ -44,7 +44,7 @@ Host 半部的 HTTP 接口：路由、鉴权模型、守卫顺序、六个端点
 
 `menubar` 是菜单栏状态 `{ supported, enabled, active, unreadCount }`：`supported` 恒为 `platform === 'darwin'`，`enabled` 取 `settings.menubarEnabled`，`active` 表示助手子进程在运行，`unreadCount` 为未读会话数；未注入 getter 时回退为 `{ supported: platform === 'darwin', enabled: false, active: false, unreadCount: 账本计数 }`。
 
-`mutedSessionTitles` 是可选只读字段 `Record<string, string>`：`index.js` 注入 `resolveSessionTitles`，借 tracker 与 `sessionQuery` 反查 `mutedSessionIds` 的标题，查不到省略；`GET /settings` 结构保持纯净（`mutedSessionIds` 仍只存 ID 数组），不改 schema。
+`mutedSessionTitles` 是可选只读字段 `Record<string, string>`：`index.js` 注入 `resolveSessionTitles`，借 `createSessionTitleResolver`（正向缓存 + 单飞）与 `sessionQuery` 反查 `mutedSessionIds` 的标题，500 ms/条、并发 4、最多 32 个；查不到省略，`GET /settings` 仍只存 ID 数组。
 
 ## GET / POST /settings
 

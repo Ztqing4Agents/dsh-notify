@@ -19,6 +19,8 @@ export interface SettingsRuntimeView {
   triggerTest(kind: TestKind): Promise<TestResponse | null>;
   /** Optional in previews/fakes: re-read GET /health (menubar status, muted titles). */
   refreshHealth?: (() => Promise<void>) | undefined;
+  /** Optional in previews/fakes: remember a host title synchronously for immediate display. */
+  rememberSessionTitle?: ((sessionId: string, title: string) => void) | undefined;
   readonly translate: Translate;
 }
 
